@@ -29,7 +29,7 @@ public struct HTTPResponse: Sendable {
         return Data("HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Room-Passcode\r\nCache-Control: no-store\r\n\r\n".utf8) + body
     }
 }
-public final class LanHTTPRouter {
+@MainActor public final class LanHTTPRouter {
     private let passcode: () -> String
     private let handler: (HTTPRequest) async throws -> [String: Any]
     public init(passcode: @escaping () -> String, handler: @escaping (HTTPRequest) async throws -> [String: Any]) { self.passcode = passcode; self.handler = handler }
@@ -53,11 +53,13 @@ public final class LanHTTPRouter {
     private let queue = DispatchQueue(label: "NeonAura.LAN")
     private var guests: [String: Date] = [:]
     private var connections: [UUID: NWConnection] = [:]
+    private var passcode = ""
     public init() {}
+    public func updatePasscode(_ value: String) { passcode = value }
     public func start(port: Int = 8899, passcode: String = "") throws {
-        stop(); guard let port = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { throw NeonError.invalid("LAN 端口无效") }
+        stop(); self.passcode = passcode; guard let port = NWEndpoint.Port(rawValue: UInt16(clamping: port)) else { throw NeonError.invalid("LAN 端口无效") }
         let listener = try NWListener(using: .tcp, on: port); self.listener = listener
-        let router = LanHTTPRouter(passcode: { passcode }, handler: { [weak self] request in guard let bridge = self?.bridge else { throw NeonError.unavailable("播放服务尚未就绪") }; return try await bridge.handleLANRequest(request) })
+        let router = LanHTTPRouter(passcode: { [weak self] in self?.passcode ?? "" }, handler: { [weak self] request in guard let bridge = self?.bridge else { throw NeonError.unavailable("播放服务尚未就绪") }; return try await bridge.handleLANRequest(request) })
         listener.stateUpdateHandler = { [weak self] status in
             let server = self
             Task { @MainActor in
@@ -73,7 +75,10 @@ public final class LanHTTPRouter {
     private func accept(_ connection: NWConnection, router: LanHTTPRouter) {
         let id = UUID(); connections[id] = connection
         let buffer = LANRequestBuffer()
-        let timeout = DispatchWorkItem { connection.cancel() }; queue.asyncAfter(deadline: .now() + 15, execute: timeout)
+        let timeout = Task { @MainActor in
+            do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
+            connection.cancel(); self.connections.removeValue(forKey: id)
+        }
         @Sendable func receive() {
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] bytes, _, complete, error in
                 let server = self

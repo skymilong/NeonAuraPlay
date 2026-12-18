@@ -20,12 +20,22 @@ jobs:
       - name: Show selected Xcode
         run: |
           xcodebuild -version
+          xcodebuild -showsdks
           swift --version
+      - name: Ensure Xcode platform components
+        run: |
+          if ! xcrun metal -v; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
+          if ! xcrun simctl list runtimes available --json | python3 -c 'import json,sys; sys.exit(0 if any(r.get("isAvailable") and r.get("identifier", "").startswith("com.apple.CoreSimulator.SimRuntime.iOS-") for r in json.load(sys.stdin)["runtimes"]) else 1)'; then
+            xcodebuild -downloadPlatform iOS
+          fi
       - name: Core build and unit tests
         working-directory: ios/Packages/NeonAuraCore
         run: |
           swift build
           swift test
+          swift run NeonAuraCoreVerification
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Generate universal iPhone and iPad project
@@ -34,6 +44,16 @@ jobs:
       - name: Resolve pinned Swift packages
         working-directory: ios
         run: xcodebuild -resolvePackageDependencies -project NeonAuraPlay.xcodeproj -scheme NeonAuraPlay
+      - name: Build Simulator Debug
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -project NeonAuraPlay.xcodeproj -scheme NeonAuraPlay -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build | tee simulator-build-output.log
+      - name: Build Device Release
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild -project NeonAuraPlay.xcodeproj -scheme NeonAuraPlay -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build | tee device-build-output.log
       - name: Archive without signing
         working-directory: ios
         run: |
@@ -59,4 +79,7 @@ jobs:
         if: failure()
         with:
           name: ios-build-log
-          path: ios/build-output.log
+          path: |
+            ios/build-output.log
+            ios/simulator-build-output.log
+            ios/device-build-output.log

@@ -15,7 +15,7 @@ struct NeonAuraRootView: View {
     @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     private var theme: ResolvedNeonTheme {
-        ResolvedNeonTheme.resolve(
+        ResolvedNeonTheme(
             tokens: store.themeTokens(systemDark: systemColorScheme == .dark),
             uiScale: store.settings.uiScale
         )
@@ -602,9 +602,9 @@ struct NeonAuraRootView: View {
             Button("") { store.togglePlayPause() }
                 .keyboardShortcut(.space, modifiers: .command)
             Button("") { store.previous() }
-                .keyboardShortcut(.leftArrow, modifiers: .command)
+                .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
             Button("") { store.next() }
-                .keyboardShortcut(.rightArrow, modifiers: .command)
+                .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
             Button("") { store.isFullscreen.toggle() }
                 .keyboardShortcut("f", modifiers: .command)
             Button("") { store.switchAppMode(.VIDEO) }

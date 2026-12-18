@@ -44,6 +44,26 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: NeonAuraPlay/Info.plist
+    postBuildScripts:
+      - name: Normalize embedded framework bundle identifiers
+        script: |
+          frameworks_dir="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+          if [ -d "$frameworks_dir" ]; then
+            for framework in "$frameworks_dir"/*.framework; do
+              [ -d "$framework" ] || continue
+              framework_info="$framework/Info.plist"
+              [ -f "$framework_info" ] || continue
+              bundle_id=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$framework_info" 2>/dev/null || true)
+              case "$bundle_id" in
+                *_*)
+                  normalized_id=$(printf '%s' "$bundle_id" | tr '_' '-')
+                  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $normalized_id" "$framework_info"
+                  ;;
+              esac
+            done
+          fi
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(FRAMEWORKS_FOLDER_PATH)/libshaderc_combined.framework/Info.plist
     dependencies:
       - package: NeonAuraCore
       - package: KSPlayer

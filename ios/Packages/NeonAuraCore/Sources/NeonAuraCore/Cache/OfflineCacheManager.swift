@@ -42,12 +42,19 @@ public actor OfflineCacheManager {
     public func deleteCache(songId: Int64) async throws {
         guard activeID != songId else { throw NeonError.invalid("请等待下载完成再删除") }; pending.removeAll { $0.0.id == songId }
         let song = await database.snapshot().cachedSongs.first { $0.id == songId }
-        for path in [song?.localVideoPath, song?.localSubtitlePath].compactMap({ $0 }) {
+        let files = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
+        let taskPaths = files.filter { $0.lastPathComponent.hasPrefix("\(songId).") }.map(\.path)
+        for path in [song?.localVideoPath, song?.localSubtitlePath].compactMap({ $0 }) + taskPaths {
             let file = URL(fileURLWithPath: path).resolvingSymlinksInPath()
             if file.path.hasPrefix(root.resolvingSymlinksInPath().path + "/") && FileManager.default.fileExists(atPath: file.path) { try FileManager.default.removeItem(at: file) }
         }
         try await database.transaction { state in if let i = state.cachedSongs.firstIndex(where: { $0.id == songId }) { state.cachedSongs[i].localVideoPath = nil; state.cachedSongs[i].localSubtitlePath = nil; state.cachedSongs[i].downloadStatus = "NOT_CACHED"; state.cachedSongs[i].downloadProgress = 0; state.cachedSongs[i].downloadedBytes = 0 } }
         await onUpdate?()
     }
-    public func cancelAll() { runner?.cancel(); pending.removeAll() }
+    public func cancelAll() async {
+        let task = runner
+        task?.cancel()
+        pending.removeAll()
+        await task?.value
+    }
 }

@@ -71,6 +71,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public var activeServer: MediaServerEntity? { servers.first(where: \.isActive) ?? servers.first }
     public var currentQueueItem: QueueItemEntity? { queueItems.first }
     public var currentCachedSong: CachedSongEntity? { currentQueueItem.flatMap { item in cachedSongs.first { $0.id == item.cachedSongId } } }
+    private var activeCachedSong: CachedSongEntity? { appMode == .VIDEO && videoSubMode == .KTV ? currentCachedSong : videoHub.currentVideo?.cachedSongId.flatMap { id in cachedSongs.first { $0.id == id } } }
     public var activeSubtitleIndex: Int { SubtitleParser.findActiveCueIndex(appMode == .MUSIC ? music.currentLyrics : subtitleCues, positionMs: playerState.positionMs, offsetMs: subtitleOffsetMs) }
     public var activeSubtitleText: String { let cues = appMode == .MUSIC ? music.currentLyrics : subtitleCues; return cues.indices.contains(activeSubtitleIndex) ? cues[activeSubtitleIndex].text : "" }
     public var availableStylePacks: [KtvStylePack] { StylePackManager.allAvailablePacks(customStylePacks) }
@@ -83,7 +84,12 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         jellyfin = JellyfinApiClient(transport: transport); openList = OpenListWebDavClient(transport: transport)
         cacheManager = OfflineCacheManager(database: database, client: openList, root: rootDirectory.appendingPathComponent("Cache"))
         subtitleSearch = SubtitleSearchService(openListClient: openList, transport: transport); aiClient = CustomAiServiceClient(transport: transport)
-        playerEngine.statePublisher.sink { [weak self] in self?.playerState = $0 }.store(in: &subscriptions)
+        playerEngine.statePublisher.sink { [weak self] next in
+            guard let self else { return }
+            let paused = self.playerState.isPlaying && !next.isPlaying && next.loadedStreamUrl == self.playerState.loadedStreamUrl
+            self.playerState = next
+            if paused { self.persistCurrentPlayback() }
+        }.store(in: &subscriptions)
         playerEngine.onEnded = { [weak self] in self?.next() }
         playerEngine.onNext = { [weak self] in self?.next() }; playerEngine.onPrevious = { [weak self] in self?.previous() }
         lanServer.bridge = self; lanServer.onState = { [weak self] in self?.lanState = $0 }
@@ -114,11 +120,12 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public func exportDiagnostics() -> String { diagnostics.map { "\($0.date.ISO8601Format()) [\($0.level)] \($0.message)" }.joined(separator: "\n") }
     public func updateSettings(_ value: AppSettings) async throws {
         await settingsWriteTask?.value
-        try await settingsStore.save(value); settings = value; queueEngine.fairRoundRobinEnabled = value.fairRoundRobinEnabled
+        try await settingsStore.save(value); settings = value; lanServer.updatePasscode(value.lanRoomPasscode); queueEngine.fairRoundRobinEnabled = value.fairRoundRobinEnabled
         try await persistQueue(); try await notificationScheduler?.updateSchedule(value.musicPlaybackSchedule)
     }
     public func editSettings(_ edit: @escaping (inout AppSettings) -> Void) {
         var next = settings; edit(&next); settings = next
+        lanServer.updatePasscode(next.lanRoomPasscode)
         queueEngine.fairRoundRobinEnabled = next.fairRoundRobinEnabled
         let previous = settingsWriteTask
         settingsWriteTask = Task { [weak self] in
@@ -166,16 +173,22 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public var filteredLocalVideos: [LocalVideoEntity] { localVideos.filter { videoHub.localSearchQuery.isEmpty || ($0.title + " " + $0.folderName).localizedCaseInsensitiveContains(videoHub.localSearchQuery) } }
     public func importLocalVideos(_ videos: [LocalVideoEntity]) { perform { for video in videos { try await self.database.saveLocalVideo(video) }; await self.refreshDatabase() } }
     public func deleteLocalVideo(id: Int64) { perform { try await self.database.transaction { $0.localVideos.removeAll { $0.id == id } }; await self.refreshDatabase() } }
-    public func playLocalVideo(_ video: LocalVideoEntity) { playVideo(UnifiedVideoItem(mediaKey: "local:\(video.id)", sourceType: .LOCAL, title: video.title, subtitle: video.folderName, contentUri: video.contentUri, durationMs: video.durationMs)) }
-    public func playJellyfinVideo(_ item: JellyfinVideoItem) { if item.isSeries { openSeries(item); return }; if item.isSeason { selectSeason(id: item.id); return }; playVideo(UnifiedVideoItem(mediaKey: "jellyfin:\(item.id)", sourceType: .JELLYFIN, title: item.title, subtitle: item.displaySubtitle, streamUrl: item.streamUrl, authHeader: item.authHeader, artworkUrl: item.backdropUrl ?? item.imageUrl, durationMs: item.durationMs, jellyfinItemId: item.id)) }
-    public func playVideo(_ video: UnifiedVideoItem, playlist: [UnifiedVideoItem] = []) {
+    public func playLocalVideo(_ video: LocalVideoEntity) { playVideo(UnifiedVideoItem(mediaKey: "local:\(video.id)", sourceType: .LOCAL, title: video.title, subtitle: video.folderName, contentUri: video.contentUri, durationMs: video.durationMs, localSubtitleUri: video.subtitleUri)) }
+    public func playJellyfinVideo(_ item: JellyfinVideoItem) { if item.isSeries { openSeries(item); return }; if item.isSeason { selectSeason(id: item.id); return }; playVideo(UnifiedVideoItem(mediaKey: "jellyfin:\(item.id)", sourceType: .JELLYFIN, title: item.title, subtitle: item.displaySubtitle, streamUrl: item.streamUrl, authHeader: item.authHeader, artworkUrl: item.backdropUrl ?? item.imageUrl, durationMs: item.durationMs, jellyfinItemId: item.id), serverPositionMs: item.playbackPositionMs) }
+    public func playVideo(_ video: UnifiedVideoItem, playlist: [UnifiedVideoItem] = [], serverPositionMs: Int64 = 0) {
         persistCurrentPlayback()
         perform {
-            let history = self.videoWatchHistory.first { $0.mediaKey == video.mediaKey }, resume = self.settings.videoAutoResume && history?.completed != true ? history?.positionMs ?? 0 : 0
+            let history = self.videoWatchHistory.first { $0.mediaKey == video.mediaKey }, resume = self.settings.videoAutoResume && history?.completed != true ? history?.positionMs ?? serverPositionMs : 0
             self.videoHub.currentVideo = video; self.videoHub.activePlaylist = playlist.isEmpty ? [video] : playlist; self.videoHub.activePlaylistIndex = self.videoHub.activePlaylist.firstIndex { $0.mediaKey == video.mediaKey } ?? 0; self.videoHub.resumeNoticeMs = resume
             let raw = video.localFilePath.map { URL(fileURLWithPath: $0) } ?? video.contentUri.flatMap { self.localURLResolver?($0) ?? URL(string: $0) } ?? video.streamUrl.flatMap(URL.init(string:))
             guard let url = raw else { throw NeonError.invalid("视频没有可用地址") }
-            self.subtitleCues = []; self.subtitleOffsetMs = 0
+            let subtitleSong = video.cachedSongId.flatMap { id in self.cachedSongs.first { $0.id == id } }
+            self.subtitleCues = subtitleSong?.localSubtitlePath.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }.map { SubtitleParser.parse($0, formatHint: subtitleSong?.subtitleFormat) } ?? []
+            if let subtitle = video.localSubtitleUri, let url = self.localURLResolver?(subtitle) ?? URL(string: subtitle), let text = try? String(contentsOf: url, encoding: .utf8) {
+                self.subtitleCues = SubtitleParser.parse(text, formatHint: url.pathExtension)
+            }
+            self.subtitleOffsetMs = subtitleSong?.subtitleOffsetMs ?? 0
+            self.subtitleSheet.targetSongId = video.cachedSongId
             try await self.playerEngine.load(MediaPlaybackRequest(url: url, headers: video.authHeader.map { ["Authorization": $0] } ?? [:], title: video.title, artist: video.subtitle, artworkURL: video.artworkUrl.flatMap(URL.init(string:)), startPositionMs: resume))
             self.playerEngine.setSpeed(history?.playbackSpeed ?? self.settings.videoDefaultSpeed)
             if let item = video.jellyfinItemId { try? await self.jellyfin.reportPlaybackProgress(self.settings.jellyfinConfig, itemId: item, positionMs: resume, paused: false, event: "Start") }
@@ -219,6 +232,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
             let url: URL, headers: [String: String]
             if let path = song.localVideoPath, FileManager.default.fileExists(atPath: path) { url = URL(fileURLWithPath: path); headers = [:] }
             else { guard let server = self.servers.first(where: { $0.id == song.serverId }) else { throw NeonError.invalid("曲库服务器已删除") }; let endpoint = try await self.openList.resolveStreamEndpoint(server: server, remotePath: song.remotePath); url = endpoint.url; headers = endpoint.headers }
+            self.subtitleSheet.targetSongId = song.id
             self.subtitleCues = song.localSubtitlePath.flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }.map { SubtitleParser.parse($0, formatHint: song.subtitleFormat) } ?? []; self.subtitleOffsetMs = song.subtitleOffsetMs
             try await self.playerEngine.load(MediaPlaybackRequest(url: url, headers: headers, title: song.title, artist: song.artist)); self.playerEngine.setVocalChannel(.LEFT_ONLY)
         }
@@ -230,7 +244,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public func downloadSong(_ item: RemoteMediaItem) { perform { let song = try await self.ensureCached(item); guard let server = self.servers.first(where: { $0.id == item.serverId }) else { return }; try await self.cacheManager.enqueue(song, server: server); await self.refreshDatabase() } }
     public func retryDownload(_ song: CachedSongEntity) { perform { guard let server = self.servers.first(where: { $0.id == song.serverId }) else { return }; try await self.cacheManager.enqueue(song, server: server) } }
     public func deleteCache(songId: Int64) { perform { try await self.cacheManager.deleteCache(songId: songId); await self.refreshDatabase() } }
-    public func openSubtitleSheet(songId: Int64? = nil) { subtitleSheet = SubtitleSheetState(isOpen: true, targetSongId: songId ?? currentCachedSong?.id, query: currentCachedSong?.title ?? videoHub.currentVideo?.title ?? "") }
+    public func openSubtitleSheet(songId: Int64? = nil) { subtitleSheet = SubtitleSheetState(isOpen: true, targetSongId: songId ?? activeCachedSong?.id, query: activeCachedSong?.title ?? videoHub.currentVideo?.title ?? "") }
     public func closeSubtitleSheet() { subtitleSheet.isOpen = false }
     public func searchSubtitles(_ query: String) { subtitleSheet.query = query; subtitleSheet.isSearching = true; perform { defer { self.subtitleSheet.isSearching = false }; var candidates: [SubtitleCandidate] = []; if let server = self.activeServer { if let song = self.currentCachedSong { candidates += (try? await self.subtitleSearch.findSameDirectorySubtitles(server: server, videoRemotePath: song.remotePath)) ?? [] }; candidates += (try? await self.subtitleSearch.searchOpenListSubtitles(server: server, keyword: query)) ?? [] }; candidates += (try? await self.subtitleSearch.searchLrcLibOnline(query: query)) ?? []; self.subtitleSheet.candidates = candidates; self.subtitleSheet.statusMessage = "找到 \(candidates.count) 个字幕" } }
     public func selectSubtitle(_ candidate: SubtitleCandidate) { perform { let text: String; if let raw = candidate.rawContent { text = raw } else if let path = candidate.remotePath, let id = candidate.serverId, let server = self.servers.first(where: { $0.id == id }) { text = try await self.openList.downloadSubtitleText(server: server, remotePath: path) } else { throw NeonError.invalid("字幕没有可用内容") }; try await self.setExternalSubtitle(text, format: candidate.format, source: candidate.sourceType.rawValue); self.subtitleSheet.isOpen = false } }
@@ -241,6 +255,30 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     }
     public func playFromWatchHistory(_ history: VideoWatchHistoryEntity) {
         let source = VideoSourceType.fromStorage(history.sourceType)
+        if source == .LOCAL, let video = localVideos.first(where: { "local:\($0.id)" == history.mediaKey }) {
+            playLocalVideo(video)
+            return
+        }
+        if history.mediaKey.hasPrefix("cache:"), let song = cachedSongs.first(where: { "cache:\($0.id)" == history.mediaKey }), let path = song.localVideoPath, FileManager.default.fileExists(atPath: path) {
+            playCachedSongOffline(song)
+            return
+        }
+        if source == .OPENLIST, let serverId = history.serverId, let path = history.remotePath {
+            perform {
+                guard let server = self.servers.first(where: { $0.id == serverId }) else { throw NeonError.invalid("原曲库服务器已删除，请重新选择媒体源") }
+                let endpoint = try await self.openList.resolveStreamEndpoint(server: server, remotePath: path)
+                self.playVideo(UnifiedVideoItem(mediaKey: history.mediaKey, sourceType: source, title: history.title, subtitle: history.subtitle, streamUrl: endpoint.url.absoluteString, authHeader: endpoint.headers["Authorization"], artworkUrl: history.artworkUrl, durationMs: history.durationMs, serverId: serverId, remotePath: path))
+            }
+            return
+        }
+        if source == .JELLYFIN, let id = history.jellyfinItemId {
+            perform {
+                let config = self.settings.jellyfinConfig
+                let url = try self.jellyfin.streamURL(config: config, itemId: id, video: true)
+                self.playVideo(UnifiedVideoItem(mediaKey: history.mediaKey, sourceType: source, title: history.title, subtitle: history.subtitle, streamUrl: url.absoluteString, authHeader: config.apiKey.isEmpty ? nil : "MediaBrowser Token=\"\(config.apiKey)\"", artworkUrl: history.artworkUrl, durationMs: history.durationMs, jellyfinItemId: id))
+            }
+            return
+        }
         let item = UnifiedVideoItem(
             mediaKey: history.mediaKey,
             sourceType: source,
@@ -314,8 +352,8 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public func clearAllCache() {
         perform {
             await self.cacheManager.cancelAll()
-            let completedIds = self.cachedSongs.filter { $0.downloadStatus == "COMPLETED" || $0.localVideoPath != nil }.map(\.id)
-            for id in completedIds { try? await self.cacheManager.deleteCache(songId: id) }
+            let ids = self.cachedSongs.map(\.id)
+            for id in ids { try await self.cacheManager.deleteCache(songId: id) }
             await self.refreshDatabase()
             self.toastMessage = "离线缓存已清空"
         }
@@ -331,7 +369,8 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     }
     public func playMusicQueueIndex(_ index: Int) {
         guard music.queue.indices.contains(index) else { return }
-        playMusic(music.queue[index], queue: music.queue)
+        music.currentIndex = index
+        loadMusicTrack(music.queue[index])
     }
     public func clearMusicQueue() {
         music.queue.removeAll()
@@ -339,11 +378,22 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         music.currentLyrics = []
         playerEngine.stop()
     }
+    public func mountLocalVideoSubtitle(videoId: Int64, text: String, format: String) async throws {
+        let file = root.appendingPathComponent("Subtitles/local-\(videoId).\(format)")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try text.write(to: file, atomically: true, encoding: .utf8)
+        try await database.transaction { state in
+            guard let i = state.localVideos.firstIndex(where: { $0.id == videoId }) else { throw NeonError.invalid("本地视频不存在") }
+            state.localVideos[i].subtitleUri = file.absoluteString
+        }
+        await refreshDatabase()
+        if let video = localVideos.first(where: { $0.id == videoId }) { playLocalVideo(video) }
+    }
     public func setExternalSubtitle(_ text: String, format: String, source: String = "LOCAL_CACHE") async throws {
         let parsed = SubtitleParser.parse(text, formatHint: format)
         if appMode == .MUSIC { music.currentLyrics = parsed }
         subtitleCues = parsed
-        guard let id = subtitleSheet.targetSongId ?? currentCachedSong?.id else { return }
+        guard appMode == .VIDEO, let id = subtitleSheet.targetSongId ?? activeCachedSong?.id else { return }
         let file = root.appendingPathComponent("Cache/\(id).\(format)")
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         try text.write(to: file, atomically: true, encoding: .utf8)
@@ -356,7 +406,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         }
         await refreshDatabase()
     }
-    public func adjustSubtitleOffset(_ deltaMs: Int64) { subtitleOffsetMs += deltaMs; if let id = currentCachedSong?.id { perform { try await self.database.transaction { state in if let i = state.cachedSongs.firstIndex(where: { $0.id == id }) { state.cachedSongs[i].subtitleOffsetMs = self.subtitleOffsetMs } } } } }
+    public func adjustSubtitleOffset(_ deltaMs: Int64) { subtitleOffsetMs += deltaMs; if let id = activeCachedSong?.id { perform { try await self.database.transaction { state in if let i = state.cachedSongs.firstIndex(where: { $0.id == id }) { state.cachedSongs[i].subtitleOffsetMs = self.subtitleOffsetMs } } } } }
     public func loadMusicHub() { guard settings.jellyfinConfig.isConfigured else { return }; music.isLoading = true; perform { defer { self.music.isLoading = false }; let c = self.settings.jellyfinConfig; self.music.libraries = try await self.jellyfin.fetchMediaLibraries(c); self.music.dailyPicks = try await self.jellyfin.fetchDailyRecommendations(c, parentId: self.music.selectedLibraryId); self.music.recentTracks = (try? await self.jellyfin.fetchResumeAndRecent(c, parentId: self.music.selectedLibraryId)) ?? []; self.music.favoriteTracks = (try? await self.jellyfin.fetchFavoriteTracks(c, parentId: self.music.selectedLibraryId)) ?? []; self.music.latestAlbums = (try? await self.jellyfin.fetchLatestAdditions(c, parentId: self.music.selectedLibraryId)) ?? []; self.music.playlists = (try? await self.jellyfin.fetchPlaylists(c)) ?? []; self.music.tracks = try await self.jellyfin.fetchTracks(c, parentId: self.music.selectedLibraryId); self.music.error = nil } }
     public func selectMusicLibrary(id: String?) { music.selectedLibraryId = id; music.selectedAlbum = nil; music.selectedArtist = nil; music.selectedPlaylist = nil; loadMusicHub() }
     public func refreshDailyPicks() { music.isRefreshingDaily = true; perform { defer { self.music.isRefreshingDaily = false }; self.music.dailyPicks = try await self.jellyfin.fetchDailyRecommendations(self.settings.jellyfinConfig, parentId: self.music.selectedLibraryId) } }
@@ -364,7 +414,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public func setMusicLayout(_ layout: MusicLibraryDisplayLayout) { music.libraryDisplayLayout = layout }
     public func searchMusic(_ query: String) { music.searchQuery = query; perform { self.music.tracks = try await self.jellyfin.fetchTracks(self.settings.jellyfinConfig, parentId: self.music.selectedLibraryId, searchTerm: query) } }
     public func openArtist(_ artist: JellyfinArtist) { music.selectedArtist = artist; perform { self.music.selectedArtistAlbums = try await self.jellyfin.fetchAlbums(self.settings.jellyfinConfig, artistId: artist.id); self.music.tracks = try await self.jellyfin.fetchTracks(self.settings.jellyfinConfig, artistId: artist.id) } }
-    public func openAlbum(_ album: JellyfinAlbum) { music.selectedAlbum = album; perform { self.music.tracks = try await self.jellyfin.fetchTracks(self.settings.jellyfinConfig, parentId: album.id) } }
+    public func openAlbum(_ album: JellyfinAlbum) { music.selectedArtist = nil; music.selectedPlaylist = nil; music.selectedAlbum = album; perform { self.music.tracks = try await self.jellyfin.fetchTracks(self.settings.jellyfinConfig, parentId: album.id) } }
     public func openPlaylist(_ playlist: JellyfinPlaylist) { music.selectedPlaylist = playlist; perform { self.music.tracks = try await self.jellyfin.fetchPlaylistTracks(self.settings.jellyfinConfig, playlistId: playlist.id) } }
     public func closeMusicDetail() { music.selectedArtist = nil; music.selectedAlbum = nil; music.selectedPlaylist = nil; loadMusicHub() }
     public func createMusicPlaylist(name: String, tracks: [JellyfinTrack] = []) { perform { _ = try await self.jellyfin.createPlaylist(self.settings.jellyfinConfig, name: name, itemIds: tracks.map(\.id)); self.music.playlists = try await self.jellyfin.fetchPlaylists(self.settings.jellyfinConfig) } }
@@ -375,10 +425,14 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public func instantMix(_ track: JellyfinTrack) { perform { let tracks = try await self.jellyfin.fetchInstantMix(self.settings.jellyfinConfig, itemId: track.id); if let first = tracks.first { self.playMusic(first, queue: tracks) } } }
     public func playMusic(_ track: JellyfinTrack, queue: [JellyfinTrack] = []) {
         music.queue = queue.isEmpty ? [track] : queue; music.currentIndex = music.queue.firstIndex { $0.id == track.id } ?? 0
+        loadMusicTrack(track)
+    }
+    private func loadMusicTrack(_ track: JellyfinTrack) {
+        music.currentLyrics = []
         perform { guard let url = URL(string: track.streamUrl) else { throw NeonError.invalid("歌曲地址无效") }; try await self.playerEngine.load(MediaPlaybackRequest(url: url, headers: track.authHeader.map { ["Authorization": $0] } ?? [:], title: track.title, artist: track.artist, artworkURL: track.imageUrl.flatMap(URL.init(string:)), audioOnly: true, startPositionMs: track.playbackPositionMs)); self.playerEngine.setSpeed(self.music.playbackSpeed); self.music.currentLyrics = (try? await self.jellyfin.fetchTrackLyrics(self.settings.jellyfinConfig, itemId: track.id)) ?? []; try? await self.jellyfin.reportPlaybackProgress(self.settings.jellyfinConfig, itemId: track.id, positionMs: track.playbackPositionMs, paused: false, event: "Start") }
     }
     public func enqueueMusic(_ track: JellyfinTrack) { music.queue.append(track); if music.currentIndex < 0 { playMusic(track, queue: music.queue) } }
-    public func removeMusicQueueItem(index: Int) { guard music.queue.indices.contains(index) else { return }; music.queue.remove(at: index); if index < music.currentIndex { music.currentIndex -= 1 } else if index == music.currentIndex { music.currentIndex = min(index, music.queue.count - 1); if music.queue.indices.contains(music.currentIndex) { playMusic(music.queue[music.currentIndex], queue: music.queue) } else { playerEngine.stop() } } }
+    public func removeMusicQueueItem(index: Int) { guard music.queue.indices.contains(index) else { return }; music.queue.remove(at: index); if index < music.currentIndex { music.currentIndex -= 1 } else if index == music.currentIndex { music.currentIndex = min(index, music.queue.count - 1); if music.queue.indices.contains(music.currentIndex) { playMusicQueueIndex(music.currentIndex) } else { playerEngine.stop() } } }
     public func setMusicPlayMode(_ mode: MusicPlayMode) { music.playMode = mode }
     public func setSleepTimer(minutes: Int) { music.sleepTimerPresetMinutes = max(0, minutes); music.sleepTimerRemainingSec = max(0, minutes) * 60 }
     public func persistCurrentPlayback() {
@@ -404,16 +458,28 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public func startPictureInPicture() { playerEngine.startPictureInPicture() }
     public func next() {
         if appMode == .MUSIC {
-            guard !music.queue.isEmpty else { return }; let i = music.playMode == .LOOP_ONE ? music.currentIndex : music.playMode == .SHUFFLE ? Int.random(in: music.queue.indices) : (music.currentIndex + 1) % music.queue.count; playMusic(music.queue[max(0, i)], queue: music.queue)
+            guard !music.queue.isEmpty else { return }; let i = music.playMode == .LOOP_ONE ? music.currentIndex : music.playMode == .SHUFFLE ? Int.random(in: music.queue.indices) : (music.currentIndex + 1) % music.queue.count; playMusicQueueIndex(max(0, i))
         } else if videoSubMode == .KTV { perform { _ = self.queueEngine.advance(); try await self.persistQueue(); self.playQueueFirst() } }
         else if videoHub.activePlaylist.indices.contains(videoHub.activePlaylistIndex + 1) { let playlist = videoHub.activePlaylist; playVideo(playlist[videoHub.activePlaylistIndex + 1], playlist: playlist) }
     }
-    public func previous() { if appMode == .MUSIC && !music.queue.isEmpty { playMusic(music.queue[(music.currentIndex - 1 + music.queue.count) % music.queue.count], queue: music.queue) } else if videoHub.activePlaylist.indices.contains(videoHub.activePlaylistIndex - 1) { let playlist = videoHub.activePlaylist; playVideo(playlist[videoHub.activePlaylistIndex - 1], playlist: playlist) } else { replay() } }
+    public func previous() { if appMode == .MUSIC && !music.queue.isEmpty { playMusicQueueIndex((music.currentIndex - 1 + music.queue.count) % music.queue.count) } else if videoHub.activePlaylist.indices.contains(videoHub.activePlaylistIndex - 1) { let playlist = videoHub.activePlaylist; playVideo(playlist[videoHub.activePlaylistIndex - 1], playlist: playlist) } else { replay() } }
     public func startLAN() { do { try lanServer.start(port: settings.lanServerPort, passcode: settings.lanRoomPasscode) } catch { report(error) } }
     public func stopLAN() { lanServer.stop() }
     public func exportBackup(password: String) throws -> String { try EncryptedConfigBackup.encrypt(ConfigBackupBundle(settings: settings, servers: servers), password: password) }
     public func previewBackup(_ payload: String, password: String) throws -> ConfigBackupBundle { try EncryptedConfigBackup.decrypt(payload, password: password) }
-    public func applyBackup(_ bundle: ConfigBackupBundle) async throws { try await database.transaction { $0.mediaServers = bundle.servers.enumerated().map { index, row in var row = row; row.id = Int64(index + 1); return row } }; try await updateSettings(bundle.settings); customStylePacks = (try? JSONDecoder().decode([KtvStylePack].self, from: Data(settings.customStylePacksJson.utf8))) ?? []; await refreshDatabase(); toastMessage = "配置已恢复" }
+    public func applyBackup(_ bundle: ConfigBackupBundle) async throws {
+        await cacheManager.cancelAll()
+        try await database.transaction { state in
+            // Imported server IDs are not serialized by Android. Allocate fresh IDs above
+            // every retained reference so old cache/history can never address a new host.
+            let referenced = state.mediaServers.map(\.id) + state.cachedSongs.map(\.serverId) + state.queueItems.map(\.serverId) + state.indexedMedia.map(\.serverId) + state.videoWatchHistory.compactMap(\.serverId) + state.singerSongStats.compactMap(\.lastServerId)
+            let firstID = (referenced.max() ?? 0) + 1
+            state.mediaServers = bundle.servers.enumerated().map { index, row in var row = row; row.id = firstID + Int64(index); return row }
+        }
+        try await updateSettings(bundle.settings)
+        customStylePacks = (try? JSONDecoder().decode([KtvStylePack].self, from: Data(settings.customStylePacksJson.utf8))) ?? []
+        await refreshDatabase(); toastMessage = "配置已恢复"
+    }
     public func selectStylePack(id: String) { editSettings { $0.activeStylePackId = id } }
     public func importStylePack(_ raw: String, activate: Bool = true) throws { let pack = try StylePackManager.parseStylePackJson(raw); customStylePacks.removeAll { $0.id == pack.id }; customStylePacks.append(pack); let json = String(data: try JSONEncoder().encode(customStylePacks), encoding: .utf8)!; editSettings { $0.customStylePacksJson = json; if activate { $0.activeStylePackId = pack.id } } }
     public func deleteStylePack(id: String) { customStylePacks.removeAll { $0.id == id }; let json = String(data: (try? JSONEncoder().encode(customStylePacks)) ?? Data("[]".utf8), encoding: .utf8)!; editSettings { $0.customStylePacksJson = json; if $0.activeStylePackId == id { $0.activeStylePackId = StylePackManager.defaultPackId } } }

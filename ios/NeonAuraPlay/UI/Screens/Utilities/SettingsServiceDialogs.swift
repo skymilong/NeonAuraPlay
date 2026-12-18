@@ -81,6 +81,13 @@ struct JellyfinConfigDialog: View {
                     .disabled(serverUrl.trimmed.isEmpty)
                 }
             }
+            .onChange(of: store.settings.jellyfinConfig) { config in
+                // Authentication saves a resolved token/UserId into the store. Keep the
+                // visible form in sync so a later Save cannot overwrite them with blanks.
+                guard config.serverUrl == serverUrl.trimmed, config.username == username.trimmed else { return }
+                apiKey = config.apiKey
+                userId = config.userId
+            }
             .onAppear {
                 let c = store.settings.jellyfinConfig
                 serverUrl = c.serverUrl

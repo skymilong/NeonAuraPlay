@@ -95,8 +95,7 @@ struct VideoHubScreen: View {
                 Task {
                     do {
                         let loaded = try platform.importer.readSubtitle(first)
-                        store.playLocalVideo(video)
-                        try await store.setExternalSubtitle(loaded.text, format: loaded.format, source: "LOCAL_CACHE")
+                        try await store.mountLocalVideoSubtitle(videoId: video.id, text: loaded.text, format: loaded.format)
                         store.toastMessage = "已为《\(video.title)》挂载字幕"
                     } catch {
                         store.errorMessage = error.localizedDescription

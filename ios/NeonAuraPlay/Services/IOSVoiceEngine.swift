@@ -22,7 +22,7 @@ import NeonAuraCore
         guard status == .authorized else { throw NeonError.unavailable("请在设置中允许语音识别") }
         let allowed = await withCheckedContinuation { continuation in AVAudioSession.sharedInstance().requestRecordPermission { continuation.resume(returning: $0) } }
         guard allowed, let recognizer, recognizer.isAvailable else { throw NeonError.unavailable("麦克风或语音识别不可用") }
-        let session = AVAudioSession.sharedInstance(); try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth, .duckOthers]); try session.setActive(true)
+        let session = AVAudioSession.sharedInstance(); try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP, .duckOthers]); try session.setActive(true)
         let id = UUID(); generation = id; let request = SFSpeechAudioBufferRecognitionRequest(); request.shouldReportPartialResults = true; recognition = request
         let input = audio.inputNode, format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw NeonError.unavailable("麦克风音频格式不可用") }

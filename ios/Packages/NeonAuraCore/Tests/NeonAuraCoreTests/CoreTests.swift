@@ -105,7 +105,7 @@ final class CoreTests: XCTestCase {
         let deleted = await db.snapshot()
         XCTAssertTrue(deleted.mediaServers.isEmpty)
     }
-    func testHTTPParserAndRoute() async throws {
+    @MainActor func testHTTPParserAndRoute() async throws {
         let request = try HTTPRequest.parse(Data("POST /api/control?user=A HTTP/1.1\r\nContent-Length: 2\r\nX-Room-Passcode: 1234\r\n\r\n{}".utf8))
         XCTAssertEqual(request.path, "/api/control")
         XCTAssertEqual(request.headers["x-room-passcode"], "1234")

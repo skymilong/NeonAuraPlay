@@ -34,7 +34,9 @@ public struct KtvQueueEngine: Sendable {
     }
     public mutating func recomputeRounds() {
         var counts: [String: Int] = [:]
-        let indices = items.indices.filter { items[$0].status == "WAITING" }.sorted { items[$0].createdAt == items[$1].createdAt ? items[$0].id < items[$1].id : items[$0].createdAt < items[$1].createdAt }
+        // Played and playing entries still consume their singer's turn. Re-numbering only
+        // WAITING entries after every cut lets the first singer jump ahead repeatedly.
+        let indices = items.indices.sorted { items[$0].createdAt == items[$1].createdAt ? items[$0].id < items[$1].id : items[$0].createdAt < items[$1].createdAt }
         for i in indices {
             if items[i].isPinned { items[i].roundIndex = 0 }
             else if fairRoundRobinEnabled {

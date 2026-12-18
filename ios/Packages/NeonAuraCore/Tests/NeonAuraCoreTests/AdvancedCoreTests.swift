@@ -18,6 +18,16 @@ final class AdvancedCoreTests: XCTestCase {
         let damaged = "NKCFG1:" + bytes.base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
         XCTAssertThrowsError(try EncryptedConfigBackup.decrypt(damaged, password: "1234"))
     }
+    func testIndependentAndroidFormatJVMFixture() throws {
+        // Independently generated with the Android codec's PBKDF2/HMAC and
+        // javax.crypto AES-GCM, rather than round-tripping the Swift encoder.
+        let fixture = "NKCFG1:AQABAgMEBQYHCAkKCwwNDg8gISIjJCUmJygpKivdU3j2PK3bb0-pKUV5SvPxfnTwJaCqG_ggTgs0D9qoJ_q31MRUQJUh7YbL3uQS6C-N-wZIHQwmLjKalx566prtCyckPXSv_LJDvrgd56nHHTmZeHtxsK_-dRfP9yvx15djR0CI1G-kOn1qnGeP9mb1DZwmLo16ozpOqXc3prJKylnhog"
+        let bundle = try EncryptedConfigBackup.decrypt(fixture, password: "1234")
+        XCTAssertEqual(bundle.schemaVersion, 1)
+        XCTAssertEqual(bundle.servers.first?.name, "Android fixture")
+        XCTAssertEqual(bundle.servers.first?.baseUrl, "https://example.com")
+        XCTAssertThrowsError(try EncryptedConfigBackup.decrypt(fixture, password: "wrong"))
+    }
     func testSubtitleEmptyBoundaryAndMetadata() {
         XCTAssertTrue(SubtitleParser.parse("").isEmpty)
         let cues = SubtitleParser.parse("[ar:artist]\n[00:01]one\n[00:04]two", formatHint: "lrc")
@@ -115,6 +125,219 @@ final class AdvancedCoreTests: XCTestCase {
         store.editSettings { $0.defaultUsername = "User" }
         XCTAssertEqual(store.appMode, .MUSIC)
         XCTAssertEqual(store.settings.defaultUsername, "User")
+    }
+    func testFairQueueAdvancesAcrossCompletedRounds() {
+        var queue = KtvQueueEngine()
+        let a1 = queue.enqueue(QueueItemEntity(title: "A1", orderedBy: "A", createdAt: 1))
+        _ = queue.enqueue(QueueItemEntity(title: "A2", orderedBy: "A", createdAt: 2))
+        _ = queue.enqueue(QueueItemEntity(title: "B1", orderedBy: "B", createdAt: 3))
+        _ = queue.enqueue(QueueItemEntity(title: "B2", orderedBy: "B", createdAt: 4))
+        queue.markPlaying(id: a1.id)
+        XCTAssertEqual(queue.activeQueue.map(\.title), ["A1", "B1", "A2", "B2"])
+        XCTAssertEqual(queue.advance()?.title, "B1")
+        queue.markPlaying(id: queue.activeQueue[0].id)
+        XCTAssertEqual(queue.advance()?.title, "A2")
+    }
+    @MainActor func testDuplicateMusicQueuePreservesOccurrence() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = try NeonAuraStore(rootDirectory: root, playerEngine: MockMediaPlayerEngine())
+        let a = JellyfinTrack(id: "a"), b = JellyfinTrack(id: "b"), c = JellyfinTrack(id: "c")
+        store.editSettings { $0.appMode = .MUSIC }
+        store.playMusic(a, queue: [a, b, a, c])
+        store.playMusicQueueIndex(1)
+        store.next()
+        XCTAssertEqual(store.music.currentIndex, 2)
+        store.next()
+        XCTAssertEqual(store.music.currentTrack?.id, "c")
+        store.previous()
+        XCTAssertEqual(store.music.currentIndex, 2)
+        store.shutdown()
+    }
+    @MainActor func testAlbumNavigationClearsArtist() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = try NeonAuraStore(rootDirectory: root, playerEngine: MockMediaPlayerEngine())
+        store.openArtist(JellyfinArtist(id: "artist"))
+        store.openAlbum(JellyfinAlbum(id: "album"))
+        XCTAssertNil(store.music.selectedArtist)
+        XCTAssertEqual(store.music.selectedAlbum?.id, "album")
+        store.shutdown()
+    }
+    @MainActor func testJellyfinResumeUsesServerPosition() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let engine = MockMediaPlayerEngine(), store = try NeonAuraStore(rootDirectory: root, playerEngine: engine)
+        store.playJellyfinVideo(JellyfinVideoItem(id: "video", playbackPositionMs: 42000, streamUrl: "https://example.com/video"))
+        for _ in 0..<100 where engine.state.loadedStreamUrl == nil { await Task.yield() }
+        XCTAssertEqual(engine.state.positionMs, 42000)
+        store.shutdown()
+    }
+    func testFailedCacheDeletionRemovesPartialFile() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = try NeonAuraDatabase(url: root.appendingPathComponent("database.json"))
+        let cacheRoot = root.appendingPathComponent("Cache")
+        try FileManager.default.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
+        let part = cacheRoot.appendingPathComponent("1.mp4.part")
+        try Data("partial video".utf8).write(to: part)
+        try await database.transaction { $0.cachedSongs = [CachedSongEntity(id: 1, fileName: "video.mp4", downloadStatus: "FAILED")] }
+        let cache = OfflineCacheManager(database: database, client: OpenListWebDavClient(), root: cacheRoot)
+        try await cache.deleteCache(songId: 1)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: part.path))
+        let size = await cache.storageSizeBytes()
+        XCTAssertEqual(size, 0)
+    }
+    @MainActor func testBackupDoesNotReuseExistingServerIdentifiers() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = try NeonAuraStore(rootDirectory: root, playerEngine: MockMediaPlayerEngine())
+        try await store.database.transaction { state in
+            state.mediaServers = [MediaServerEntity(id: 1, baseUrl: "https://old.example.com")]
+            state.cachedSongs = [CachedSongEntity(id: 1, serverId: 1)]
+            state.queueItems = [QueueItemEntity(id: 1, serverId: 1)]
+        }
+        try await store.applyBackup(ConfigBackupBundle(servers: [MediaServerEntity(baseUrl: "https://new.example.com")]))
+        XCTAssertNotEqual(store.servers.first?.id, 1)
+        XCTAssertEqual(store.cachedSongs.first?.serverId, 1)
+        store.shutdown()
+    }
+    @MainActor func testWatchHistoryReResolvesWebDAVAuthentication() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let engine = MockMediaPlayerEngine()
+        let store = try NeonAuraStore(rootDirectory: root, playerEngine: engine)
+        let server = MediaServerEntity(id: 1, baseUrl: "https://new.example.com", username: "u", password: "p", protocolMode: "WEBDAV_ONLY")
+        _ = try await store.database.saveServer(server)
+        await store.refreshDatabase()
+        store.playFromWatchHistory(VideoWatchHistoryEntity(mediaKey: "openlist:1:/a.mp4", sourceType: "OPENLIST", streamOrUri: "https://expired.example.com/a.mp4", serverId: 1, remotePath: "/a.mp4"))
+        for _ in 0..<100 where engine.state.loadedStreamUrl == nil { await Task.yield() }
+        XCTAssertEqual(URL(string: engine.state.loadedStreamUrl ?? "")?.host, "new.example.com")
+        XCTAssertNotNil(store.videoHub.currentVideo?.authHeader)
+        store.shutdown()
+    }
+    @MainActor func testRunningLANImmediatelyUsesEditedPasscode() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = try NeonAuraStore(rootDirectory: root, playerEngine: MockMediaPlayerEngine())
+        defer { store.shutdown(); try? FileManager.default.removeItem(at: root) }
+        let port = Int.random(in: 40000...60000)
+        store.editSettings { $0.lanServerPort = port; $0.lanRoomPasscode = "" }
+        store.startLAN()
+        for _ in 0..<500 where !store.lanState.isRunning { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(store.lanState.isRunning, store.lanState.statusMessage)
+        store.editSettings { $0.lanRoomPasscode = "new-code" }
+        let (_, denied) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/api/status")!)
+        XCTAssertEqual((denied as? HTTPURLResponse)?.statusCode, 401)
+        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/status")!)
+        request.setValue("new-code", forHTTPHeaderField: "X-Room-Passcode")
+        let (_, accepted) = try await URLSession.shared.data(for: request)
+        XCTAssertEqual((accepted as? HTTPURLResponse)?.statusCode, 200)
+    }
+    @MainActor func testCachedCinemaSubtitleDoesNotModifyKTVQueueSong() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let store = try NeonAuraStore(rootDirectory: root, playerEngine: MockMediaPlayerEngine())
+        store.editSettings { $0.videoSubMode = .CINEMA }
+        try await store.database.transaction { state in
+            state.cachedSongs = [CachedSongEntity(id: 1), CachedSongEntity(id: 2)]
+            state.queueItems = [QueueItemEntity(id: 1, cachedSongId: 1)]
+        }
+        await store.refreshDatabase()
+        store.playVideo(UnifiedVideoItem(mediaKey: "cache:2", streamUrl: "https://example.com/a", cachedSongId: 2))
+        for _ in 0..<100 where store.videoHub.currentVideo == nil { await Task.yield() }
+        store.openSubtitleSheet()
+        try await store.setExternalSubtitle("[00:01]Cinema", format: "lrc")
+        let snapshot = await store.database.snapshot()
+        XCTAssertNil(snapshot.cachedSongs.first(where: { $0.id == 1 })?.localSubtitlePath)
+        XCTAssertNotNil(snapshot.cachedSongs.first(where: { $0.id == 2 })?.localSubtitlePath)
+        store.shutdown()
+    }
+    @MainActor func testLocalVideoRestoresMountedSubtitle() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let subtitleURL = root.appendingPathComponent("mounted.lrc")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try "[00:01]Mounted".write(to: subtitleURL, atomically: true, encoding: .utf8)
+        let engine = MockMediaPlayerEngine(), store = try NeonAuraStore(rootDirectory: root, playerEngine: engine)
+        store.playLocalVideo(LocalVideoEntity(id: 1, contentUri: "file:///video.mp4", subtitleUri: subtitleURL.absoluteString))
+        for _ in 0..<100 where engine.state.loadedStreamUrl == nil { await Task.yield() }
+        XCTAssertEqual(store.subtitleCues.first?.text, "Mounted")
+        store.shutdown()
+    }
+    @MainActor func testExternalPausePersistsCinemaPosition() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let engine = MockMediaPlayerEngine(), store = try NeonAuraStore(rootDirectory: root, playerEngine: engine)
+        store.playVideo(UnifiedVideoItem(mediaKey: "remote-pause", streamUrl: "https://example.com/a.mp4"))
+        for _ in 0..<100 where !engine.state.isPlaying { await Task.yield() }
+        engine.seek(toMs: 7500)
+        engine.pause() // Remote command / audio-session interruption bypasses the view.
+        for _ in 0..<100 {
+            if await store.database.snapshot().videoWatchHistory.first?.positionMs == 7500 { break }
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        let snapshot = await store.database.snapshot()
+        XCTAssertEqual(snapshot.videoWatchHistory.first?.positionMs, 7500)
+        store.shutdown()
+    }
+    @MainActor func testLocalHistoryRestoresMountedSubtitle() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let engine = MockMediaPlayerEngine(), store = try NeonAuraStore(rootDirectory: root, playerEngine: engine)
+        defer { store.shutdown() }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let subtitle = root.appendingPathComponent("history.lrc")
+        try "[00:01]History subtitle".write(to: subtitle, atomically: true, encoding: .utf8)
+        try await store.database.saveLocalVideo(LocalVideoEntity(id: 1, contentUri: "file:///video.mp4", subtitleUri: subtitle.absoluteString))
+        await store.refreshDatabase()
+        store.playFromWatchHistory(VideoWatchHistoryEntity(mediaKey: "local:1", sourceType: "LOCAL", streamOrUri: "file:///video.mp4"))
+        for _ in 0..<100 where engine.state.loadedStreamUrl == nil { await Task.yield() }
+        XCTAssertEqual(store.subtitleCues.first?.text, "History subtitle")
+    }
+    @MainActor func testQueueAdvanceResetsSubtitleTarget() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let engine = MockMediaPlayerEngine(), store = try NeonAuraStore(rootDirectory: root, playerEngine: engine)
+        defer { store.shutdown() }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let video = root.appendingPathComponent("video.mp4")
+        try Data().write(to: video)
+        try await store.database.transaction { state in
+            state.cachedSongs = [CachedSongEntity(id: 1, localVideoPath: video.path), CachedSongEntity(id: 2, localVideoPath: video.path)]
+            state.queueItems = [QueueItemEntity(id: 1, cachedSongId: 1), QueueItemEntity(id: 2, cachedSongId: 2)]
+        }
+        store.editSettings { $0.appMode = .VIDEO; $0.videoSubMode = .KTV }
+        await store.refreshDatabase()
+        store.openSubtitleSheet()
+        store.closeSubtitleSheet()
+        store.next()
+        for _ in 0..<500 where engine.state.loadedStreamUrl == nil { try await Task.sleep(nanoseconds: 1_000_000) }
+        XCTAssertEqual(store.currentCachedSong?.id, 2)
+        try await store.setExternalSubtitle("[00:01]Second song", format: "lrc")
+        let snapshot = await store.database.snapshot()
+        XCTAssertNil(snapshot.cachedSongs.first(where: { $0.id == 1 })?.localSubtitlePath)
+        XCTAssertNotNil(snapshot.cachedSongs.first(where: { $0.id == 2 })?.localSubtitlePath)
+    }
+    @MainActor func testCachedHistoryPlaysOfflineAndRestoresSubtitle() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let engine = MockMediaPlayerEngine(), store = try NeonAuraStore(rootDirectory: root, playerEngine: engine)
+        defer { store.shutdown() }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let video = root.appendingPathComponent("cached.mp4"), subtitle = root.appendingPathComponent("cached.lrc")
+        try Data().write(to: video)
+        try "[00:01]Offline subtitle".write(to: subtitle, atomically: true, encoding: .utf8)
+        try await store.database.transaction { $0.cachedSongs = [CachedSongEntity(id: 1, serverId: 99, localVideoPath: video.path, localSubtitlePath: subtitle.path, subtitleFormat: "lrc")] }
+        await store.refreshDatabase()
+        store.playFromWatchHistory(VideoWatchHistoryEntity(mediaKey: "cache:1", sourceType: "OPENLIST", streamOrUri: video.path, serverId: 99, remotePath: "/deleted-server.mp4"))
+        for _ in 0..<500 where engine.state.loadedStreamUrl == nil { try await Task.sleep(nanoseconds: 1_000_000) }
+        XCTAssertEqual(engine.state.loadedStreamUrl, video.absoluteString)
+        XCTAssertEqual(store.subtitleCues.first?.text, "Offline subtitle")
+    }
+    @MainActor func testMountLocalSubtitlePersistsForReplay() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let engine = MockMediaPlayerEngine(), store = try NeonAuraStore(rootDirectory: root, playerEngine: engine)
+        defer { store.shutdown() }
+        try await store.database.saveLocalVideo(LocalVideoEntity(id: 1, contentUri: "file:///local.mp4"))
+        try await store.mountLocalVideoSubtitle(videoId: 1, text: "[00:01]Persisted subtitle", format: "lrc")
+        for _ in 0..<500 where engine.state.loadedStreamUrl == nil { try await Task.sleep(nanoseconds: 1_000_000) }
+        let snapshot = await store.database.snapshot()
+        let uri = try XCTUnwrap(snapshot.localVideos.first?.subtitleUri)
+        XCTAssertEqual(try String(contentsOf: XCTUnwrap(URL(string: uri)), encoding: .utf8), "[00:01]Persisted subtitle")
+        XCTAssertEqual(store.subtitleCues.first?.text, "Persisted subtitle")
     }
     func testHTTPMalformedAndDuplicateLengthRejection() {
         XCTAssertThrowsError(try HTTPRequest.parse(Data("POST / HTTP/1.1\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}".utf8)))

@@ -28,7 +28,7 @@ struct CacheScreen: View {
                             Text("离线缓存管理")
                                 .font(theme.headlineFont(20, weight: .bold))
                                 .foregroundStyle(theme.textPrimary)
-                            Text("已缓存 \(store.cachedSongs.filter { $0.downloadStatus == "COMPLETED" }.count) 首 · 占用 \(MediaFileParser.formatSize(store.cacheSizeBytes))")
+                            Text("已缓存 \(store.cachedSongs.filter { $0.downloadStatus == "COMPLETED" }.count) 首 · 占用 \(MediaFileParser.formatFileSize(store.cacheSizeBytes))")
                                 .font(theme.captionFont(12.5))
                                 .foregroundStyle(theme.textSecondary)
                         }
@@ -112,7 +112,7 @@ struct CacheScreen: View {
                 store.clearAllCache()
             }
         } message: {
-            Text("将删除所有本地已下载的视频与字幕缓存文件，释放 \(MediaFileParser.formatSize(store.cacheSizeBytes)) 空间。")
+            Text("将删除所有本地已下载的视频与字幕缓存文件，释放 \(MediaFileParser.formatFileSize(store.cacheSizeBytes)) 空间。")
         }
     }
 
@@ -202,7 +202,7 @@ struct CacheScreen: View {
                 HStack(spacing: 6) {
                     Text(song.artist)
                     if song.sizeBytes > 0 {
-                        Text("· \(MediaFileParser.formatSize(song.sizeBytes))")
+                        Text("· \(MediaFileParser.formatFileSize(song.sizeBytes))")
                     }
                     if song.localSubtitlePath != nil {
                         Text("· 含字幕")

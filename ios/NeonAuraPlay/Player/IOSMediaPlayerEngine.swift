@@ -39,9 +39,9 @@ private func makeAudioTap(context: ChannelTapContext) -> MTAudioProcessingTap? {
         let status = MTAudioProcessingTapGetSourceAudio(tap, frames, list, flags, nil, outputFrames)
         if status == noErr { Unmanaged<ChannelTapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue().process(list, frames: Int(outputFrames.pointee)) }
     })
-    var tap: Unmanaged<MTAudioProcessingTap>?
+    var tap: MTAudioProcessingTap?
     guard MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PreEffects, &tap) == noErr else { Unmanaged<ChannelTapContext>.fromOpaque(retained).release(); return nil }
-    return tap?.takeRetainedValue()
+    return tap
 }
 
 @MainActor final class IOSMediaPlayerEngine: NSObject, ObservableObject, MediaPlayerEngine {
@@ -59,6 +59,7 @@ private func makeAudioTap(context: ChannelTapContext) -> MTAudioProcessingTap? {
     private var commandTargets: [(MPRemoteCommand, Any)] = []
     private var loadID = UUID()
     private var audioOptions: [AVMediaSelectionOption] = [], subtitleOptions: [AVMediaSelectionOption] = []
+    private var audioGroup: AVMediaSelectionGroup?, subtitleGroup: AVMediaSelectionGroup?
     private var failedPrimary = false
     #if canImport(KSPlayer)
     private var ksPlayer: KSMEPlayer?
@@ -93,7 +94,12 @@ private func makeAudioTap(context: ChannelTapContext) -> MTAudioProcessingTap? {
     }
     private func audioSession() throws { let session = AVAudioSession.sharedInstance(); try session.setCategory(.playback, mode: .default, options: [.allowAirPlay, .allowBluetoothA2DP]); try session.setActive(true) }
     func load(_ request: MediaPlaybackRequest) async throws {
+        let previousState = state
         try audioSession(); stop(); self.request = request; failedPrimary = false
+        state.volume = previousState.volume; state.isDucked = previousState.isDucked
+        state.playbackSpeed = previousState.playbackSpeed; state.resizeMode = previousState.resizeMode
+        state.vocalChannelMode = request.audioOnly ? .STEREO : previousState.vocalChannelMode
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         state.loadedStreamUrl = request.url.absoluteString; state.loadedVideoPath = request.url.isFileURL ? request.url.path : nil; state.isAudioOnly = request.audioOnly; state.playbackState = 2
         #if canImport(KSPlayer)
         let options = KSOptions(); options.appendHeader(request.headers); options.videoDisable = request.audioOnly; options.startPlayTime = Double(request.startPositionMs) / 1000; options.autoSelectEmbedSubtitle = true
@@ -127,11 +133,14 @@ private func makeAudioTap(context: ChannelTapContext) -> MTAudioProcessingTap? {
         if let track = tracks.first, let tap = makeAudioTap(context: tapContext) { let parameters = AVMutableAudioMixInputParameters(track: track); parameters.audioTapProcessor = tap; let mix = AVMutableAudioMix(); mix.inputParameters = [parameters]; item.audioMix = mix }
         else { state.audioWarning = "此流无法附加声道处理；建议启用 KSPlayer" }
         let audible = try? await asset.loadMediaSelectionGroup(for: .audible), legible = try? await asset.loadMediaSelectionGroup(for: .legible)
+        guard id == loadID else { throw CancellationError() }
+        audioGroup = audible; subtitleGroup = legible
         audioOptions = audible?.options ?? []; subtitleOptions = legible?.options ?? []
         state.audioTracks = audioOptions.enumerated().map { index, option in
             AudioTrackOption(trackIndex: index, label: option.displayName, language: option.extendedLanguageTag, isSelected: audible.map { item.currentMediaSelection.selectedMediaOption(in: $0) === option } ?? false)
         }
         state.subtitleTracks = subtitleOptions.enumerated().map { SubtitleTrackOption(trackIndex: $0.offset, label: $0.element.displayName, language: $0.element.extendedLanguageTag) }
+        applyVolume(); tapContext.set(state.vocalChannelMode)
         seek(toMs: request.startPositionMs); play()
     }
     func play() {
@@ -149,7 +158,8 @@ private func makeAudioTap(context: ChannelTapContext) -> MTAudioProcessingTap? {
         avPlayer.pause(); state.isPlaying = false; updateMetadata()
     }
     func stop() {
-        loadID = UUID(); itemObservation = nil
+        loadID = UUID(); itemObservation = nil; audioGroup = nil; subtitleGroup = nil
+        audioOptions = []; subtitleOptions = []
         #if canImport(KSPlayer)
         ksPlayer?.shutdown(); ksPlayer = nil; ksOptions = nil
         #endif
@@ -193,13 +203,13 @@ private func makeAudioTap(context: ChannelTapContext) -> MTAudioProcessingTap? {
         #if canImport(KSPlayer)
         if let player = ksPlayer, let track = player.tracks(mediaType: .audio).first(where: { "0:\($0.trackID)" == id }) { player.select(track: track); return }
         #endif
-        guard let item = avPlayer.currentItem, let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .audible), let index = Int(id.split(separator: ":").last ?? ""), audioOptions.indices.contains(index) else { return }; item.select(audioOptions[index], in: group)
+        guard let item = avPlayer.currentItem, let group = audioGroup, let index = Int(id.split(separator: ":").last ?? ""), audioOptions.indices.contains(index) else { return }; item.select(audioOptions[index], in: group)
     }
     func selectSubtitleTrack(id: String?) {
         #if canImport(KSPlayer)
         if let player = ksPlayer { let tracks = player.tracks(mediaType: .subtitle); if let id, let track = tracks.first(where: { "0:\($0.trackID)" == id }) { player.select(track: track) } else { tracks.forEach { $0.isEnabled = false } }; return }
         #endif
-        guard let item = avPlayer.currentItem, let group = item.asset.mediaSelectionGroup(forMediaCharacteristic: .legible) else { return }
+        guard let item = avPlayer.currentItem, let group = subtitleGroup else { return }
         let index = id.flatMap { Int($0.split(separator: ":").last ?? "") }; item.select(index.flatMap { subtitleOptions.indices.contains($0) ? subtitleOptions[$0] : nil }, in: group)
     }
     func startPictureInPicture() {
@@ -231,11 +241,23 @@ private func makeAudioTap(context: ChannelTapContext) -> MTAudioProcessingTap? {
 }
 #if canImport(KSPlayer)
 extension IOSMediaPlayerEngine: MediaPlayerDelegate {
-    func readyToPlay(player: some MediaPlayerProtocol) { state.playbackError = nil; applyVolume(); setSpeed(state.playbackSpeed); setVocalChannel(state.vocalChannelMode); updateState() }
-    func changeLoadState(player: some MediaPlayerProtocol) { updateState() }
-    func changeBuffering(player: some MediaPlayerProtocol, progress: Int) { state.playbackState = progress < 100 ? 2 : 3 }
+    private func isCurrent(_ player: some MediaPlayerProtocol) -> Bool { ksPlayer.map { ($0 as AnyObject) === (player as AnyObject) } ?? false }
+    func readyToPlay(player: some MediaPlayerProtocol) { guard isCurrent(player) else { return }; state.playbackError = nil; applyVolume(); setSpeed(state.playbackSpeed); setVocalChannel(state.vocalChannelMode); setResizeMode(state.resizeMode); updateState() }
+    func changeLoadState(player: some MediaPlayerProtocol) { guard isCurrent(player) else { return }; updateState() }
+    func changeBuffering(player: some MediaPlayerProtocol, progress: Int) { guard isCurrent(player) else { return }; state.playbackState = progress < 100 ? 2 : 3 }
     func playBack(player: some MediaPlayerProtocol, loopCount: Int) {}
-    func finish(player: some MediaPlayerProtocol, error: Error?) { if let error, !failedPrimary, let request { failedPrimary = true; ksPlayer?.shutdown(); ksPlayer = nil; state.audioWarning = "KSPlayer: \(error.localizedDescription)，已尝试 AVPlayer"; Task { do { try await loadAV(request) } catch { state.playbackError = error.localizedDescription } } } else if let error { state.playbackError = error.localizedDescription } else { state.isPlaying = false; onEnded?() } }
+    func finish(player: some MediaPlayerProtocol, error: Error?) {
+        guard isCurrent(player) else { return }
+        if let error, !failedPrimary, let original = request {
+            failedPrimary = true
+            var fallback = original; fallback.startPositionMs = max(original.startPositionMs, state.positionMs)
+            let old = ksPlayer; ksPlayer = nil; old?.shutdown()
+            state.audioWarning = "KSPlayer: \(error.localizedDescription)，已尝试 AVPlayer"
+            let id = loadID
+            Task { guard id == loadID else { return }; do { try await loadAV(fallback) } catch is CancellationError {} catch { if id == loadID { state.playbackError = error.localizedDescription } } }
+        } else if let error { state.playbackError = error.localizedDescription }
+        else { state.isPlaying = false; onEnded?() }
+    }
 }
 #endif
 final class PlayerSurfaceUIView: UIView {
@@ -254,10 +276,26 @@ final class PlayerSurfaceUIView: UIView {
     func showEmbeddedSubtitles(text: String, image: UIImage?) { subtitleLabel.text = text; subtitleImage.image = image }
     func setBackendView(_ view: UIView?) { backendView?.removeFromSuperview(); backendView = view; subtitleLabel.text = nil; subtitleImage.image = nil; if let view { insertSubview(view, at: 0); view.frame = bounds; view.autoresizingMask = [.flexibleWidth, .flexibleHeight] } }
 }
+/// SwiftUI owns containers, never the shared player surface itself. During cover
+/// transitions the old container can dismantle after the new one has attached.
+@MainActor final class PlayerSurfaceHostView: UIView {
+    private let surface: PlayerSurfaceUIView
+    init(surface: PlayerSurfaceUIView) { self.surface = surface; super.init(frame: .zero) }
+    required init?(coder: NSCoder) { fatalError("init(coder:) unsupported") }
+    func attach() {
+        guard surface.superview !== self else { return }
+        surface.removeFromSuperview(); addSubview(surface)
+        surface.frame = bounds; surface.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    }
+    override func didMoveToWindow() { super.didMoveToWindow(); if window != nil { attach() } }
+    override func layoutSubviews() { super.layoutSubviews(); if surface.superview === self { surface.frame = bounds } }
+    func detach() { if surface.superview === self { surface.removeFromSuperview() } }
+}
 @MainActor struct VideoSurfaceView: UIViewRepresentable {
     let engine: IOSMediaPlayerEngine
-    func makeUIView(context: Context) -> PlayerSurfaceUIView { engine.surface }
-    func updateUIView(_ view: PlayerSurfaceUIView, context: Context) {}
+    func makeUIView(context: Context) -> PlayerSurfaceHostView { PlayerSurfaceHostView(surface: engine.surface) }
+    func updateUIView(_ view: PlayerSurfaceHostView, context: Context) { view.attach() }
+    static func dismantleUIView(_ view: PlayerSurfaceHostView, coordinator: ()) { view.detach() }
 }
 struct AirPlayButton: UIViewRepresentable {
     var tint: UIColor = .white
