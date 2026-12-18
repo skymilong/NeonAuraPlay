@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">NeonKTV</string>
+    <string name="nav_discover">点歌台</string>
+    <string name="nav_queue">排麦队列</string>
+    <string name="nav_singers">常唱歌单</string>
+    <string name="nav_cache">本地缓存</string>
+    <string name="nav_settings">服务设置</string>
+    <string name="stage_empty_title">NeonKTV 舞台已就绪</string>
+    <string name="stage_empty_subtitle">在点歌台点歌、手机扫码点歌，或呼叫语音 AI 开启包厢欢唱</string>
+    <string name="lan_qr_title">局域网手机扫码点歌</string>
+    <string name="ai_voice_title">星幕 AI 语音中枢</string>
+    <string name="subtitle_panel_title">字幕与歌词挂载</string>
+    <string name="media_notification_channel_name">音乐后台播放控制</string>
+    <string name="settings_version_title">版本管理与更新检查</string>
+    <string name="settings_version_subtitle">查看构建版本、CPU 架构与 GitHub Releases 新版本</string>
+    <string name="settings_opensource_title">开源项目与许可声明</string>
+</resources>

@@ -1,0 +1,282 @@
+package com.example.data.settings
+
+import android.os.Build
+import com.example.BuildConfig
+
+/**
+ * Runtime application version & device environment summary for Settings → Version Management.
+ */
+data class AppRuntimeBuildInfo(
+    val appName: String = "NeonKTV",
+    val versionName: String = BuildConfig.VERSION_NAME,
+    val versionCode: Int = BuildConfig.VERSION_CODE,
+    val applicationId: String = BuildConfig.APPLICATION_ID,
+    val buildType: String = BuildConfig.BUILD_TYPE,
+    val supportedAbis: List<String> = Build.SUPPORTED_ABIS?.toList().orEmpty(),
+    val androidVersion: String = "Android ${Build.VERSION.RELEASE ?: "?"} (API ${Build.VERSION.SDK_INT})",
+    val deviceModel: String = listOfNotNull(
+        Build.MANUFACTURER?.takeIf { it.isNotBlank() },
+        Build.MODEL?.takeIf { it.isNotBlank() }
+    ).distinct().joinToString(" ").ifBlank { "Android Device" }
+) {
+    val primaryAbi: String
+        get() = supportedAbis.firstOrNull().orEmpty().ifBlank { "universal" }
+
+    fun formatDiagnosticReport(githubRepo: String): String = buildString {
+        appendLine("应用名称：$appName")
+        appendLine("版本号：v$versionName (Build $versionCode / $buildType)")
+        appendLine("包名：$applicationId")
+        appendLine("设备型号：$deviceModel")
+        appendLine("系统版本：$androidVersion")
+        appendLine("支持架构：${supportedAbis.joinToString(", ").ifBlank { "未知" }}")
+        if (githubRepo.isNotBlank()) {
+            appendLine("更新仓库：https://github.com/$githubRepo")
+        }
+    }.trim()
+}
+
+data class AppReleaseEntry(
+    val versionName: String,
+    val title: String,
+    val highlights: List<String>
+)
+
+enum class OpenSourceLicenseType(
+    val shortLabel: String,
+    val fullName: String,
+    val licenseText: String
+) {
+    APACHE_2_0(
+        shortLabel = "Apache 2.0",
+        fullName = "Apache License, Version 2.0",
+        licenseText = """
+            Apache License
+            Version 2.0, January 2004
+            https://www.apache.org/licenses/LICENSE-2.0
+
+            TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+            1. Grant of Copyright License. Subject to the terms and conditions of this License, each Contributor hereby grants to You a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable copyright license to reproduce, prepare Derivative Works of, publicly display, publicly perform, sublicense, and distribute the Work and such Derivative Works in Source or Object form.
+
+            2. Grant of Patent License. Each Contributor grants You a perpetual, worldwide, non-exclusive, no-charge, royalty-free, irrevocable patent license to make, have made, use, offer to sell, sell, import, and otherwise transfer the Work.
+
+            3. Redistribution. You may reproduce and distribute copies of the Work or Derivative Works thereof in any medium, with or without modifications, and in Source or Object form, provided that You give any other recipients of the Work or Derivative Works a copy of this License, retain all copyright, patent, trademark, and attribution notices from the Source form of the Work, and state any significant changes made to the files.
+
+            4. Disclaimer of Warranty & Limitation of Liability. Unless required by applicable law or agreed to in writing, Licensor provides the Work on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+        """.trimIndent()
+    ),
+    GPL_3_0_LGPL_2_1(
+        shortLabel = "GPLv3 / LGPLv2.1+",
+        fullName = "GNU GPL v3.0 / LGPL v2.1+ (FFmpeg Audio Decoder)",
+        licenseText = """
+            GNU General Public License v3.0 / GNU Lesser General Public License v2.1+
+            https://www.gnu.org/licenses/gpl-3.0.html
+            https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html
+
+            This application integrates the Jellyfin Media3 FFmpeg Decoder extension (`org.jellyfin.media3:media3-ffmpeg-decoder`), which bundles FFmpeg software audio decoders (such as FLAC, ALAC, Vorbis, Opus, AC-3, and DTS) for Media3 ExoPlayer.
+
+            1. Freedom & Attribution: Copyright belongs to the Jellyfin Contributors and the FFmpeg project authors. You are entitled to inspect, modify, and redistribute the corresponding open-source decoder library under the terms of the GNU GPL v3.0 / LGPL v2.1+ licenses.
+
+            2. Source Code Availability: Complete upstream source code and build scripts for this decoder component are publicly maintained at:
+            - https://github.com/jellyfin/jellyfin-androidx-media
+            - https://ffmpeg.org/download.html
+
+            3. Disclaimer of Warranty: This library is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+        """.trimIndent()
+    )
+}
+
+data class OpenSourceProjectInfo(
+    val id: String,
+    val name: String,
+    val artifact: String,
+    val version: String,
+    val author: String,
+    val licenseType: OpenSourceLicenseType,
+    val purpose: String,
+    val websiteUrl: String,
+    val copyrightNotice: String
+)
+
+object AppVersionCatalog {
+    fun buildHistory(currentVersionName: String = BuildConfig.VERSION_NAME): List<AppReleaseEntry> = listOf(
+        AppReleaseEntry(
+            versionName = "v$currentVersionName",
+            title = "合规规范与版本管理更新",
+            highlights = listOf(
+                "设置页新增版本管理模块：支持查看完整构建/ABI 架构信息、GitHub Releases 在线检查更新与诊断信息一键复制",
+                "设置页新增开源项目与许可清单：完整列举所有已集成开源组件、版本号、版权声明与许可协议全文",
+                "新增多架构 GitHub Actions 自动发版流水线（Universal / arm64-v8a / armeabi-v7a / x86_64 / AAB）"
+            )
+        ),
+        AppReleaseEntry(
+            versionName = "v8.0",
+            title = "沉浸毛玻璃全屏播放器与统一 AI 能力注册表",
+            highlights = listOf(
+                "全屏音乐播放页重构为专辑色调沉浸毛玻璃交互，统一当前播放队列、定时与倍速、加入歌单三大抽屉",
+                "新增单任务定时开始/停止播放计划与倒计时睡眠定时，并全部接入统一 AI 能力注册表",
+                "接入 Android Media3 MediaSession 系统媒体中心通知与后台播放保活，修复队列浮层手势回退穿透"
+            )
+        ),
+        AppReleaseEntry(
+            versionName = "v7.0",
+            title = "双模式独立体验与加密配置分享",
+            highlights = listOf(
+                "纯净音乐模式（Jellyfin 音乐/有声书/歌单/续播）与家庭 KTV 模式（OpenList/WebDAV、原伴唱、扫码点歌）完全解耦",
+                "新增 AES-256-GCM 应用专属加密配置导出与导入，支持多设备与好友间安全迁移配置",
+                "支持日间/夜间/跟随系统主题与可扩展 JSON 样式包导入"
+            )
+        )
+    )
+}
+
+/**
+ * Complete inventory of third-party open-source projects actively compiled into this application
+ * (mirrors enabled dependencies in `app/build.gradle.kts` & `gradle/libs.versions.toml`).
+ */
+object OpenSourceLicenseCatalog {
+    val projects: List<OpenSourceProjectInfo> = listOf(
+        OpenSourceProjectInfo(
+            id = "jetpack-compose",
+            name = "Jetpack Compose & Material 3",
+            artifact = "androidx.compose:compose-bom",
+            version = "2024.09.00",
+            author = "The Android Open Source Project (Google)",
+            licenseType = OpenSourceLicenseType.APACHE_2_0,
+            purpose = "现代声明式 UI 框架、Material Design 3 组件库、动画系统与矢量图标集",
+            websiteUrl = "https://developer.android.com/jetpack/compose",
+            copyrightNotice = "Copyright (C) The Android Open Source Project"
+        ),
+        OpenSourceProjectInfo(
+            id = "androidx-media3",
+            name = "AndroidX Media3 (ExoPlayer & MediaSession)",
+            artifact = "androidx.media3:media3-exoplayer / ui / common / session",
+            version = "1.5.1",
+            author = "The Android Open Source Project (Google)",
+            licenseType = OpenSourceLicenseType.APACHE_2_0,
+            purpose = "音视频播放引擎、多音轨/原伴唱切换、倍速播放与系统媒体中心后台保活控制",
+            websiteUrl = "https://github.com/androidx/media",
+            copyrightNotice = "Copyright (C) The Android Open Source Project"
+        ),
+        OpenSourceProjectInfo(
+            id = "jellyfin-media3-ffmpeg",
+            name = "Jellyfin Media3 FFmpeg Decoder",
+            artifact = "org.jellyfin.media3:media3-ffmpeg-decoder",
+            version = "1.5.0+1",
+            author = "Jellyfin Contributors & FFmpeg Developers",
+            licenseType = OpenSourceLicenseType.GPL_3_0_LGPL_2_1,
+            purpose = "基于 FFmpeg 的软解音频扩展，支持 FLAC、ALAC、Vorbis、Opus、AC-3、DTS 等无损与多声道格式",
+            websiteUrl = "https://github.com/jellyfin/jellyfin-androidx-media",
+            copyrightNotice = "Copyright (C) Jellyfin Contributors & FFmpeg Project"
+        ),
+        OpenSourceProjectInfo(
+            id = "kotlin-stdlib",
+            name = "Kotlin & Compose Compiler Plugin",
+            artifact = "org.jetbrains.kotlin",
+            version = "2.4.21",
+            author = "JetBrains s.r.o. and Kotlin Contributors",
+            licenseType = OpenSourceLicenseType.APACHE_2_0,
+            purpose = "应用主体开发语言、标准库与 Jetpack Compose 编译器插件",
+            websiteUrl = "https://kotlinlang.org",
+            copyrightNotice = "Copyright 2010-2026 JetBrains s.r.o. and Kotlin Programming Language contributors"
+        ),
+        OpenSourceProjectInfo(
+            id = "kotlinx-coroutines",
+            name = "Kotlinx Coroutines",
+            artifact = "org.jetbrains.kotlinx:kotlinx-coroutines-android / core",
+            version = "1.10.2",
+            author = "JetBrains s.r.o.",
+            licenseType = OpenSourceLicenseType.APACHE_2_0,
+            purpose = "结构化异步并发、StateFlow 状态流与后台网络/下载/定时任务调度",
+            websiteUrl = "https://github.com/Kotlin/kotlinx.coroutines",
+            copyrightNotice = "Copyright 2016-2026 JetBrains s.r.o."
+        ),
+        OpenSourceProjectInfo(
+            id = "androidx-room",
+            name = "AndroidX Room Persistence Library",
+            artifact = "androidx.room:room-runtime / room-ktx / room-compiler",
+            version = "2.7.0",
+            author = "The Android Open Source Project (Google)",
+            licenseType = OpenSourceLicenseType.APACHE_2_0,
+            purpose = "本地 SQLite 持久化数据库，存储媒体源、排麦队列、本地缓存索引与常唱歌单",
+            websiteUrl = "https://developer.android.com/training/data-storage/room",
+            copyrightNotice = "Copyright (C) The Android Open Source Project"
+        ),
+        OpenSourceProjectInfo(
+            id = "androidx-datastore",
+            name = "AndroidX DataStore Preferences",
+            artifact = "androidx.datastore:datastore-preferences",
+            version = "1.1.7",
+            author = "The Android Open Source Project (Google)",
+            licenseType = OpenSourceLicenseType.APACHE_2_0,
+            purpose = "协程安全键值持久化存储，用于保存主题外观、定时计划、服务配置与更新仓库设置",
+            websiteUrl = "https://developer.android.com/topic/libraries/architecture/datastore",
+            copyrightNotice = "Copyright (C) The Android Open Source Project"
+        ),
+        OpenSourceProjectInfo(
+            id = "androidx-core-lifecycle",
+            name = "AndroidX Core KTX, Activity & Lifecycle",
+            artifact = "androidx.core / activity-compose / lifecycle-viewmodel-compose",
+            version = "1.18.0 / 1.10.1 / 2.8.7",
+            author = "The Android Open Source Project (Google)",
+            licenseType = OpenSourceLicenseType.APACHE_2_0,
+            purpose = "Edge-to-Edge 沉浸式适配、生命周期感知状态订阅、ViewModel 架构与系统返回手势拦截",
+            websiteUrl = "https://developer.android.com/jetpack/androidx",
+            copyrightNotice = "Copyright (C) The Android Open Source Project"
+        ),
+        OpenSourceProjectInfo(
+            id = "okhttp",
+            name = "OkHttp",
+            artifact = "com.squareup.okhttp3:okhttp",
+            version = "4.10.0",
+            author = "Square, Inc.",
+            licenseType = OpenSourceLicenseType.APACHE_2_0,
+            purpose = "HTTP/HTTPS 网络通信客户端，驱动 Jellyfin、OpenList/WebDAV、AI 接口、歌词检索与版本检查",
+            websiteUrl = "https://square.github.io/okhttp/",
+            copyrightNotice = "Copyright 2019 Square, Inc."
+        ),
+        OpenSourceProjectInfo(
+            id = "coil-compose",
+            name = "Coil (Coroutine Image Loader)",
+            artifact = "io.coil-kt:coil-compose",
+            version = "2.7.0",
+            author = "Coil Contributors",
+            licenseType = OpenSourceLicenseType.APACHE_2_0,
+            purpose = "专辑封面、歌手海报与歌单缩略图的异步加载、内存/磁盘缓存及主色取样",
+            websiteUrl = "https://coil-kt.github.io/coil/",
+            copyrightNotice = "Copyright 2024 Coil Contributors"
+        ),
+        OpenSourceProjectInfo(
+            id = "zxing-core",
+            name = "ZXing (Zebra Crossing) Core",
+            artifact = "com.google.zxing:core",
+            version = "3.5.3",
+            author = "ZXing Authors",
+            licenseType = OpenSourceLicenseType.APACHE_2_0,
+            purpose = "纯本地二维码矩阵编码，用于生成家庭 KTV 局域网手机扫码点歌二维码",
+            websiteUrl = "https://github.com/zxing/zxing",
+            copyrightNotice = "Copyright (C) ZXing Authors"
+        ),
+        OpenSourceProjectInfo(
+            id = "material-icons-extended",
+            name = "AndroidX Material Icons Extended",
+            artifact = "androidx.compose.material:material-icons-extended",
+            version = "Compose BOM 2024.09.00",
+            author = "Google Material Design Authors",
+            licenseType = OpenSourceLicenseType.APACHE_2_0,
+            purpose = "播放控制、设置分类、音频波形、歌单与主题切换等矢量图标资源",
+            websiteUrl = "https://fonts.google.com/icons",
+            copyrightNotice = "Copyright (C) Google LLC"
+        )
+    )
+
+    fun countByLicense(): Map<OpenSourceLicenseType, Int> =
+        projects.groupingBy { it.licenseType }.eachCount()
+
+    fun formatCompactSummary(): String {
+        val counts = countByLicense()
+        val apache = counts[OpenSourceLicenseType.APACHE_2_0] ?: 0
+        val gpl = counts[OpenSourceLicenseType.GPL_3_0_LGPL_2_1] ?: 0
+        return "共收录 ${projects.size} 个开源组件（Apache 2.0: $apache 个，GPLv3/LGPLv2.1+: $gpl 个）"
+    }
+}

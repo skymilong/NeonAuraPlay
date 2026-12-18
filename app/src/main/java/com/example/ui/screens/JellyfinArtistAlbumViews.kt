@@ -1,0 +1,623 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ViewList
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
+import com.example.data.model.JellyfinAlbum
+import com.example.data.model.JellyfinArtist
+import com.example.ui.theme.KtvTheme
+import com.example.ui.theme.ObsidianBorder
+import com.example.ui.theme.ObsidianSurface
+import com.example.ui.theme.ObsidianSurfaceElevated
+import com.example.ui.theme.TextMuted
+import com.example.viewmodel.MusicLibraryDisplayLayout
+
+/**
+ * Shared header row for Artists and Albums sections with a quick 1-tap toggle button
+ * switching between Square Grid (方块) and List (列表) layouts.
+ */
+@Composable
+internal fun LibraryLayoutHeaderRow(
+    title: String,
+    layout: MusicLibraryDisplayLayout,
+    onToggleLayout: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = KtvTheme.tokens
+    val isGrid = layout == MusicLibraryDisplayLayout.GRID
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = tokens.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(8.dp))
+        OutlinedButton(
+            onClick = onToggleLayout,
+            shape = RoundedCornerShape(999.dp),
+            border = BorderStroke(tokens.borderWidth, tokens.border),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier.testTag("music_library_layout_toggle_btn")
+        ) {
+            Icon(
+                imageVector = if (isGrid) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
+                contentDescription = if (isGrid) "切换为列表视图" else "切换为方块视图",
+                tint = tokens.accent,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(5.dp))
+            Text(
+                text = if (isGrid) "切列表" else "切方块",
+                style = MaterialTheme.typography.labelMedium,
+                color = tokens.textPrimary,
+                fontWeight = FontWeight.Medium
+            )
+        }
+    }
+}
+
+@Composable
+internal fun JellyfinArtistsBrowser(
+    artists: List<JellyfinArtist>,
+    isLoading: Boolean,
+    searchQuery: String,
+    layout: MusicLibraryDisplayLayout,
+    onToggleLayout: () -> Unit,
+    onSelectArtist: (JellyfinArtist) -> Unit,
+    topHeader: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val tokens = KtvTheme.tokens
+    val headerTitle = if (searchQuery.isBlank()) "全部歌手 (${artists.size})" else "歌手搜索结果 (${artists.size})"
+
+    when {
+        isLoading && artists.isEmpty() -> {
+            LazyColumn(
+                modifier = modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (topHeader != null) item(key = "top_header") { topHeader() }
+                item(key = "layout_header") {
+                    LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
+                }
+                item(key = "loading") {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = tokens.accent)
+                    }
+                }
+            }
+        }
+        artists.isEmpty() -> {
+            LazyColumn(
+                modifier = modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (topHeader != null) item(key = "top_header") { topHeader() }
+                item(key = "layout_header") {
+                    LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
+                }
+                item(key = "empty") {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (searchQuery.isNotBlank()) "未找到匹配「$searchQuery」的歌手" else "当前媒体库暂无歌手信息",
+                            color = tokens.textSecondary,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            }
+        }
+        layout == MusicLibraryDisplayLayout.GRID -> {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 140.dp),
+                modifier = modifier
+                    .fillMaxSize()
+                    .testTag("music_artists_grid"),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (topHeader != null) {
+                    item(key = "top_header", span = { GridItemSpan(maxLineSpan) }) {
+                        topHeader()
+                    }
+                }
+                item(key = "layout_header", span = { GridItemSpan(maxLineSpan) }) {
+                    LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
+                }
+                items(artists, key = { it.id }) { artist ->
+                    ArtistSquareCard(
+                        artist = artist,
+                        onClick = { onSelectArtist(artist) }
+                    )
+                }
+            }
+        }
+        else -> {
+            LazyColumn(
+                modifier = modifier
+                    .fillMaxSize()
+                    .testTag("music_artists_list"),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (topHeader != null) item(key = "top_header") { topHeader() }
+                item(key = "layout_header") {
+                    LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
+                }
+                items(artists, key = { it.id }) { artist ->
+                    ArtistListRow(
+                        artist = artist,
+                        onClick = { onSelectArtist(artist) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun JellyfinAlbumsBrowser(
+    albums: List<JellyfinAlbum>,
+    isLoading: Boolean,
+    searchQuery: String,
+    layout: MusicLibraryDisplayLayout,
+    onToggleLayout: () -> Unit,
+    onSelectAlbum: (JellyfinAlbum) -> Unit,
+    topHeader: (@Composable () -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val tokens = KtvTheme.tokens
+    val headerTitle = if (searchQuery.isBlank()) "全部专辑 (${albums.size})" else "专辑搜索结果 (${albums.size})"
+
+    when {
+        isLoading && albums.isEmpty() -> {
+            LazyColumn(
+                modifier = modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (topHeader != null) item(key = "top_header") { topHeader() }
+                item(key = "layout_header") {
+                    LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
+                }
+                item(key = "loading") {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = tokens.accent)
+                    }
+                }
+            }
+        }
+        albums.isEmpty() -> {
+            LazyColumn(
+                modifier = modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (topHeader != null) item(key = "top_header") { topHeader() }
+                item(key = "layout_header") {
+                    LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
+                }
+                item(key = "empty") {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (searchQuery.isNotBlank()) "未找到匹配「$searchQuery」的专辑" else "当前媒体库暂无专辑分组",
+                            color = tokens.textSecondary,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+            }
+        }
+        layout == MusicLibraryDisplayLayout.GRID -> {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 140.dp),
+                modifier = modifier
+                    .fillMaxSize()
+                    .testTag("music_albums_grid"),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                if (topHeader != null) {
+                    item(key = "top_header", span = { GridItemSpan(maxLineSpan) }) {
+                        topHeader()
+                    }
+                }
+                item(key = "layout_header", span = { GridItemSpan(maxLineSpan) }) {
+                    LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
+                }
+                items(albums, key = { it.id }) { album ->
+                    AlbumSquareCard(
+                        album = album,
+                        onClick = { onSelectAlbum(album) }
+                    )
+                }
+            }
+        }
+        else -> {
+            LazyColumn(
+                modifier = modifier
+                    .fillMaxSize()
+                    .testTag("music_albums_list"),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (topHeader != null) item(key = "top_header") { topHeader() }
+                item(key = "layout_header") {
+                    LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
+                }
+                items(albums, key = { it.id }) { album ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(tokens.surface)
+                                .border(tokens.borderWidth, tokens.border, RoundedCornerShape(12.dp))
+                                .clickable { onSelectAlbum(album) }
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AlbumArtThumb(imageUrl = album.imageUrl, sizeDp = 56, cornerDp = 10)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = album.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = tokens.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = listOfNotNull(album.artist.takeIf { it.isNotBlank() }, album.year?.toString())
+                                        .joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (album.songCount > 0) {
+                                Text("${album.songCount} 首", style = MaterialTheme.typography.labelSmall, color = tokens.textMuted)
+                            }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ArtistAlbumsStrip(
+    albums: List<JellyfinAlbum>,
+    onSelectAlbum: (JellyfinAlbum) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (albums.isEmpty()) return
+    val tokens = KtvTheme.tokens
+
+    Column(modifier = modifier.fillMaxWidth()) {
+        Text(
+            text = "专辑 (${albums.size})",
+            style = MaterialTheme.typography.labelLarge,
+            color = tokens.textSecondary,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(bottom = 6.dp)
+        )
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(end = 6.dp)
+        ) {
+            items(albums, key = { it.id }) { album ->
+                Column(
+                    modifier = Modifier
+                        .width(110.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(tokens.surface)
+                        .border(tokens.borderWidth, tokens.border, RoundedCornerShape(12.dp))
+                        .clickable { onSelectAlbum(album) }
+                        .padding(6.dp)
+                ) {
+                    SquareArtworkTile(
+                        imageUrl = album.imageUrl,
+                        isArtist = false,
+                        badgeText = album.year?.toString(),
+                        cornerDp = 9
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = album.name,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.textPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+    }
+}
+
+@Composable
+private fun ArtistSquareCard(
+    artist: JellyfinArtist,
+    onClick: () -> Unit
+) {
+    val tokens = KtvTheme.tokens
+    val metaText = formatArtistMeta(artist)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(tokens.surface)
+            .border(tokens.borderWidth, tokens.border, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(8.dp)
+            .testTag("artist_grid_card_${artist.id}")
+    ) {
+        SquareArtworkTile(
+            imageUrl = artist.imageUrl,
+            isArtist = true,
+            badgeText = if (artist.songCount > 0) "${artist.songCount} 首" else null,
+            cornerDp = 10
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = artist.name,
+            style = MaterialTheme.typography.titleSmall,
+            color = tokens.textPrimary,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = metaText,
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun ArtistListRow(
+    artist: JellyfinArtist,
+    onClick: () -> Unit
+) {
+    val tokens = KtvTheme.tokens
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(tokens.surface)
+            .border(tokens.borderWidth, tokens.border, RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(10.dp)
+            .testTag("artist_list_row_${artist.id}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .size(54.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(
+                    Brush.linearGradient(listOf(ObsidianSurfaceElevated, ObsidianSurface))
+                )
+                .border(0.5.dp, ObsidianBorder, RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.Person,
+                contentDescription = null,
+                tint = TextMuted,
+                modifier = Modifier.size(26.dp)
+            )
+            if (!artist.imageUrl.isNullOrBlank()) {
+                AsyncImage(
+                    model = artist.imageUrl,
+                    contentDescription = artist.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = artist.name,
+                style = MaterialTheme.typography.titleMedium,
+                color = tokens.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = formatArtistMeta(artist),
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (artist.songCount > 0) {
+            Text("${artist.songCount} 首", style = MaterialTheme.typography.labelSmall, color = tokens.textMuted)
+        }
+    }
+}
+
+@Composable
+private fun AlbumSquareCard(
+    album: JellyfinAlbum,
+    onClick: () -> Unit
+) {
+    val tokens = KtvTheme.tokens
+    val badge = when {
+        album.songCount > 0 -> "${album.songCount} 首"
+        album.year != null -> album.year.toString()
+        else -> null
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(tokens.surface)
+            .border(tokens.borderWidth, tokens.border, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(8.dp)
+            .testTag("album_grid_card_${album.id}")
+    ) {
+        SquareArtworkTile(
+            imageUrl = album.imageUrl,
+            isArtist = false,
+            badgeText = badge,
+            cornerDp = 10
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            text = album.name,
+            style = MaterialTheme.typography.titleSmall,
+            color = tokens.textPrimary,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(2.dp))
+        Text(
+            text = listOfNotNull(album.artist.takeIf { it.isNotBlank() }, album.year?.toString())
+                .joinToString(" · ")
+                .ifBlank { "专辑" },
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SquareArtworkTile(
+    imageUrl: String?,
+    isArtist: Boolean,
+    badgeText: String?,
+    cornerDp: Int
+) {
+    val tokens = KtvTheme.tokens
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(1f)
+            .clip(RoundedCornerShape(cornerDp.dp))
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        tokens.surfaceElevated,
+                        tokens.accentSoft.copy(alpha = 0.45f)
+                    )
+                )
+            )
+            .border(0.5.dp, tokens.border, RoundedCornerShape(cornerDp.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = if (isArtist) Icons.Default.Person else Icons.Default.Album,
+            contentDescription = null,
+            tint = tokens.textMuted,
+            modifier = Modifier.size(40.dp)
+        )
+        if (!imageUrl.isNullOrBlank()) {
+            AsyncImage(
+                model = imageUrl,
+                contentDescription = if (isArtist) "歌手封面" else "专辑封面",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        if (!badgeText.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+private fun formatArtistMeta(artist: JellyfinArtist): String {
+    val parts = mutableListOf<String>()
+    if (artist.albumCount > 0) parts += "${artist.albumCount} 张专辑"
+    if (artist.songCount > 0) parts += "${artist.songCount} 首曲目"
+    return if (parts.isEmpty()) "歌手" else parts.joinToString(" · ")
+}

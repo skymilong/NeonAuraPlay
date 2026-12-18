@@ -1,0 +1,693 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.GraphicEq
+import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.model.JellyfinAlbum
+import com.example.data.model.JellyfinConfig
+import com.example.data.model.JellyfinLibraryView
+import com.example.data.model.JellyfinPlaylist
+import com.example.data.model.JellyfinTrack
+import com.example.data.model.MediaFileParser
+import com.example.ui.theme.KtvTheme
+import com.example.viewmodel.MusicUiState
+import java.util.Calendar
+
+/**
+ * Pure Music Mode Home / Discovery Screen (NetEase Cloud Music–inspired):
+ * Zero KTV elements. Features:
+ * - Multi-library switcher bar (All / Music / Audiobooks from Jellyfin /Views)
+ * - NetEase-style Daily Recommendations hero card (with today's calendar day + instant play & refresh)
+ * - Private Roam (Jellyfin InstantMix) + My Favorites quick cards
+ * - Continue Listening / Audiobook Resume & Recently Played
+ * - Recommended Playlists (Jellyfin Playlists)
+ * - Latest Albums / New Releases (/Items/Latest)
+ */
+@Composable
+fun MusicDiscoverScreen(
+    musicState: MusicUiState,
+    jellyfinConfig: JellyfinConfig,
+    onSelectLibrary: (String?) -> Unit,
+    onRefreshLibrary: () -> Unit,
+    onRefreshDaily: () -> Unit,
+    onPlayTrack: (JellyfinTrack, List<JellyfinTrack>) -> Unit,
+    onToggleFavorite: (JellyfinTrack) -> Unit,
+    onStartInstantMix: () -> Unit,
+    onOpenPlaylist: (JellyfinPlaylist) -> Unit,
+    onOpenAlbum: (JellyfinAlbum) -> Unit,
+    onOpenFavoritesTab: () -> Unit,
+    onCreatePlaylist: () -> Unit = {},
+    onAddToPlaylist: (JellyfinTrack) -> Unit = {},
+    onGoToSettings: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = KtvTheme.tokens
+    val todayDay = remember { Calendar.getInstance().get(Calendar.DAY_OF_MONTH) }
+
+    if (!jellyfinConfig.isConfigured) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .padding(20.dp)
+                .testTag("music_discover_unconfigured"),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(tokens.cardCorner))
+                    .background(tokens.surface)
+                    .border(tokens.borderWidth, tokens.border, RoundedCornerShape(tokens.cardCorner))
+                    .padding(28.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(CircleShape)
+                        .background(tokens.accentSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Headphones, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(32.dp))
+                }
+                Spacer(Modifier.height(14.dp))
+                Text("连接 Jellyfin 开启纯净听歌与听书", style = MaterialTheme.typography.titleLarge, color = tokens.textPrimary, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "支持切换音乐库与有声书库、每日推荐、私人漫游、歌单浏览、我喜欢的音乐、有声书断点续播与同步歌词。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = tokens.textSecondary
+                )
+                Spacer(Modifier.height(18.dp))
+                Button(
+                    onClick = onGoToSettings,
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.onAccent),
+                    modifier = Modifier.testTag("music_go_settings_btn")
+                ) {
+                    Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("前往配置 Jellyfin")
+                }
+            }
+        }
+        return
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("music_discover_screen"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
+    ) {
+        // 1. NetEase-Style Quick Feature Cards: 每日推荐 + 私人漫游 + 我喜欢
+        item(key = "hero_cards") {
+            val isAudiobookLib = musicState.selectedLibrary?.isAudiobook == true
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Daily Recommendation Hero Card with Calendar Day Badge
+                Column(
+                    modifier = Modifier
+                        .weight(1.25f)
+                        .clip(RoundedCornerShape(tokens.cardCorner))
+                        .background(
+                            Brush.linearGradient(
+                                colors = listOf(
+                                    tokens.accent,
+                                    tokens.accent.copy(alpha = 0.78f)
+                                )
+                            )
+                        )
+                        .clickable {
+                            if (musicState.dailyPicks.isNotEmpty()) {
+                                onPlayTrack(musicState.dailyPicks.first(), musicState.dailyPicks)
+                            } else {
+                                onRefreshDaily()
+                            }
+                        }
+                        .padding(14.dp)
+                        .testTag("music_daily_hero_card")
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.White.copy(alpha = 0.22f))
+                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "$todayDay",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = tokens.onAccent,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.22f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = "播放每日推荐", tint = tokens.onAccent, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = if (isAudiobookLib) "今日精选听书" else "每日推荐",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = tokens.onAccent,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (musicState.dailyPicks.isNotEmpty()) {
+                            "共 ${musicState.dailyPicks.size} 首 · 根据曲库推荐"
+                        } else "点击刷新今日推荐",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.onAccent.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                // Right Stacked Quick Tiles: 私人漫游 (InstantMix) + 我喜欢的音乐
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(tokens.cardCorner))
+                            .background(tokens.surface)
+                            .border(tokens.borderWidth, tokens.border, RoundedCornerShape(tokens.cardCorner))
+                            .clickable(onClick = onStartInstantMix)
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                            .testTag("music_instant_mix_card"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(tokens.secondarySoft),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = tokens.secondary, modifier = Modifier.size(18.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("私人漫游", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text("相似风格无限续播", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary, maxLines = 1)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(tokens.cardCorner))
+                            .background(tokens.surface)
+                            .border(tokens.borderWidth, tokens.border, RoundedCornerShape(tokens.cardCorner))
+                            .clickable(onClick = onOpenFavoritesTab)
+                            .padding(horizontal = 12.dp, vertical = 12.dp)
+                            .testTag("music_favorites_card"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(34.dp)
+                                .clip(CircleShape)
+                                .background(tokens.accentSoft),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(Icons.Default.Favorite, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(18.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("我喜欢的", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            Text("${musicState.favoriteTracks.size} 首红心收藏", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary, maxLines = 1)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Continue Listening / Audiobook Resume & Recently Played
+        if (musicState.recentTracks.isNotEmpty()) {
+            item(key = "recent_header") {
+                SectionHeaderRow(
+                    title = if (musicState.selectedLibrary?.isAudiobook == true) "继续收听" else "最近播放 · 续播",
+                    subtitle = "同步 Jellyfin 播放进度"
+                )
+            }
+            item(key = "recent_row") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(musicState.recentTracks.take(12), key = { "recent_${it.id}" }) { track ->
+                        val hasResume = track.playbackPositionMs > 3_000L && track.durationMs > 0L
+                        val progress = if (hasResume) (track.playbackPositionMs.toFloat() / track.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                        Column(
+                            modifier = Modifier
+                                .width(136.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(tokens.surface)
+                                .border(tokens.borderWidth, tokens.border, RoundedCornerShape(12.dp))
+                                .clickable { onPlayTrack(track, musicState.recentTracks) }
+                                .padding(8.dp)
+                        ) {
+                            AlbumArtThumb(imageUrl = track.imageUrl, sizeDp = 120, cornerDp = 8)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = track.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = tokens.textPrimary,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (hasResume) "续播 ${MediaFileParser.formatDurationMs(track.playbackPositionMs)}" else track.artist,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (hasResume) tokens.accent else tokens.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (hasResume) {
+                                Spacer(Modifier.height(4.dp))
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(RoundedCornerShape(999.dp)),
+                                    color = tokens.accent,
+                                    trackColor = tokens.surfaceElevated
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Recommended Playlists (Jellyfin Playlists)
+        // 4. Jellyfin Playlists (Always accessible with "+ 新建歌单")
+        item(key = "playlists_header") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SectionHeaderRow(
+                    title = "我的歌单",
+                    subtitle = "${musicState.playlists.size} 个 Jellyfin 歌单"
+                )
+                OutlinedButton(
+                    onClick = onCreatePlaylist,
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("discover_create_playlist_btn")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("新建歌单", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+        if (musicState.playlists.isEmpty()) {
+            item(key = "playlists_empty") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(tokens.cardCorner))
+                        .background(tokens.surface)
+                        .border(tokens.borderWidth, tokens.border, RoundedCornerShape(tokens.cardCorner))
+                        .clickable { onCreatePlaylist() }
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Default.QueueMusic, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(22.dp))
+                    Text(
+                        text = "还没有 Jellyfin 歌单，点击创建并同步到服务器",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textSecondary
+                    )
+                }
+            }
+        } else {
+            item(key = "playlists_row") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(musicState.playlists, key = { "pl_${it.id}" }) { playlist ->
+                        Column(
+                            modifier = Modifier
+                                .width(132.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onOpenPlaylist(playlist) }
+                                .testTag("discover_playlist_${playlist.id}")
+                        ) {
+                            Box {
+                                AlbumArtThumb(imageUrl = playlist.imageUrl, sizeDp = 132, cornerDp = 12)
+                                if (playlist.songCount > 0) {
+                                    Text(
+                                        text = "${playlist.songCount} 首",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(6.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Color.Black.copy(alpha = 0.56f))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = playlist.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = tokens.textPrimary,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Daily Pick Song List (NetEase-Style compact daily list with Refresh button)
+        if (musicState.dailyPicks.isNotEmpty()) {
+            item(key = "daily_list_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SectionHeaderRow(
+                        title = if (musicState.selectedLibrary?.isAudiobook == true) "为你推荐 · 有声书" else "今日推荐单曲",
+                        subtitle = "点击播放整组推荐"
+                    )
+                    OutlinedButton(
+                        onClick = onRefreshDaily,
+                        shape = RoundedCornerShape(999.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.testTag("music_refresh_daily_btn")
+                    ) {
+                        if (musicState.isRefreshingDaily) {
+                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                        }
+                        Spacer(Modifier.width(4.dp))
+                        Text("换一批", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+
+            item(key = "daily_list_card") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(tokens.cardCorner))
+                        .background(tokens.surface)
+                        .border(tokens.borderWidth, tokens.border, RoundedCornerShape(tokens.cardCorner))
+                        .padding(vertical = 4.dp)
+                ) {
+                    musicState.dailyPicks.take(6).forEachIndexed { idx, track ->
+                        val isPlayingTrack = musicState.currentTrack?.id == track.id
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onPlayTrack(track, musicState.dailyPicks) }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AlbumArtThumb(imageUrl = track.imageUrl, sizeDp = 44, cornerDp = 8)
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    if (isPlayingTrack) {
+                                        Icon(Icons.Default.GraphicEq, contentDescription = "正在播放", tint = tokens.accent, modifier = Modifier.size(15.dp))
+                                    }
+                                    Text(
+                                        text = track.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (isPlayingTrack) tokens.accent else tokens.textPrimary,
+                                        fontWeight = if (isPlayingTrack) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = listOf(track.artist, track.album).filter { it.isNotBlank() }.joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(onClick = { onToggleFavorite(track) }) {
+                                Icon(
+                                    imageVector = if (track.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                    contentDescription = if (track.isFavorite) "取消喜欢" else "喜欢",
+                                    tint = if (track.isFavorite) tokens.accent else tokens.textMuted,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            IconButton(onClick = { onAddToPlaylist(track) }) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.PlaylistAdd,
+                                    contentDescription = "加入歌单",
+                                    tint = tokens.textSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        if (idx < musicState.dailyPicks.take(6).lastIndex) {
+                            HorizontalDivider(color = tokens.border.copy(alpha = 0.5f), thickness = 0.5.dp, modifier = Modifier.padding(horizontal = 12.dp))
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6. Latest Albums / New Additions (/Items/Latest)
+        val latestList = musicState.latestAlbums.ifEmpty { musicState.albums }
+        if (latestList.isNotEmpty()) {
+            item(key = "latest_header") {
+                SectionHeaderRow(
+                    title = if (musicState.selectedLibrary?.isAudiobook == true) "最新上架" else "新专速递",
+                    subtitle = "Jellyfin 最新入库"
+                )
+            }
+            item(key = "latest_row") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(latestList.take(14), key = { "latest_${it.id}" }) { album ->
+                        Column(
+                            modifier = Modifier
+                                .width(124.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onOpenAlbum(album) }
+                        ) {
+                            AlbumArtThumb(imageUrl = album.imageUrl, sizeDp = 124, cornerDp = 12)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = album.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = tokens.textPrimary,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = album.artist,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(12.dp)) }
+    }
+}
+
+/**
+ * Reusable Jellyfin Media Library Switcher (Music / Audiobooks / Custom Views).
+ * Only displays real Jellyfin libraries (no synthetic "全部音频" view).
+ */
+@Composable
+fun JellyfinLibrarySwitcherRow(
+    libraries: List<JellyfinLibraryView>,
+    selectedLibraryId: String?,
+    onSelectLibrary: (String?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (libraries.isEmpty()) return
+    Row(
+        modifier = modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        libraries.forEach { lib ->
+            LibraryChip(
+                label = lib.name,
+                badge = if (lib.isAudiobook) "有声书" else null,
+                icon = if (lib.isAudiobook) Icons.AutoMirrored.Filled.LibraryBooks else Icons.Default.Album,
+                selected = selectedLibraryId == lib.id,
+                onClick = { onSelectLibrary(lib.id) },
+                modifier = Modifier.testTag("jf_lib_${lib.id}")
+            )
+        }
+    }
+}
+
+@Composable
+private fun LibraryChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit,
+    badge: String? = null,
+    modifier: Modifier = Modifier
+) {
+    val tokens = KtvTheme.tokens
+    val containerColor = if (selected) tokens.accent else tokens.surface
+    val borderColor = if (selected) tokens.accent else tokens.border
+    val contentColor = if (selected) tokens.onAccent else tokens.textPrimary
+    val iconColor = if (selected) tokens.onAccent else tokens.textSecondary
+
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = containerColor,
+        contentColor = contentColor,
+        border = BorderStroke(1.dp, borderColor),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier
+                .height(36.dp)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = iconColor,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = contentColor,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1
+            )
+            if (!badge.isNullOrBlank()) {
+                Text(
+                    text = badge,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = if (selected) tokens.onAccent else tokens.secondary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(if (selected) tokens.onAccent.copy(alpha = 0.2f) else tokens.secondarySoft)
+                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SectionHeaderRow(
+    title: String,
+    subtitle: String
+) {
+    val tokens = KtvTheme.tokens
+    Column {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge,
+            color = tokens.textPrimary,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = subtitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.textMuted
+        )
+    }
+}

@@ -1,0 +1,538 @@
+package com.example.data.model
+
+enum class AppMode(val label: String) {
+    VIDEO("视频"),
+    MUSIC("音乐");
+
+    companion object {
+        /**
+         * Backward-compatible parser that maps legacy "KTV" storage / backup / AI values to [VIDEO].
+         */
+        fun fromStorage(raw: String?): AppMode {
+            val clean = raw?.trim().orEmpty()
+            return when {
+                clean.equals("MUSIC", ignoreCase = true) || clean == "音乐" -> MUSIC
+                clean.equals("VIDEO", ignoreCase = true) ||
+                    clean.equals("KTV", ignoreCase = true) ||
+                    clean == "视频" ||
+                    clean == "K歌" -> VIDEO
+                else -> VIDEO
+            }
+        }
+    }
+}
+
+enum class VideoSubMode(val label: String) {
+    CINEMA("观影"),
+    KTV("K歌");
+
+    companion object {
+        fun fromStorage(raw: String?): VideoSubMode {
+            val clean = raw?.trim().orEmpty()
+            return when {
+                clean.equals("KTV", ignoreCase = true) || clean == "K歌" -> KTV
+                else -> CINEMA
+            }
+        }
+    }
+}
+
+enum class VideoSourceTab(val label: String) {
+    JELLYFIN("Jellyfin 影视"),
+    OPENLIST("OpenList 网盘"),
+    LOCAL("本地视频")
+}
+
+enum class VideoSourceType(val label: String) {
+    JELLYFIN("Jellyfin"),
+    OPENLIST("OpenList"),
+    LOCAL("本地")
+}
+
+enum class MusicPlayMode(val label: String) {
+    LOOP_ALL("列表循环"),
+    SHUFFLE("随机播放"),
+    LOOP_ONE("单曲循环")
+}
+
+enum class AppTab(val label: String) {
+    DISCOVER("视频库"),
+    MUSIC_LIBRARY("媒体库"),
+    QUEUE("播放队列"),
+    SINGERS("常唱歌单"),
+    CACHE("本地缓存"),
+    AI_AGENT("AI 助手"),
+    SETTINGS("服务设置")
+}
+
+enum class ProtocolMode {
+    OPENLIST_AUTO,
+    WEBDAV_ONLY
+}
+
+enum class DownloadStatus {
+    NOT_CACHED,
+    QUEUED,
+    DOWNLOADING,
+    COMPLETED,
+    FAILED
+}
+
+enum class QueueItemStatus {
+    WAITING,
+    PLAYING,
+    COMPLETED
+}
+
+enum class AiProtocol(val displayName: String) {
+    OPENAI_COMPATIBLE("OpenAI 兼容协议"),
+    GEMINI_NATIVE("原生 Gemini 协议")
+}
+
+data class JellyfinConfig(
+    val serverUrl: String = "",
+    val username: String = "",
+    val password: String = "",
+    val apiKey: String = "",
+    val userId: String = "",
+    val serverName: String = "Jellyfin 媒体库",
+    val displayName: String = ""
+) {
+    val isConfigured: Boolean
+        get() = serverUrl.isNotBlank() && (apiKey.isNotBlank() || username.isNotBlank())
+
+    val effectiveUserDisplayName: String
+        get() = displayName.trim().ifEmpty { username.trim() }
+}
+
+/**
+ * Single active scheduled playback task for Music Mode (at most one global schedule).
+ * Whenever the player app is running, auto-starts continuous queue playback at start time
+ * and auto-pauses at stop time.
+ */
+data class MusicPlaybackSchedule(
+    val enabled: Boolean = false,
+    val startEnabled: Boolean = true,
+    val startHour: Int = 8,
+    val startMinute: Int = 0,
+    val stopEnabled: Boolean = true,
+    val stopHour: Int = 9,
+    val stopMinute: Int = 0,
+    val repeatDaily: Boolean = true
+) {
+    val hasActiveRule: Boolean
+        get() = enabled && (startEnabled || stopEnabled)
+
+    fun formatStartTime(): String =
+        String.format("%02d:%02d", startHour.coerceIn(0, 23), startMinute.coerceIn(0, 59))
+
+    fun formatStopTime(): String =
+        String.format("%02d:%02d", stopHour.coerceIn(0, 23), stopMinute.coerceIn(0, 59))
+
+    fun shortBadgeLabel(): String = when {
+        !hasActiveRule -> ""
+        startEnabled && stopEnabled -> "${formatStartTime()}-${formatStopTime()}"
+        startEnabled -> "开 ${formatStartTime()}"
+        else -> "停 ${formatStopTime()}"
+    }
+
+    fun isCurrentTimeInWindow(nowHour: Int, nowMinute: Int): Boolean {
+        if (!enabled || !startEnabled || !stopEnabled) return false
+        val now = nowHour.coerceIn(0, 23) * 60 + nowMinute.coerceIn(0, 59)
+        val start = startHour.coerceIn(0, 23) * 60 + startMinute.coerceIn(0, 59)
+        val stop = stopHour.coerceIn(0, 23) * 60 + stopMinute.coerceIn(0, 59)
+        if (start == stop) return false
+        return if (start < stop) {
+            now in start until stop
+        } else {
+            // Spans midnight (e.g., 23:00 -> 01:00)
+            now >= start || now < stop
+        }
+    }
+}
+
+data class JellyfinLibraryView(
+    val id: String,
+    val name: String,
+    val collectionType: String = "music",
+    val imageUrl: String? = null
+) {
+    val isAudiobook: Boolean
+        get() = collectionType.equals("books", ignoreCase = true) ||
+            collectionType.equals("audiobooks", ignoreCase = true) ||
+            name.contains("有声", ignoreCase = true) ||
+            name.contains("听书", ignoreCase = true) ||
+            name.contains("book", ignoreCase = true)
+
+    val typeBadge: String
+        get() = when {
+            isAudiobook -> "有声书"
+            collectionType.equals("music", ignoreCase = true) -> "音乐"
+            collectionType.equals("playlists", ignoreCase = true) -> "歌单"
+            else -> "音频库"
+        }
+}
+
+data class JellyfinVideoLibrary(
+    val id: String,
+    val name: String,
+    val collectionType: String = "movies",
+    val imageUrl: String? = null
+) {
+    val typeBadge: String
+        get() = when (collectionType.lowercase()) {
+            "movies" -> "电影"
+            "tvshows" -> "剧集"
+            "homevideos" -> "视频"
+            "musicvideos" -> "MV"
+            else -> "影视"
+        }
+}
+
+data class JellyfinVideoItem(
+    val id: String,
+    val title: String,
+    val originalTitle: String = "",
+    val itemType: String = "Movie", // Movie, Series, Season, Episode, Video, MusicVideo
+    val seriesId: String? = null,
+    val seriesName: String? = null,
+    val seasonId: String? = null,
+    val seasonName: String? = null,
+    val seasonNumber: Int? = null,
+    val episodeNumber: Int? = null,
+    val year: Int? = null,
+    val communityRating: Float? = null,
+    val durationMs: Long = 0L,
+    val playbackPositionMs: Long = 0L,
+    val overview: String = "",
+    val imageUrl: String? = null,
+    val backdropUrl: String? = null,
+    val streamUrl: String = "",
+    val authHeader: String? = null,
+    val container: String? = null
+) {
+    val isSeries: Boolean
+        get() = itemType.equals("Series", ignoreCase = true)
+
+    val isSeason: Boolean
+        get() = itemType.equals("Season", ignoreCase = true)
+
+    val isEpisode: Boolean
+        get() = itemType.equals("Episode", ignoreCase = true)
+
+    val displaySubtitle: String
+        get() = when {
+            isEpisode -> buildList {
+                seriesName?.takeIf { it.isNotBlank() }?.let(::add)
+                val code = buildString {
+                    seasonNumber?.let { append("S%02d".format(it)) }
+                    episodeNumber?.let { append("E%02d".format(it)) }
+                }
+                if (code.isNotBlank()) add(code)
+            }.joinToString(" · ")
+            else -> buildList {
+                year?.let { add(it.toString()) }
+                communityRating?.takeIf { it > 0f }?.let { add("★ %.1f".format(it)) }
+                if (durationMs > 0L) add(MediaFileParser.formatDurationMs(durationMs))
+            }.joinToString(" · ")
+        }
+}
+
+data class UnifiedVideoItem(
+    val mediaKey: String,
+    val sourceType: VideoSourceType,
+    val title: String,
+    val subtitle: String = "",
+    val streamUrl: String? = null,
+    val localFilePath: String? = null,
+    val contentUri: String? = null,
+    val authHeader: String? = null,
+    val artworkUrl: String? = null,
+    val durationMs: Long = 0L,
+    val cachedSongId: Long? = null,
+    val serverId: Long? = null,
+    val remotePath: String? = null,
+    val jellyfinItemId: String? = null,
+    val localSubtitleUri: String? = null
+)
+
+data class JellyfinPlaylist(
+    val id: String,
+    val name: String,
+    val overview: String = "",
+    val imageUrl: String? = null,
+    val songCount: Int = 0
+)
+
+data class JellyfinAlbum(
+    val id: String,
+    val name: String,
+    val artist: String,
+    val year: Int? = null,
+    val imageUrl: String? = null,
+    val songCount: Int = 0,
+    val itemType: String = "MusicAlbum"
+)
+
+data class JellyfinArtist(
+    val id: String,
+    val name: String,
+    val imageUrl: String? = null,
+    val albumCount: Int = 0,
+    val songCount: Int = 0,
+    val overview: String = ""
+)
+
+data class JellyfinTrack(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val albumId: String? = null,
+    val durationMs: Long = 0L,
+    val imageUrl: String? = null,
+    val streamUrl: String,
+    val authHeader: String? = null,
+    val container: String? = null,
+    val hasLyrics: Boolean = false,
+    val itemType: String = "Audio",
+    val isFavorite: Boolean = false,
+    val playCount: Int = 0,
+    val playbackPositionMs: Long = 0L,
+    val overview: String = "",
+    val playlistItemId: String? = null
+) {
+    val isAudiobook: Boolean
+        get() = itemType.equals("AudioBook", ignoreCase = true)
+}
+
+data class LibraryIndexStatus(
+    val isIndexing: Boolean = false,
+    val indexedCount: Int = 0,
+    val scannedDirs: Int = 0,
+    val lastIndexedAt: Long = 0L,
+    val message: String? = null
+)
+
+data class AiConfig(
+    val protocol: AiProtocol = AiProtocol.OPENAI_COMPATIBLE,
+    val baseUrl: String = "https://api.openai.com/v1",
+    val apiKey: String = "",
+    val model: String = "gpt-4o-mini",
+    val systemPrompt: String = "你是 NeonAuraPlay 的智能影音管家，支持音乐模式与视频模式（视频内可一键切换观影/K歌子模式）。请用简洁热情的中文回复，并积极调用提供的媒体工具或 UI 操控指令，帮用户完成音乐播放、三源视频搜片与续播、K歌点歌排麦、倍速音轨字幕调节、自定义外观样式包设计/优化/导入及界面操作。",
+    val ttsEnabled: Boolean = true,
+    val continuousBargeIn: Boolean = false,
+    val wakeWord: String = "星幕",
+    val wakeWordGuardEnabled: Boolean = true,
+    val localFastPathEnabled: Boolean = true
+)
+
+data class AppSettings(
+    val appMode: AppMode = AppMode.VIDEO,
+    val videoSubMode: VideoSubMode = VideoSubMode.CINEMA,
+    val videoDefaultSpeed: Float = 1.0f,
+    val videoAutoResume: Boolean = true,
+    val jellyfinConfig: JellyfinConfig = JellyfinConfig(),
+    val aiConfig: AiConfig = AiConfig(),
+    val defaultUsername: String = "房主",
+    val fairRoundRobinEnabled: Boolean = true,
+    val lanServerPort: Int = 8899,
+    val lanRoomPasscode: String = "",
+    val lanAutoStart: Boolean = true,
+    val subtitleFontSizeSp: Float = 24f,
+    val hdForceMode: Boolean = false,
+    val uiScale: Float = 0.92f,
+    val themeAppearanceMode: com.example.ui.theme.ThemeAppearanceMode = com.example.ui.theme.ThemeAppearanceMode.DARK,
+    val activeStylePackId: String = com.example.ui.theme.StylePackManager.DEFAULT_PACK_ID,
+    val customStylePacksJson: String = "",
+    val musicPlaybackSchedule: MusicPlaybackSchedule = MusicPlaybackSchedule(),
+    val githubReleaseRepo: String = ""
+)
+
+enum class VideoResizeMode(val label: String) {
+    FIT("适应"),
+    ZOOM("铺满"),
+    FILL("拉伸")
+}
+
+enum class VocalChannelMode(val label: String) {
+    STEREO("立体声"),
+    LEFT_ONLY("左声道(伴奏)"),
+    RIGHT_ONLY("右声道(原唱)")
+}
+
+data class SubtitleTrackOption(
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val label: String,
+    val language: String?,
+    val isSelected: Boolean,
+    val mimeType: String? = null
+)
+
+data class RemoteMediaItem(
+    val serverId: Long,
+    val remotePath: String,
+    val name: String,
+    val isDirectory: Boolean,
+    val sizeBytes: Long,
+    val title: String,
+    val artist: String,
+    val parentPath: String,
+    val isVideo: Boolean,
+    val isSubtitle: Boolean
+)
+
+data class SubtitleCue(
+    val startMs: Long,
+    val endMs: Long,
+    val text: String
+)
+
+enum class SubtitleSourceType(val label: String) {
+    OPENLIST_SAME_DIR("OpenList 同目录"),
+    OPENLIST_SEARCH("OpenList 搜索"),
+    LRCLIB_ONLINE("LRCLIB 在线歌词"),
+    LOCAL_CACHE("本地缓存")
+}
+
+data class SubtitleCandidate(
+    val id: String,
+    val title: String,
+    val artist: String,
+    val format: String,
+    val sourceType: SubtitleSourceType,
+    val remotePath: String? = null,
+    val serverId: Long? = null,
+    val rawContent: String? = null,
+    val durationSec: Int? = null
+)
+
+data class SingerSummary(
+    val username: String,
+    val totalSings: Int,
+    val distinctSongs: Int,
+    val lastSungAt: Long
+)
+
+data class AudioTrackOption(
+    val groupIndex: Int,
+    val trackIndex: Int,
+    val label: String,
+    val language: String?,
+    val isSelected: Boolean,
+    val isSupported: Boolean = true,
+    val mimeType: String? = null,
+    val channelCount: Int = 2,
+    val sampleRate: Int = 44100
+)
+
+data class LanServerStatus(
+    val isRunning: Boolean = false,
+    val ipAddress: String = "",
+    val port: Int = 8899,
+    val url: String = "",
+    val passcodeRequired: Boolean = false,
+    val activeGuestCount: Int = 0,
+    val error: String? = null
+)
+
+object MediaFileParser {
+    val VIDEO_EXTENSIONS = setOf("mp4", "mkv", "mov", "webm", "avi", "m4v", "ts", "flv", "mpg", "mpeg")
+    val AUDIO_EXTENSIONS = setOf("flac", "mp3", "m4a", "aac", "ogg", "opus", "wav", "alac", "wma")
+    val SUBTITLE_EXTENSIONS = setOf("lrc", "srt", "ass", "ssa", "vtt")
+
+    fun isVideoFile(name: String): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return ext in VIDEO_EXTENSIONS
+    }
+
+    fun isAudioFile(name: String): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return ext in AUDIO_EXTENSIONS
+    }
+
+    fun isSubtitleFile(name: String): Boolean {
+        val ext = name.substringAfterLast('.', "").lowercase()
+        return ext in SUBTITLE_EXTENSIONS
+    }
+
+    fun parseTitleAndArtist(fileName: String): Pair<String, String> {
+        val base = fileName.substringBeforeLast('.').trim()
+        val cleaned = base
+            .replace(Regex("\\[(?:4K|1080P|720P|KTV|MV|HD|原版|伴奏|国语|粤语|Hi-Res).*?]", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\((?:KTV|MV|Official.*?|HD|4K)\\)", RegexOption.IGNORE_CASE), "")
+            .trim()
+
+        val separators = listOf(" - ", " – ", " — ", "-")
+        for (sep in separators) {
+            val idx = cleaned.indexOf(sep)
+            if (idx > 0 && idx < cleaned.length - sep.length) {
+                val left = cleaned.substring(0, idx).trim()
+                val right = cleaned.substring(idx + sep.length).trim()
+                if (left.isNotEmpty() && right.isNotEmpty()) {
+                    return right to left // "Artist - Title" -> (Title, Artist)
+                }
+            }
+        }
+        return (cleaned.ifEmpty { base }) to "未知歌手"
+    }
+
+    fun normalizeSongKey(title: String, artist: String): String {
+        val cleanTitle = title.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
+        val cleanArtist = artist.lowercase().replace("未知歌手", "").replace(Regex("[^\\p{L}\\p{N}]"), "")
+        return "$cleanTitle|$cleanArtist"
+    }
+
+    fun formatFileSize(bytes: Long): String {
+        if (bytes <= 0L) return "--"
+        val kb = bytes / 1024.0
+        val mb = kb / 1024.0
+        val gb = mb / 1024.0
+        return when {
+            gb >= 1.0 -> String.format("%.2f GB", gb)
+            mb >= 1.0 -> String.format("%.1f MB", mb)
+            kb >= 1.0 -> String.format("%.0f KB", kb)
+            else -> "$bytes B"
+        }
+    }
+
+    fun formatDurationMs(ms: Long): String {
+        if (ms <= 0L) return "--:--"
+        val totalSec = ms / 1000L
+        val min = totalSec / 60L
+        val sec = totalSec % 60L
+        return String.format("%02d:%02d", min, sec)
+    }
+
+    /**
+     * Normalizes ffmpeg/Jellyfin container lists such as "mov,mp4,m4a,3gp,3g2,mj2"
+     * or "matroska,webm" into a crisp single-token badge like "M4A", "MP4", "MKV", "FLAC".
+     */
+    fun formatShortContainer(raw: String?, preferAudio: Boolean = true): String? {
+        val cleaned = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val tokens = cleaned.split(',', ';', '/', ' ')
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return null
+        if (tokens.size == 1) {
+            val single = tokens.first()
+            return when (single) {
+                "matroska" -> "MKV"
+                "mpegts" -> "TS"
+                else -> single.uppercase().take(6)
+            }
+        }
+        val priority = if (preferAudio) {
+            listOf("flac", "alac", "m4a", "aac", "mp3", "opus", "ogg", "wav", "wma", "mp4", "mkv", "mov")
+        } else {
+            listOf("mkv", "matroska", "mp4", "mov", "webm", "avi", "m4v", "ts", "flv")
+        }
+        val picked = priority.firstOrNull { it in tokens } ?: tokens.first()
+        return when (picked) {
+            "matroska" -> "MKV"
+            "mpegts" -> "TS"
+            else -> picked.uppercase().take(6)
+        }
+    }
+}
