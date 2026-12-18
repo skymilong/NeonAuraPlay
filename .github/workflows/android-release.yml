@@ -2,17 +2,24 @@ name: Android Multi-Platform Release
 
 on:
   push:
-    tags:
-      - 'v*'
+    branches:
+      - main
+      - master
+    paths:
+      - 'version.properties'
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag name (e.g. v1.0.3)'
-        required: true
-        default: 'v1.0.3'
+        description: 'Release tag name (leave blank to read from version.properties)'
+        required: false
+        default: ''
 
 permissions:
   contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-and-release:
@@ -22,14 +29,63 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag & check version bump
+        id: meta
+        run: |
+          PROP_VERSION=""
+          if [ -f version.properties ]; then
+            PROP_VERSION="$(grep -E '^VERSION_NAME=' version.properties | head -n 1 | cut -d'=' -f2- | tr -d '[:space:]')"
+          fi
+
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            INPUT_TAG="$(printf '%s' "${{ github.event.inputs.release_tag }}" | tr -d '[:space:]')"
+            if [ -n "${INPUT_TAG}" ]; then
+              TAG="${INPUT_TAG}"
+            elif [ -n "${PROP_VERSION}" ]; then
+              TAG="v${PROP_VERSION#v}"
+            else
+              echo "::error::未提供 release_tag 且 version.properties 中无 VERSION_NAME"
+              exit 1
+            fi
+            echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "trigger_mode=manual" >> "$GITHUB_OUTPUT"
+          elif [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+            echo "trigger_mode=tag" >> "$GITHUB_OUTPUT"
+          else
+            if [ -z "${PROP_VERSION}" ]; then
+              echo "::warning::version.properties 中未找到 VERSION_NAME，跳过自动发版。"
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            TAG="v${PROP_VERSION#v}"
+            echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+            echo "trigger_mode=version_file" >> "$GITHUB_OUTPUT"
+
+            if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+              echo "::notice::标签 ${TAG} 已存在，本次未递增 VERSION_NAME，自动跳过重复打包发版。"
+              echo "should_release=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "检测到新版本 ${TAG}（来自 version.properties），开始自动构建与发版。"
+              echo "should_release=true" >> "$GITHUB_OUTPUT"
+            fi
+          fi
 
       - name: Set up JDK 21
+        if: steps.meta.outputs.should_release == 'true'
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '21'
 
       - name: Configure Android SDK & accept licenses
+        if: steps.meta.outputs.should_release == 'true'
         run: |
           SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
           echo "ANDROID_HOME=${SDK_DIR}" >> "$GITHUB_ENV"
@@ -51,25 +107,18 @@ jobs:
           fi
 
       - name: Setup Gradle cache
+        if: steps.meta.outputs.should_release == 'true'
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Resolve release tag
-        id: meta
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            TAG="${{ github.event.inputs.release_tag }}"
-          else
-            TAG="${GITHUB_REF_NAME}"
-          fi
-          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
-
       - name: Ensure Gradle wrapper is executable
+        if: steps.meta.outputs.should_release == 'true'
         run: |
           if [ -f ./gradlew ]; then
             chmod +x ./gradlew
           fi
 
       - name: Prepare signing keystore (Secrets or auto-generated fallback)
+        if: steps.meta.outputs.should_release == 'true'
         id: signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -114,15 +163,19 @@ jobs:
           fi
 
       - name: Run unit tests
+        if: steps.meta.outputs.should_release == 'true'
         run: ./gradlew :app:testDebugUnitTest --no-daemon
 
       - name: Build multi-platform Release APKs (universal, arm64-v8a, armeabi-v7a, x86_64)
+        if: steps.meta.outputs.should_release == 'true'
         run: ./gradlew :app:assembleRelease -PciSplitAbis=true --no-daemon
 
       - name: Build Release App Bundle (AAB)
+        if: steps.meta.outputs.should_release == 'true'
         run: ./gradlew :app:bundleRelease --no-daemon
 
       - name: Collect and rename release artifacts
+        if: steps.meta.outputs.should_release == 'true'
         run: |
           TAG="${{ steps.meta.outputs.tag }}"
           OUT_DIR="${{ github.workspace }}/release-artifacts"
@@ -150,9 +203,11 @@ jobs:
           ls -lh "${OUT_DIR}"
 
       - name: Create GitHub Release
+        if: steps.meta.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           name: "NeonAuraPlay ${{ steps.meta.outputs.tag }}"
           generate_release_notes: true
           body: |
