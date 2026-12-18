@@ -62,4 +62,3 @@ public struct VideoHubUiState: Codable, Equatable, Sendable {
         resumeNoticeMs = try c.decodeIfPresent(Int64.self, forKey: .resumeNoticeMs) ?? 0
     }
 }
-

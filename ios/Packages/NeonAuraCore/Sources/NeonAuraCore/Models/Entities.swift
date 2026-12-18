@@ -339,4 +339,3 @@ public struct VideoWatchHistoryEntity: Codable, Equatable, Sendable, Identifiabl
         lastWatchedAt = try c.decodeIfPresent(Int64.self, forKey: .lastWatchedAt) ?? Date.nowMilliseconds
     }
 }
-

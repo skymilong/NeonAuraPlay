@@ -161,4 +161,3 @@ public enum MusicLibraryDisplayLayout: String, Codable, CaseIterable, Sendable, 
     }
     public init(from decoder: Decoder) throws { self = Self.fromStorage(try decoder.singleValueContainer().decode(String.self)) }
 }
-

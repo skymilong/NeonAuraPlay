@@ -152,4 +152,3 @@ public struct SubtitleSheetState: Codable, Equatable, Sendable {
         statusMessage = try c.decodeIfPresent(String.self, forKey: .statusMessage)
     }
 }
-

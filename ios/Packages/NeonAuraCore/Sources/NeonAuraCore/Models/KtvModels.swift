@@ -705,4 +705,3 @@ public struct LanServerStatus: Codable, Equatable, Sendable {
         error = try c.decodeIfPresent(String.self, forKey: .error)
     }
 }
-
