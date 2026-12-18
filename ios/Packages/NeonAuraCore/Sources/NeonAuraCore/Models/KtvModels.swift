@@ -1,0 +1,708 @@
+import Foundation
+
+public struct JellyfinConfig: Codable, Equatable, Sendable {
+    public var serverUrl: String
+    public var username: String
+    public var password: String
+    public var apiKey: String
+    public var userId: String
+    public var serverName: String
+    public var displayName: String
+    public init(serverUrl: String = "", username: String = "", password: String = "", apiKey: String = "", userId: String = "", serverName: String = "Jellyfin 媒体库", displayName: String = "") {
+        self.serverUrl = serverUrl
+        self.username = username
+        self.password = password
+        self.apiKey = apiKey
+        self.userId = userId
+        self.serverName = serverName
+        self.displayName = displayName
+    }
+    enum CodingKeys: String, CodingKey { case serverUrl, username, password, apiKey, userId, serverName, displayName }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        serverUrl = try c.decodeIfPresent(String.self, forKey: .serverUrl) ?? ""
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        password = try c.decodeIfPresent(String.self, forKey: .password) ?? ""
+        apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? ""
+        userId = try c.decodeIfPresent(String.self, forKey: .userId) ?? ""
+        serverName = try c.decodeIfPresent(String.self, forKey: .serverName) ?? "Jellyfin 媒体库"
+        displayName = try c.decodeIfPresent(String.self, forKey: .displayName) ?? ""
+    }
+}
+
+public struct MusicPlaybackSchedule: Codable, Equatable, Sendable {
+    public var enabled: Bool
+    public var startEnabled: Bool
+    public var startHour: Int
+    public var startMinute: Int
+    public var stopEnabled: Bool
+    public var stopHour: Int
+    public var stopMinute: Int
+    public var repeatDaily: Bool
+    public init(enabled: Bool = false, startEnabled: Bool = true, startHour: Int = 8, startMinute: Int = 0, stopEnabled: Bool = true, stopHour: Int = 9, stopMinute: Int = 0, repeatDaily: Bool = true) {
+        self.enabled = enabled
+        self.startEnabled = startEnabled
+        self.startHour = startHour
+        self.startMinute = startMinute
+        self.stopEnabled = stopEnabled
+        self.stopHour = stopHour
+        self.stopMinute = stopMinute
+        self.repeatDaily = repeatDaily
+    }
+    enum CodingKeys: String, CodingKey { case enabled, startEnabled, startHour, startMinute, stopEnabled, stopHour, stopMinute, repeatDaily }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        startEnabled = try c.decodeIfPresent(Bool.self, forKey: .startEnabled) ?? true
+        startHour = try c.decodeIfPresent(Int.self, forKey: .startHour) ?? 8
+        startMinute = try c.decodeIfPresent(Int.self, forKey: .startMinute) ?? 0
+        stopEnabled = try c.decodeIfPresent(Bool.self, forKey: .stopEnabled) ?? true
+        stopHour = try c.decodeIfPresent(Int.self, forKey: .stopHour) ?? 9
+        stopMinute = try c.decodeIfPresent(Int.self, forKey: .stopMinute) ?? 0
+        repeatDaily = try c.decodeIfPresent(Bool.self, forKey: .repeatDaily) ?? true
+    }
+}
+
+public struct JellyfinLibraryView: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var collectionType: String
+    public var imageUrl: String?
+    public init(id: String = "", name: String = "", collectionType: String = "music", imageUrl: String? = nil) {
+        self.id = id
+        self.name = name
+        self.collectionType = collectionType
+        self.imageUrl = imageUrl
+    }
+    enum CodingKeys: String, CodingKey { case id, name, collectionType, imageUrl }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        collectionType = try c.decodeIfPresent(String.self, forKey: .collectionType) ?? "music"
+        imageUrl = try c.decodeIfPresent(String.self, forKey: .imageUrl)
+    }
+}
+
+public struct JellyfinVideoLibrary: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var collectionType: String
+    public var imageUrl: String?
+    public init(id: String = "", name: String = "", collectionType: String = "movies", imageUrl: String? = nil) {
+        self.id = id
+        self.name = name
+        self.collectionType = collectionType
+        self.imageUrl = imageUrl
+    }
+    enum CodingKeys: String, CodingKey { case id, name, collectionType, imageUrl }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        collectionType = try c.decodeIfPresent(String.self, forKey: .collectionType) ?? "movies"
+        imageUrl = try c.decodeIfPresent(String.self, forKey: .imageUrl)
+    }
+}
+
+public struct JellyfinVideoItem: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var title: String
+    public var originalTitle: String
+    public var itemType: String
+    public var seriesId: String?
+    public var seriesName: String?
+    public var seasonId: String?
+    public var seasonName: String?
+    public var seasonNumber: Int?
+    public var episodeNumber: Int?
+    public var year: Int?
+    public var communityRating: Double?
+    public var durationMs: Int64
+    public var playbackPositionMs: Int64
+    public var overview: String
+    public var imageUrl: String?
+    public var backdropUrl: String?
+    public var streamUrl: String
+    public var authHeader: String?
+    public var container: String?
+    public init(id: String = "", title: String = "", originalTitle: String = "", itemType: String = "Movie", seriesId: String? = nil, seriesName: String? = nil, seasonId: String? = nil, seasonName: String? = nil, seasonNumber: Int? = nil, episodeNumber: Int? = nil, year: Int? = nil, communityRating: Double? = nil, durationMs: Int64 = 0, playbackPositionMs: Int64 = 0, overview: String = "", imageUrl: String? = nil, backdropUrl: String? = nil, streamUrl: String = "", authHeader: String? = nil, container: String? = nil) {
+        self.id = id
+        self.title = title
+        self.originalTitle = originalTitle
+        self.itemType = itemType
+        self.seriesId = seriesId
+        self.seriesName = seriesName
+        self.seasonId = seasonId
+        self.seasonName = seasonName
+        self.seasonNumber = seasonNumber
+        self.episodeNumber = episodeNumber
+        self.year = year
+        self.communityRating = communityRating
+        self.durationMs = durationMs
+        self.playbackPositionMs = playbackPositionMs
+        self.overview = overview
+        self.imageUrl = imageUrl
+        self.backdropUrl = backdropUrl
+        self.streamUrl = streamUrl
+        self.authHeader = authHeader
+        self.container = container
+    }
+    enum CodingKeys: String, CodingKey { case id, title, originalTitle, itemType, seriesId, seriesName, seasonId, seasonName, seasonNumber, episodeNumber, year, communityRating, durationMs, playbackPositionMs, overview, imageUrl, backdropUrl, streamUrl, authHeader, container }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        originalTitle = try c.decodeIfPresent(String.self, forKey: .originalTitle) ?? ""
+        itemType = try c.decodeIfPresent(String.self, forKey: .itemType) ?? "Movie"
+        seriesId = try c.decodeIfPresent(String.self, forKey: .seriesId)
+        seriesName = try c.decodeIfPresent(String.self, forKey: .seriesName)
+        seasonId = try c.decodeIfPresent(String.self, forKey: .seasonId)
+        seasonName = try c.decodeIfPresent(String.self, forKey: .seasonName)
+        seasonNumber = try c.decodeIfPresent(Int.self, forKey: .seasonNumber)
+        episodeNumber = try c.decodeIfPresent(Int.self, forKey: .episodeNumber)
+        year = try c.decodeIfPresent(Int.self, forKey: .year)
+        communityRating = try c.decodeIfPresent(Double.self, forKey: .communityRating)
+        durationMs = try c.decodeIfPresent(Int64.self, forKey: .durationMs) ?? 0
+        playbackPositionMs = try c.decodeIfPresent(Int64.self, forKey: .playbackPositionMs) ?? 0
+        overview = try c.decodeIfPresent(String.self, forKey: .overview) ?? ""
+        imageUrl = try c.decodeIfPresent(String.self, forKey: .imageUrl)
+        backdropUrl = try c.decodeIfPresent(String.self, forKey: .backdropUrl)
+        streamUrl = try c.decodeIfPresent(String.self, forKey: .streamUrl) ?? ""
+        authHeader = try c.decodeIfPresent(String.self, forKey: .authHeader)
+        container = try c.decodeIfPresent(String.self, forKey: .container)
+    }
+}
+
+public struct UnifiedVideoItem: Codable, Equatable, Sendable, Identifiable {
+    public var mediaKey: String
+    public var sourceType: VideoSourceType
+    public var title: String
+    public var subtitle: String
+    public var streamUrl: String?
+    public var localFilePath: String?
+    public var contentUri: String?
+    public var authHeader: String?
+    public var artworkUrl: String?
+    public var durationMs: Int64
+    public var cachedSongId: Int64?
+    public var serverId: Int64?
+    public var remotePath: String?
+    public var jellyfinItemId: String?
+    public var localSubtitleUri: String?
+    public var id: String { mediaKey }
+    public init(mediaKey: String = "", sourceType: VideoSourceType = VideoSourceType.JELLYFIN, title: String = "", subtitle: String = "", streamUrl: String? = nil, localFilePath: String? = nil, contentUri: String? = nil, authHeader: String? = nil, artworkUrl: String? = nil, durationMs: Int64 = 0, cachedSongId: Int64? = nil, serverId: Int64? = nil, remotePath: String? = nil, jellyfinItemId: String? = nil, localSubtitleUri: String? = nil) {
+        self.mediaKey = mediaKey
+        self.sourceType = sourceType
+        self.title = title
+        self.subtitle = subtitle
+        self.streamUrl = streamUrl
+        self.localFilePath = localFilePath
+        self.contentUri = contentUri
+        self.authHeader = authHeader
+        self.artworkUrl = artworkUrl
+        self.durationMs = durationMs
+        self.cachedSongId = cachedSongId
+        self.serverId = serverId
+        self.remotePath = remotePath
+        self.jellyfinItemId = jellyfinItemId
+        self.localSubtitleUri = localSubtitleUri
+    }
+    enum CodingKeys: String, CodingKey { case mediaKey, sourceType, title, subtitle, streamUrl, localFilePath, contentUri, authHeader, artworkUrl, durationMs, cachedSongId, serverId, remotePath, jellyfinItemId, localSubtitleUri }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mediaKey = try c.decodeIfPresent(String.self, forKey: .mediaKey) ?? ""
+        sourceType = try c.decodeIfPresent(VideoSourceType.self, forKey: .sourceType) ?? VideoSourceType.JELLYFIN
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        subtitle = try c.decodeIfPresent(String.self, forKey: .subtitle) ?? ""
+        streamUrl = try c.decodeIfPresent(String.self, forKey: .streamUrl)
+        localFilePath = try c.decodeIfPresent(String.self, forKey: .localFilePath)
+        contentUri = try c.decodeIfPresent(String.self, forKey: .contentUri)
+        authHeader = try c.decodeIfPresent(String.self, forKey: .authHeader)
+        artworkUrl = try c.decodeIfPresent(String.self, forKey: .artworkUrl)
+        durationMs = try c.decodeIfPresent(Int64.self, forKey: .durationMs) ?? 0
+        cachedSongId = try c.decodeIfPresent(Int64.self, forKey: .cachedSongId)
+        serverId = try c.decodeIfPresent(Int64.self, forKey: .serverId)
+        remotePath = try c.decodeIfPresent(String.self, forKey: .remotePath)
+        jellyfinItemId = try c.decodeIfPresent(String.self, forKey: .jellyfinItemId)
+        localSubtitleUri = try c.decodeIfPresent(String.self, forKey: .localSubtitleUri)
+    }
+}
+
+public struct JellyfinPlaylist: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var overview: String
+    public var imageUrl: String?
+    public var songCount: Int
+    public init(id: String = "", name: String = "", overview: String = "", imageUrl: String? = nil, songCount: Int = 0) {
+        self.id = id
+        self.name = name
+        self.overview = overview
+        self.imageUrl = imageUrl
+        self.songCount = songCount
+    }
+    enum CodingKeys: String, CodingKey { case id, name, overview, imageUrl, songCount }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        overview = try c.decodeIfPresent(String.self, forKey: .overview) ?? ""
+        imageUrl = try c.decodeIfPresent(String.self, forKey: .imageUrl)
+        songCount = try c.decodeIfPresent(Int.self, forKey: .songCount) ?? 0
+    }
+}
+
+public struct JellyfinAlbum: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var artist: String
+    public var year: Int?
+    public var imageUrl: String?
+    public var songCount: Int
+    public var itemType: String
+    public init(id: String = "", name: String = "", artist: String = "", year: Int? = nil, imageUrl: String? = nil, songCount: Int = 0, itemType: String = "MusicAlbum") {
+        self.id = id
+        self.name = name
+        self.artist = artist
+        self.year = year
+        self.imageUrl = imageUrl
+        self.songCount = songCount
+        self.itemType = itemType
+    }
+    enum CodingKeys: String, CodingKey { case id, name, artist, year, imageUrl, songCount, itemType }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        artist = try c.decodeIfPresent(String.self, forKey: .artist) ?? ""
+        year = try c.decodeIfPresent(Int.self, forKey: .year)
+        imageUrl = try c.decodeIfPresent(String.self, forKey: .imageUrl)
+        songCount = try c.decodeIfPresent(Int.self, forKey: .songCount) ?? 0
+        itemType = try c.decodeIfPresent(String.self, forKey: .itemType) ?? "MusicAlbum"
+    }
+}
+
+public struct JellyfinArtist: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var imageUrl: String?
+    public var albumCount: Int
+    public var songCount: Int
+    public var overview: String
+    public init(id: String = "", name: String = "", imageUrl: String? = nil, albumCount: Int = 0, songCount: Int = 0, overview: String = "") {
+        self.id = id
+        self.name = name
+        self.imageUrl = imageUrl
+        self.albumCount = albumCount
+        self.songCount = songCount
+        self.overview = overview
+    }
+    enum CodingKeys: String, CodingKey { case id, name, imageUrl, albumCount, songCount, overview }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        imageUrl = try c.decodeIfPresent(String.self, forKey: .imageUrl)
+        albumCount = try c.decodeIfPresent(Int.self, forKey: .albumCount) ?? 0
+        songCount = try c.decodeIfPresent(Int.self, forKey: .songCount) ?? 0
+        overview = try c.decodeIfPresent(String.self, forKey: .overview) ?? ""
+    }
+}
+
+public struct JellyfinTrack: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var title: String
+    public var artist: String
+    public var album: String
+    public var albumId: String?
+    public var durationMs: Int64
+    public var imageUrl: String?
+    public var streamUrl: String
+    public var authHeader: String?
+    public var container: String?
+    public var hasLyrics: Bool
+    public var itemType: String
+    public var isFavorite: Bool
+    public var playCount: Int
+    public var playbackPositionMs: Int64
+    public var overview: String
+    public var playlistItemId: String?
+    public init(id: String = "", title: String = "", artist: String = "", album: String = "", albumId: String? = nil, durationMs: Int64 = 0, imageUrl: String? = nil, streamUrl: String = "", authHeader: String? = nil, container: String? = nil, hasLyrics: Bool = false, itemType: String = "Audio", isFavorite: Bool = false, playCount: Int = 0, playbackPositionMs: Int64 = 0, overview: String = "", playlistItemId: String? = nil) {
+        self.id = id
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.albumId = albumId
+        self.durationMs = durationMs
+        self.imageUrl = imageUrl
+        self.streamUrl = streamUrl
+        self.authHeader = authHeader
+        self.container = container
+        self.hasLyrics = hasLyrics
+        self.itemType = itemType
+        self.isFavorite = isFavorite
+        self.playCount = playCount
+        self.playbackPositionMs = playbackPositionMs
+        self.overview = overview
+        self.playlistItemId = playlistItemId
+    }
+    enum CodingKeys: String, CodingKey { case id, title, artist, album, albumId, durationMs, imageUrl, streamUrl, authHeader, container, hasLyrics, itemType, isFavorite, playCount, playbackPositionMs, overview, playlistItemId }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        artist = try c.decodeIfPresent(String.self, forKey: .artist) ?? ""
+        album = try c.decodeIfPresent(String.self, forKey: .album) ?? ""
+        albumId = try c.decodeIfPresent(String.self, forKey: .albumId)
+        durationMs = try c.decodeIfPresent(Int64.self, forKey: .durationMs) ?? 0
+        imageUrl = try c.decodeIfPresent(String.self, forKey: .imageUrl)
+        streamUrl = try c.decodeIfPresent(String.self, forKey: .streamUrl) ?? ""
+        authHeader = try c.decodeIfPresent(String.self, forKey: .authHeader)
+        container = try c.decodeIfPresent(String.self, forKey: .container)
+        hasLyrics = try c.decodeIfPresent(Bool.self, forKey: .hasLyrics) ?? false
+        itemType = try c.decodeIfPresent(String.self, forKey: .itemType) ?? "Audio"
+        isFavorite = try c.decodeIfPresent(Bool.self, forKey: .isFavorite) ?? false
+        playCount = try c.decodeIfPresent(Int.self, forKey: .playCount) ?? 0
+        playbackPositionMs = try c.decodeIfPresent(Int64.self, forKey: .playbackPositionMs) ?? 0
+        overview = try c.decodeIfPresent(String.self, forKey: .overview) ?? ""
+        playlistItemId = try c.decodeIfPresent(String.self, forKey: .playlistItemId)
+    }
+}
+
+public struct LibraryIndexStatus: Codable, Equatable, Sendable {
+    public var isIndexing: Bool
+    public var indexedCount: Int
+    public var scannedDirs: Int
+    public var lastIndexedAt: Int64
+    public var message: String?
+    public init(isIndexing: Bool = false, indexedCount: Int = 0, scannedDirs: Int = 0, lastIndexedAt: Int64 = 0, message: String? = nil) {
+        self.isIndexing = isIndexing
+        self.indexedCount = indexedCount
+        self.scannedDirs = scannedDirs
+        self.lastIndexedAt = lastIndexedAt
+        self.message = message
+    }
+    enum CodingKeys: String, CodingKey { case isIndexing, indexedCount, scannedDirs, lastIndexedAt, message }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        isIndexing = try c.decodeIfPresent(Bool.self, forKey: .isIndexing) ?? false
+        indexedCount = try c.decodeIfPresent(Int.self, forKey: .indexedCount) ?? 0
+        scannedDirs = try c.decodeIfPresent(Int.self, forKey: .scannedDirs) ?? 0
+        lastIndexedAt = try c.decodeIfPresent(Int64.self, forKey: .lastIndexedAt) ?? 0
+        message = try c.decodeIfPresent(String.self, forKey: .message)
+    }
+}
+
+public struct AiConfig: Codable, Equatable, Sendable {
+    public var `protocol`: AiProtocol
+    public var baseUrl: String
+    public var apiKey: String
+    public var model: String
+    public var systemPrompt: String
+    public var ttsEnabled: Bool
+    public var continuousBargeIn: Bool
+    public var wakeWord: String
+    public var wakeWordGuardEnabled: Bool
+    public var localFastPathEnabled: Bool
+    public init(`protocol`: AiProtocol = AiProtocol.OPENAI_COMPATIBLE, baseUrl: String = "https://api.openai.com/v1", apiKey: String = "", model: String = "gpt-4o-mini", systemPrompt: String = "你是 NeonAuraPlay 的智能影音管家，支持音乐模式与视频模式（视频内可一键切换观影/K歌子模式）。请用简洁热情的中文回复，并积极调用提供的媒体工具或 UI 操控指令，帮用户完成音乐播放、三源视频搜片与续播、K歌点歌排麦、倍速音轨字幕调节、自定义外观样式包设计/优化/导入及界面操作。", ttsEnabled: Bool = true, continuousBargeIn: Bool = false, wakeWord: String = "星幕", wakeWordGuardEnabled: Bool = true, localFastPathEnabled: Bool = true) {
+        self.`protocol` = `protocol`
+        self.baseUrl = baseUrl
+        self.apiKey = apiKey
+        self.model = model
+        self.systemPrompt = systemPrompt
+        self.ttsEnabled = ttsEnabled
+        self.continuousBargeIn = continuousBargeIn
+        self.wakeWord = wakeWord
+        self.wakeWordGuardEnabled = wakeWordGuardEnabled
+        self.localFastPathEnabled = localFastPathEnabled
+    }
+    enum CodingKeys: String, CodingKey { case `protocol`, baseUrl, apiKey, model, systemPrompt, ttsEnabled, continuousBargeIn, wakeWord, wakeWordGuardEnabled, localFastPathEnabled }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        `protocol` = try c.decodeIfPresent(AiProtocol.self, forKey: .`protocol`) ?? AiProtocol.OPENAI_COMPATIBLE
+        baseUrl = try c.decodeIfPresent(String.self, forKey: .baseUrl) ?? "https://api.openai.com/v1"
+        apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? ""
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? "gpt-4o-mini"
+        systemPrompt = try c.decodeIfPresent(String.self, forKey: .systemPrompt) ?? "你是 NeonAuraPlay 的智能影音管家，支持音乐模式与视频模式（视频内可一键切换观影/K歌子模式）。请用简洁热情的中文回复，并积极调用提供的媒体工具或 UI 操控指令，帮用户完成音乐播放、三源视频搜片与续播、K歌点歌排麦、倍速音轨字幕调节、自定义外观样式包设计/优化/导入及界面操作。"
+        ttsEnabled = try c.decodeIfPresent(Bool.self, forKey: .ttsEnabled) ?? true
+        continuousBargeIn = try c.decodeIfPresent(Bool.self, forKey: .continuousBargeIn) ?? false
+        wakeWord = try c.decodeIfPresent(String.self, forKey: .wakeWord) ?? "星幕"
+        wakeWordGuardEnabled = try c.decodeIfPresent(Bool.self, forKey: .wakeWordGuardEnabled) ?? true
+        localFastPathEnabled = try c.decodeIfPresent(Bool.self, forKey: .localFastPathEnabled) ?? true
+    }
+}
+
+public struct AppSettings: Codable, Equatable, Sendable {
+    public var appMode: AppMode
+    public var videoSubMode: VideoSubMode
+    public var videoDefaultSpeed: Double
+    public var videoAutoResume: Bool
+    public var jellyfinConfig: JellyfinConfig
+    public var aiConfig: AiConfig
+    public var defaultUsername: String
+    public var fairRoundRobinEnabled: Bool
+    public var lanServerPort: Int
+    public var lanRoomPasscode: String
+    public var lanAutoStart: Bool
+    public var subtitleFontSizeSp: Double
+    public var hdForceMode: Bool
+    public var uiScale: Double
+    public var themeAppearanceMode: ThemeAppearanceMode
+    public var activeStylePackId: String
+    public var customStylePacksJson: String
+    public var musicPlaybackSchedule: MusicPlaybackSchedule
+    public var githubReleaseRepo: String
+    public init(appMode: AppMode = AppMode.VIDEO, videoSubMode: VideoSubMode = VideoSubMode.CINEMA, videoDefaultSpeed: Double = 1.0, videoAutoResume: Bool = true, jellyfinConfig: JellyfinConfig = JellyfinConfig(), aiConfig: AiConfig = AiConfig(), defaultUsername: String = "房主", fairRoundRobinEnabled: Bool = true, lanServerPort: Int = 8899, lanRoomPasscode: String = "", lanAutoStart: Bool = true, subtitleFontSizeSp: Double = 24, hdForceMode: Bool = false, uiScale: Double = 0.92, themeAppearanceMode: ThemeAppearanceMode = ThemeAppearanceMode.DARK, activeStylePackId: String = "studio_default", customStylePacksJson: String = "", musicPlaybackSchedule: MusicPlaybackSchedule = MusicPlaybackSchedule(), githubReleaseRepo: String = "") {
+        self.appMode = appMode
+        self.videoSubMode = videoSubMode
+        self.videoDefaultSpeed = videoDefaultSpeed
+        self.videoAutoResume = videoAutoResume
+        self.jellyfinConfig = jellyfinConfig
+        self.aiConfig = aiConfig
+        self.defaultUsername = defaultUsername
+        self.fairRoundRobinEnabled = fairRoundRobinEnabled
+        self.lanServerPort = lanServerPort
+        self.lanRoomPasscode = lanRoomPasscode
+        self.lanAutoStart = lanAutoStart
+        self.subtitleFontSizeSp = subtitleFontSizeSp
+        self.hdForceMode = hdForceMode
+        self.uiScale = uiScale
+        self.themeAppearanceMode = themeAppearanceMode
+        self.activeStylePackId = activeStylePackId
+        self.customStylePacksJson = customStylePacksJson
+        self.musicPlaybackSchedule = musicPlaybackSchedule
+        self.githubReleaseRepo = githubReleaseRepo
+    }
+    enum CodingKeys: String, CodingKey { case appMode, videoSubMode, videoDefaultSpeed, videoAutoResume, jellyfinConfig, aiConfig, defaultUsername, fairRoundRobinEnabled, lanServerPort, lanRoomPasscode, lanAutoStart, subtitleFontSizeSp, hdForceMode, uiScale, themeAppearanceMode, activeStylePackId, customStylePacksJson, musicPlaybackSchedule, githubReleaseRepo }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        appMode = try c.decodeIfPresent(AppMode.self, forKey: .appMode) ?? AppMode.VIDEO
+        videoSubMode = try c.decodeIfPresent(VideoSubMode.self, forKey: .videoSubMode) ?? VideoSubMode.CINEMA
+        videoDefaultSpeed = try c.decodeIfPresent(Double.self, forKey: .videoDefaultSpeed) ?? 1.0
+        videoAutoResume = try c.decodeIfPresent(Bool.self, forKey: .videoAutoResume) ?? true
+        jellyfinConfig = try c.decodeIfPresent(JellyfinConfig.self, forKey: .jellyfinConfig) ?? JellyfinConfig()
+        aiConfig = try c.decodeIfPresent(AiConfig.self, forKey: .aiConfig) ?? AiConfig()
+        defaultUsername = try c.decodeIfPresent(String.self, forKey: .defaultUsername) ?? "房主"
+        fairRoundRobinEnabled = try c.decodeIfPresent(Bool.self, forKey: .fairRoundRobinEnabled) ?? true
+        lanServerPort = try c.decodeIfPresent(Int.self, forKey: .lanServerPort) ?? 8899
+        lanRoomPasscode = try c.decodeIfPresent(String.self, forKey: .lanRoomPasscode) ?? ""
+        lanAutoStart = try c.decodeIfPresent(Bool.self, forKey: .lanAutoStart) ?? true
+        subtitleFontSizeSp = try c.decodeIfPresent(Double.self, forKey: .subtitleFontSizeSp) ?? 24
+        hdForceMode = try c.decodeIfPresent(Bool.self, forKey: .hdForceMode) ?? false
+        uiScale = try c.decodeIfPresent(Double.self, forKey: .uiScale) ?? 0.92
+        themeAppearanceMode = try c.decodeIfPresent(ThemeAppearanceMode.self, forKey: .themeAppearanceMode) ?? ThemeAppearanceMode.DARK
+        activeStylePackId = try c.decodeIfPresent(String.self, forKey: .activeStylePackId) ?? "studio_default"
+        customStylePacksJson = try c.decodeIfPresent(String.self, forKey: .customStylePacksJson) ?? ""
+        musicPlaybackSchedule = try c.decodeIfPresent(MusicPlaybackSchedule.self, forKey: .musicPlaybackSchedule) ?? MusicPlaybackSchedule()
+        githubReleaseRepo = try c.decodeIfPresent(String.self, forKey: .githubReleaseRepo) ?? ""
+    }
+}
+
+public struct SubtitleTrackOption: Codable, Equatable, Sendable {
+    public var groupIndex: Int
+    public var trackIndex: Int
+    public var label: String
+    public var language: String?
+    public var isSelected: Bool
+    public var mimeType: String?
+    public init(groupIndex: Int = 0, trackIndex: Int = 0, label: String = "", language: String? = nil, isSelected: Bool = false, mimeType: String? = nil) {
+        self.groupIndex = groupIndex
+        self.trackIndex = trackIndex
+        self.label = label
+        self.language = language
+        self.isSelected = isSelected
+        self.mimeType = mimeType
+    }
+    enum CodingKeys: String, CodingKey { case groupIndex, trackIndex, label, language, isSelected, mimeType }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        groupIndex = try c.decodeIfPresent(Int.self, forKey: .groupIndex) ?? 0
+        trackIndex = try c.decodeIfPresent(Int.self, forKey: .trackIndex) ?? 0
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        language = try c.decodeIfPresent(String.self, forKey: .language)
+        isSelected = try c.decodeIfPresent(Bool.self, forKey: .isSelected) ?? false
+        mimeType = try c.decodeIfPresent(String.self, forKey: .mimeType)
+    }
+}
+
+public struct RemoteMediaItem: Codable, Equatable, Sendable {
+    public var serverId: Int64
+    public var remotePath: String
+    public var name: String
+    public var isDirectory: Bool
+    public var sizeBytes: Int64
+    public var title: String
+    public var artist: String
+    public var parentPath: String
+    public var isVideo: Bool
+    public var isSubtitle: Bool
+    public init(serverId: Int64 = 0, remotePath: String = "", name: String = "", isDirectory: Bool = false, sizeBytes: Int64 = 0, title: String = "", artist: String = "", parentPath: String = "", isVideo: Bool = false, isSubtitle: Bool = false) {
+        self.serverId = serverId
+        self.remotePath = remotePath
+        self.name = name
+        self.isDirectory = isDirectory
+        self.sizeBytes = sizeBytes
+        self.title = title
+        self.artist = artist
+        self.parentPath = parentPath
+        self.isVideo = isVideo
+        self.isSubtitle = isSubtitle
+    }
+    enum CodingKeys: String, CodingKey { case serverId, remotePath, name, isDirectory, sizeBytes, title, artist, parentPath, isVideo, isSubtitle }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        serverId = try c.decodeIfPresent(Int64.self, forKey: .serverId) ?? 0
+        remotePath = try c.decodeIfPresent(String.self, forKey: .remotePath) ?? ""
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? ""
+        isDirectory = try c.decodeIfPresent(Bool.self, forKey: .isDirectory) ?? false
+        sizeBytes = try c.decodeIfPresent(Int64.self, forKey: .sizeBytes) ?? 0
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        artist = try c.decodeIfPresent(String.self, forKey: .artist) ?? ""
+        parentPath = try c.decodeIfPresent(String.self, forKey: .parentPath) ?? ""
+        isVideo = try c.decodeIfPresent(Bool.self, forKey: .isVideo) ?? false
+        isSubtitle = try c.decodeIfPresent(Bool.self, forKey: .isSubtitle) ?? false
+    }
+}
+
+public struct SubtitleCue: Codable, Equatable, Sendable {
+    public var startMs: Int64
+    public var endMs: Int64
+    public var text: String
+    public init(startMs: Int64 = 0, endMs: Int64 = 0, text: String = "") {
+        self.startMs = startMs
+        self.endMs = endMs
+        self.text = text
+    }
+    enum CodingKeys: String, CodingKey { case startMs, endMs, text }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        startMs = try c.decodeIfPresent(Int64.self, forKey: .startMs) ?? 0
+        endMs = try c.decodeIfPresent(Int64.self, forKey: .endMs) ?? 0
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+    }
+}
+
+public struct SubtitleCandidate: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var title: String
+    public var artist: String
+    public var format: String
+    public var sourceType: SubtitleSourceType
+    public var remotePath: String?
+    public var serverId: Int64?
+    public var rawContent: String?
+    public var durationSec: Int?
+    public init(id: String = "", title: String = "", artist: String = "", format: String = "", sourceType: SubtitleSourceType = SubtitleSourceType.OPENLIST_SAME_DIR, remotePath: String? = nil, serverId: Int64? = nil, rawContent: String? = nil, durationSec: Int? = nil) {
+        self.id = id
+        self.title = title
+        self.artist = artist
+        self.format = format
+        self.sourceType = sourceType
+        self.remotePath = remotePath
+        self.serverId = serverId
+        self.rawContent = rawContent
+        self.durationSec = durationSec
+    }
+    enum CodingKeys: String, CodingKey { case id, title, artist, format, sourceType, remotePath, serverId, rawContent, durationSec }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        artist = try c.decodeIfPresent(String.self, forKey: .artist) ?? ""
+        format = try c.decodeIfPresent(String.self, forKey: .format) ?? ""
+        sourceType = try c.decodeIfPresent(SubtitleSourceType.self, forKey: .sourceType) ?? SubtitleSourceType.OPENLIST_SAME_DIR
+        remotePath = try c.decodeIfPresent(String.self, forKey: .remotePath)
+        serverId = try c.decodeIfPresent(Int64.self, forKey: .serverId)
+        rawContent = try c.decodeIfPresent(String.self, forKey: .rawContent)
+        durationSec = try c.decodeIfPresent(Int.self, forKey: .durationSec)
+    }
+}
+
+public struct SingerSummary: Codable, Equatable, Sendable {
+    public var username: String
+    public var totalSings: Int
+    public var distinctSongs: Int
+    public var lastSungAt: Int64
+    public init(username: String = "", totalSings: Int = 0, distinctSongs: Int = 0, lastSungAt: Int64 = 0) {
+        self.username = username
+        self.totalSings = totalSings
+        self.distinctSongs = distinctSongs
+        self.lastSungAt = lastSungAt
+    }
+    enum CodingKeys: String, CodingKey { case username, totalSings, distinctSongs, lastSungAt }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        username = try c.decodeIfPresent(String.self, forKey: .username) ?? ""
+        totalSings = try c.decodeIfPresent(Int.self, forKey: .totalSings) ?? 0
+        distinctSongs = try c.decodeIfPresent(Int.self, forKey: .distinctSongs) ?? 0
+        lastSungAt = try c.decodeIfPresent(Int64.self, forKey: .lastSungAt) ?? 0
+    }
+}
+
+public struct AudioTrackOption: Codable, Equatable, Sendable {
+    public var groupIndex: Int
+    public var trackIndex: Int
+    public var label: String
+    public var language: String?
+    public var isSelected: Bool
+    public var isSupported: Bool
+    public var mimeType: String?
+    public var channelCount: Int
+    public var sampleRate: Int
+    public init(groupIndex: Int = 0, trackIndex: Int = 0, label: String = "", language: String? = nil, isSelected: Bool = false, isSupported: Bool = true, mimeType: String? = nil, channelCount: Int = 2, sampleRate: Int = 44100) {
+        self.groupIndex = groupIndex
+        self.trackIndex = trackIndex
+        self.label = label
+        self.language = language
+        self.isSelected = isSelected
+        self.isSupported = isSupported
+        self.mimeType = mimeType
+        self.channelCount = channelCount
+        self.sampleRate = sampleRate
+    }
+    enum CodingKeys: String, CodingKey { case groupIndex, trackIndex, label, language, isSelected, isSupported, mimeType, channelCount, sampleRate }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        groupIndex = try c.decodeIfPresent(Int.self, forKey: .groupIndex) ?? 0
+        trackIndex = try c.decodeIfPresent(Int.self, forKey: .trackIndex) ?? 0
+        label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+        language = try c.decodeIfPresent(String.self, forKey: .language)
+        isSelected = try c.decodeIfPresent(Bool.self, forKey: .isSelected) ?? false
+        isSupported = try c.decodeIfPresent(Bool.self, forKey: .isSupported) ?? true
+        mimeType = try c.decodeIfPresent(String.self, forKey: .mimeType)
+        channelCount = try c.decodeIfPresent(Int.self, forKey: .channelCount) ?? 2
+        sampleRate = try c.decodeIfPresent(Int.self, forKey: .sampleRate) ?? 44100
+    }
+}
+
+public struct LanServerStatus: Codable, Equatable, Sendable {
+    public var isRunning: Bool
+    public var ipAddress: String
+    public var port: Int
+    public var url: String
+    public var passcodeRequired: Bool
+    public var activeGuestCount: Int
+    public var error: String?
+    public init(isRunning: Bool = false, ipAddress: String = "", port: Int = 8899, url: String = "", passcodeRequired: Bool = false, activeGuestCount: Int = 0, error: String? = nil) {
+        self.isRunning = isRunning
+        self.ipAddress = ipAddress
+        self.port = port
+        self.url = url
+        self.passcodeRequired = passcodeRequired
+        self.activeGuestCount = activeGuestCount
+        self.error = error
+    }
+    enum CodingKeys: String, CodingKey { case isRunning, ipAddress, port, url, passcodeRequired, activeGuestCount, error }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        isRunning = try c.decodeIfPresent(Bool.self, forKey: .isRunning) ?? false
+        ipAddress = try c.decodeIfPresent(String.self, forKey: .ipAddress) ?? ""
+        port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 8899
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        passcodeRequired = try c.decodeIfPresent(Bool.self, forKey: .passcodeRequired) ?? false
+        activeGuestCount = try c.decodeIfPresent(Int.self, forKey: .activeGuestCount) ?? 0
+        error = try c.decodeIfPresent(String.self, forKey: .error)
+    }
+}
+

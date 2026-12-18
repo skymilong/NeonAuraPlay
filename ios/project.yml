@@ -1,0 +1,71 @@
+name: NeonAuraPlay
+options:
+  minimumXcodeGenVersion: 2.40.0
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+packages:
+  NeonAuraCore:
+    path: Packages/NeonAuraCore
+  KSPlayer:
+    url: https://github.com/kingslay/KSPlayer.git
+    exactVersion: 2.3.4
+  FFmpegKit:
+    url: https://github.com/kingslay/FFmpegKit.git
+    exactVersion: 6.1.3
+settings:
+  base:
+    # Swift 5.10 toolchain uses language mode 5.0; 5.10 is not a valid -swift-version value.
+    SWIFT_VERSION: "5.0"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    MARKETING_VERSION: "1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_IDENTITY: ""
+    SUPPORTS_MACCATALYST: NO
+targets:
+  NeonAuraPlay:
+    type: application
+    platform: iOS
+    sources:
+      - path: NeonAuraPlay
+        excludes:
+          - Info.plist
+          - Resources
+      - path: NeonAuraPlay/Resources
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.aistudio.neonauraplay.ios
+        PRODUCT_NAME: NeonAuraPlay
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: NeonAuraPlay/Info.plist
+    dependencies:
+      - package: NeonAuraCore
+      - package: KSPlayer
+      - package: FFmpegKit
+        product: FFmpegKit
+      # libmpv is supplied by this same pinned FFmpegKit package, not a second incompatible wrapper/pod.
+      - package: FFmpegKit
+        product: libmpv
+      - sdk: AVFoundation.framework
+      - sdk: AVKit.framework
+      - sdk: MediaPlayer.framework
+      - sdk: MediaToolbox.framework
+      - sdk: Speech.framework
+      - sdk: Network.framework
+      - sdk: UserNotifications.framework
+      - sdk: CoreImage.framework
+schemes:
+  NeonAuraPlay:
+    build:
+      targets:
+        NeonAuraPlay: all
+    run:
+      config: Debug
+    archive:
+      config: Release

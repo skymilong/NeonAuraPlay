@@ -1,0 +1,23 @@
+{
+  "background": "#F6F7FA",
+  "surface": "#FFFFFF",
+  "surfaceElevated": "#EEF1F6",
+  "surfaceHighest": "#E3E7F0",
+  "border": "#E2E6EE",
+  "accent": "#E1344D",
+  "accentSoft": "#FDECEF",
+  "accentBright": "#C81E39",
+  "onAccent": "#FFFFFF",
+  "secondary": "#0284C7",
+  "secondarySoft": "#E0F2FE",
+  "tertiary": "#C77D16",
+  "tertiarySoft": "#FEF3C7",
+  "success": "#0F9F6E",
+  "error": "#DC2626",
+  "textPrimary": "#141821",
+  "textSecondary": "#566074",
+  "textMuted": "#8791A5",
+  "chatUserBubble": "#1F2430",
+  "chatUserText": "#FFFFFF",
+  "chatComposerBg": "#FFFFFF"
+}

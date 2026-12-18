@@ -1,0 +1,62 @@
+name: iOS unsigned IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, feat/ios-ipad]
+    paths: ['ios/**', '.github/workflows/ios-release.yml']
+  pull_request:
+    paths: ['ios/**', '.github/workflows/ios-release.yml']
+permissions:
+  contents: read
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show selected Xcode
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Core build and unit tests
+        working-directory: ios/Packages/NeonAuraCore
+        run: |
+          swift build
+          swift test
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate universal iPhone and iPad project
+        working-directory: ios
+        run: xcodegen generate
+      - name: Resolve pinned Swift packages
+        working-directory: ios
+        run: xcodebuild -resolvePackageDependencies -project NeonAuraPlay.xcodeproj -scheme NeonAuraPlay
+      - name: Archive without signing
+        working-directory: ios
+        run: |
+          set -o pipefail
+          xcodebuild archive -project NeonAuraPlay.xcodeproj -scheme NeonAuraPlay -configuration Release -destination 'generic/platform=iOS' -archivePath build/NeonAuraPlay.xcarchive CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' | tee build-output.log
+      - name: Package unsigned IPA and checksums
+        working-directory: ios
+        run: |
+          mkdir -p build/package/Payload
+          cp -R build/NeonAuraPlay.xcarchive/Products/Applications/NeonAuraPlay.app build/package/Payload/
+          cd build/package
+          zip -qry ../NeonAuraPlay-unsigned.ipa Payload
+          cd ..
+          shasum -a 256 NeonAuraPlay-unsigned.ipa > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NeonAuraPlay-iOS-unsigned
+          path: |
+            ios/build/NeonAuraPlay-unsigned.ipa
+            ios/build/SHA256SUMS.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ios-build-log
+          path: ios/build-output.log
