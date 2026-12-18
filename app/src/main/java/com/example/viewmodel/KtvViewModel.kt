@@ -55,6 +55,7 @@ import com.example.data.network.JellyfinApiClient
 import com.example.data.network.OpenListWebDavClient
 import com.example.data.network.ServerConnectionResult
 import com.example.data.repo.KtvRepository
+import com.example.data.settings.LocalFavoritesStore
 import com.example.data.settings.SettingsStore
 import com.example.data.subtitle.SubtitleParser
 import com.example.data.subtitle.SubtitleSearchService
@@ -84,6 +85,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -879,6 +882,86 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val favoritesMutex = Mutex()
+
+    private fun reconcileFavoriteFlags(
+        tracks: List<JellyfinTrack>,
+        favIds: Set<String>
+    ): List<JellyfinTrack> {
+        if (tracks.isEmpty()) return tracks
+        return tracks.map { t ->
+            val shouldFav = t.id in favIds
+            if (t.isFavorite == shouldFav) t else t.copy(isFavorite = shouldFav)
+        }
+    }
+
+    private fun currentFavoriteIdSet(): Set<String> =
+        _musicState.value.favoriteTracks.map { it.id }.toSet()
+
+    private suspend fun hydrateLocalFavoritesImmediately(cfg: JellyfinConfig): List<JellyfinTrack> {
+        val accountKey = LocalFavoritesStore.accountKey(cfg)
+        val raw = favoritesMutex.withLock { settingsStore.getLocalFavoritesJson() }
+        val snap = LocalFavoritesStore.getSnapshot(raw, accountKey)
+        return snap.savedTracks
+            .filterNot { it.id in snap.pendingRemoveIds }
+            .map { jellyfinClient.rebuildTrackUrls(cfg, it).copy(isFavorite = true) }
+    }
+
+    /**
+     * Replays any pending offline/failed favorite toggles to Jellyfin, fetches server favorites,
+     * merges with durable local storage, and persists the reconciled snapshot.
+     */
+    private suspend fun syncAndMergeFavorites(cfg: JellyfinConfig): List<JellyfinTrack> {
+        val accountKey = LocalFavoritesStore.accountKey(cfg)
+        val initialSnap = favoritesMutex.withLock {
+            LocalFavoritesStore.getSnapshot(settingsStore.getLocalFavoritesJson(), accountKey)
+        }
+
+        // 1. Replay pending local additions / removals to server before fetching
+        val syncedIds = mutableListOf<String>()
+        for (id in initialSnap.pendingAddIds) {
+            if (jellyfinClient.setItemFavorite(cfg, id, true).isSuccess) {
+                syncedIds.add(id)
+            }
+        }
+        for (id in initialSnap.pendingRemoveIds) {
+            if (jellyfinClient.setItemFavorite(cfg, id, false).isSuccess) {
+                syncedIds.add(id)
+            }
+        }
+        if (syncedIds.isNotEmpty()) {
+            favoritesMutex.withLock {
+                var raw = settingsStore.getLocalFavoritesJson()
+                syncedIds.forEach { id ->
+                    raw = LocalFavoritesStore.markSynced(raw, accountKey, id)
+                }
+                settingsStore.updateLocalFavoritesJson(raw)
+            }
+        }
+
+        // 2. Fetch latest favorites from Jellyfin and reconcile with durable local store
+        val favRes = jellyfinClient.fetchFavoriteTracks(cfg, parentId = null, limit = 200)
+        if (favRes.isFailure) {
+            KtvDiagnosticsLog.warn(
+                DiagCategory.NETWORK,
+                "拉取 Jellyfin 我喜欢列表失败，已保留本地收藏：${favRes.exceptionOrNull()?.message}"
+            )
+        }
+        val merged = favoritesMutex.withLock {
+            val raw = settingsStore.getLocalFavoritesJson()
+            val (updatedJson, mergedList) = LocalFavoritesStore.mergeWithServer(
+                rawJson = raw,
+                accountKey = accountKey,
+                serverFavorites = favRes.getOrDefault(emptyList()),
+                serverFetchSucceeded = favRes.isSuccess,
+                rebuildUrls = { jellyfinClient.rebuildTrackUrls(cfg, it) }
+            )
+            settingsStore.updateLocalFavoritesJson(updatedJson)
+            mergedList
+        }
+        return merged
+    }
+
     fun loadJellyfinLibrary(configOverride: JellyfinConfig? = null, libraryIdOverride: String? = _musicState.value.selectedLibraryId) {
         val cfg = configOverride ?: settings.value.jellyfinConfig
         if (!cfg.isConfigured) {
@@ -889,9 +972,13 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
+            // Immediately hydrate durable local favorites so liked tracks appear right away on restart
+            val localHydratedFavs = hydrateLocalFavoritesImmediately(cfg)
+            val initialFavs = localHydratedFavs.ifEmpty { _musicState.value.favoriteTracks }
             _musicState.value = _musicState.value.copy(
                 isLoading = true,
                 error = null,
+                favoriteTracks = initialFavs,
                 selectedArtist = null,
                 selectedArtistAlbums = emptyList(),
                 selectedAlbum = null,
@@ -930,8 +1017,8 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 val dailyDeferred = async { jellyfinClient.fetchDailyRecommendations(cfg, parentId = activeLibId, limit = 20) }
                 val recentDeferred = async { jellyfinClient.fetchResumeAndRecent(cfg, parentId = activeLibId, limit = 16) }
                 val latestDeferred = async { jellyfinClient.fetchLatestAdditions(cfg, parentId = activeLibId, limit = 16) }
-                // Favorites are fetched globally across all audio/audiobook libraries so switching libraries never hides liked songs
-                val favDeferred = async { jellyfinClient.fetchFavoriteTracks(cfg, parentId = null, limit = 200) }
+                // Replay pending local toggles, fetch server favorites globally, and merge durably
+                val favDeferred = async { syncAndMergeFavorites(cfg) }
                 val artistsDeferred = async {
                     jellyfinClient.fetchArtists(
                         config = cfg,
@@ -961,11 +1048,12 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 val dailyRes = dailyDeferred.await()
                 val recentRes = recentDeferred.await()
                 val latestRes = latestDeferred.await()
-                val favRes = favDeferred.await()
+                val mergedFavorites = favDeferred.await()
                 val artistsRes = artistsDeferred.await()
                 val albumsRes = albumsDeferred.await()
                 val tracksRes = tracksDeferred.await()
 
+                val favIds = mergedFavorites.map { it.id }.toSet()
                 val st = _musicState.value
                 val loadError = tracksRes.exceptionOrNull()?.message ?: viewsRes.exceptionOrNull()?.message
                 if (loadError != null) {
@@ -973,7 +1061,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     KtvDiagnosticsLog.info(
                         DiagCategory.NETWORK,
-                        "已加载 Jellyfin 媒体库(${resolvedViews.firstOrNull { it.id == activeLibId }?.name ?: "默认"})：视图=${resolvedViews.size}，歌手=${artistsRes.getOrNull()?.size ?: 0}，专辑=${albumsRes.getOrNull()?.size ?: 0}，曲目=${tracksRes.getOrNull()?.size ?: 0}，收藏=${favRes.getOrNull()?.size ?: 0}"
+                        "已加载 Jellyfin 媒体库(${resolvedViews.firstOrNull { it.id == activeLibId }?.name ?: "默认"})：视图=${resolvedViews.size}，歌手=${artistsRes.getOrNull()?.size ?: 0}，专辑=${albumsRes.getOrNull()?.size ?: 0}，曲目=${tracksRes.getOrNull()?.size ?: 0}，收藏=${mergedFavorites.size}"
                     )
                 }
                 _musicState.value = st.copy(
@@ -981,13 +1069,14 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     libraries = resolvedViews,
                     selectedLibraryId = activeLibId,
                     playlists = playlistsRes.getOrDefault(st.playlists),
-                    dailyPicks = dailyRes.getOrDefault(st.dailyPicks),
-                    recentTracks = recentRes.getOrDefault(emptyList()),
+                    dailyPicks = reconcileFavoriteFlags(dailyRes.getOrDefault(st.dailyPicks), favIds),
+                    recentTracks = reconcileFavoriteFlags(recentRes.getOrDefault(emptyList()), favIds),
                     latestAlbums = latestRes.getOrDefault(emptyList()),
-                    favoriteTracks = favRes.getOrDefault(st.favoriteTracks),
+                    favoriteTracks = mergedFavorites,
                     artists = artistsRes.getOrDefault(emptyList()),
                     albums = albumsRes.getOrDefault(emptyList()),
-                    tracks = tracksRes.getOrDefault(emptyList()),
+                    tracks = reconcileFavoriteFlags(tracksRes.getOrDefault(emptyList()), favIds),
+                    queue = reconcileFavoriteFlags(st.queue, favIds),
                     error = loadError
                 )
                 if (pendingScheduledAutoStart) {
@@ -1041,6 +1130,22 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             }
+        } else if (section == MusicLibrarySection.FAVORITES) {
+            val cfg = settings.value.jellyfinConfig
+            if (cfg.isConfigured) {
+                viewModelScope.launch {
+                    val mergedFavorites = syncAndMergeFavorites(cfg)
+                    val favIds = mergedFavorites.map { it.id }.toSet()
+                    val cur = _musicState.value
+                    _musicState.value = cur.copy(
+                        favoriteTracks = mergedFavorites,
+                        tracks = reconcileFavoriteFlags(cur.tracks, favIds),
+                        dailyPicks = reconcileFavoriteFlags(cur.dailyPicks, favIds),
+                        recentTracks = reconcileFavoriteFlags(cur.recentTracks, favIds),
+                        queue = reconcileFavoriteFlags(cur.queue, favIds)
+                    )
+                }
+            }
         }
     }
 
@@ -1088,9 +1193,10 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val tracksRes = tracksDeferred.await()
                 val albumsRes = albumsDeferred.await()
+                val favIds = currentFavoriteIdSet()
                 _musicState.value = _musicState.value.copy(
                     isLoading = false,
-                    tracks = tracksRes.getOrDefault(emptyList()),
+                    tracks = reconcileFavoriteFlags(tracksRes.getOrDefault(emptyList()), favIds),
                     selectedArtistAlbums = albumsRes.getOrDefault(emptyList()),
                     error = tracksRes.exceptionOrNull()?.message
                 )
@@ -1106,7 +1212,11 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             val res = jellyfinClient.fetchDailyRecommendations(cfg, parentId = _musicState.value.selectedLibraryId, limit = 20)
             res.fold(
                 onSuccess = { list ->
-                    _musicState.value = _musicState.value.copy(isRefreshingDaily = false, dailyPicks = list)
+                    val favIds = currentFavoriteIdSet()
+                    _musicState.value = _musicState.value.copy(
+                        isRefreshingDaily = false,
+                        dailyPicks = reconcileFavoriteFlags(list, favIds)
+                    )
                 },
                 onFailure = { err ->
                     _musicState.value = _musicState.value.copy(isRefreshingDaily = false)
@@ -1142,7 +1252,11 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             val res = jellyfinClient.fetchTracks(cfg, albumId = album.id, searchTerm = null, limit = 150)
             res.fold(
                 onSuccess = { list ->
-                    _musicState.value = _musicState.value.copy(isLoading = false, tracks = list)
+                    val favIds = currentFavoriteIdSet()
+                    _musicState.value = _musicState.value.copy(
+                        isLoading = false,
+                        tracks = reconcileFavoriteFlags(list, favIds)
+                    )
                 },
                 onFailure = { err ->
                     _musicState.value = _musicState.value.copy(isLoading = false, error = err.message)
@@ -1174,7 +1288,11 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             val res = jellyfinClient.fetchPlaylistTracks(cfg, playlist.id)
             res.fold(
                 onSuccess = { list ->
-                    _musicState.value = _musicState.value.copy(isLoading = false, tracks = list)
+                    val favIds = currentFavoriteIdSet()
+                    _musicState.value = _musicState.value.copy(
+                        isLoading = false,
+                        tracks = reconcileFavoriteFlags(list, favIds)
+                    )
                 },
                 onFailure = { err ->
                     _musicState.value = _musicState.value.copy(isLoading = false, error = err.message)
@@ -1218,7 +1336,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleTrackFavorite(track: JellyfinTrack) {
         val cfg = settings.value.jellyfinConfig
         if (!cfg.isConfigured) return
-        val nextFav = !track.isFavorite
+        val currentlyFav = track.isFavorite || _musicState.value.favoriteTracks.any { it.id == track.id }
+        val nextFav = !currentlyFav
+        val accountKey = LocalFavoritesStore.accountKey(cfg)
 
         fun applyFavoriteLocally(targetFav: Boolean) {
             fun List<JellyfinTrack>.patchFav() = map { if (it.id == track.id) it.copy(isFavorite = targetFav) else it }
@@ -1237,21 +1357,52 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        // Optimistic update across all music collections & queue
+        // 1. Optimistic UI update across all music collections & queue
         applyFavoriteLocally(nextFav)
 
         viewModelScope.launch {
+            // 2. Persist immediately as pending so killing the app right away never loses the favorite
+            favoritesMutex.withLock {
+                val raw = settingsStore.getLocalFavoritesJson()
+                val updated = LocalFavoritesStore.recordToggle(
+                    rawJson = raw,
+                    accountKey = accountKey,
+                    track = track,
+                    favorite = nextFav,
+                    syncedToServer = false
+                )
+                settingsStore.updateLocalFavoritesJson(updated)
+            }
+
+            // 3. Sync with Jellyfin server (verified across multiple endpoints)
             val res = jellyfinClient.setItemFavorite(cfg, track.id, nextFav)
             res.fold(
                 onSuccess = { confirmed ->
                     if (confirmed != nextFav) applyFavoriteLocally(confirmed)
+                    favoritesMutex.withLock {
+                        val raw = settingsStore.getLocalFavoritesJson()
+                        val updated = LocalFavoritesStore.recordToggle(
+                            rawJson = raw,
+                            accountKey = accountKey,
+                            track = track,
+                            favorite = confirmed,
+                            syncedToServer = true
+                        )
+                        settingsStore.updateLocalFavoritesJson(updated)
+                    }
                     showToast(if (confirmed) "已加入「我喜欢的音乐」" else "已取消喜欢")
                 },
                 onFailure = { err ->
-                    // Rollback local optimistic state so UI stays truthful with Jellyfin server
-                    applyFavoriteLocally(!nextFav)
-                    KtvDiagnosticsLog.error(DiagCategory.NETWORK, "同步喜欢状态失败(《${track.title}》)：${err.message}")
-                    showToast("同步喜欢状态失败：${err.message}")
+                    // Keep the durable local favorite & pending sync flag so it survives app restarts
+                    // and automatically replays on next reconnect instead of vanishing.
+                    KtvDiagnosticsLog.warn(
+                        DiagCategory.NETWORK,
+                        "同步喜欢状态到 Jellyfin 失败，已保留本地收藏待重连同步(《${track.title}》)：${err.message}"
+                    )
+                    showToast(
+                        if (nextFav) "已本地收藏，将在连上 Jellyfin 时自动同步"
+                        else "已取消收藏，将在连上 Jellyfin 时自动同步"
+                    )
                 }
             )
         }
@@ -1628,7 +1779,11 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     res.fold(
                         onSuccess = { list ->
-                            _musicState.value = _musicState.value.copy(isLoading = false, tracks = list)
+                            val favIds = currentFavoriteIdSet()
+                            _musicState.value = _musicState.value.copy(
+                                isLoading = false,
+                                tracks = reconcileFavoriteFlags(list, favIds)
+                            )
                         },
                         onFailure = { err ->
                             _musicState.value = _musicState.value.copy(isLoading = false, error = err.message)
@@ -2438,7 +2593,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 text = if (isMusic) {
                     "你好，我是音乐 AI 助手。你可以让我搜索或切歌、开启私人漫游，或查看运行日志排查 Jellyfin 连接与音频播放问题。"
                 } else {
-                    "你好，我是 NeonKTV 智能助手。你可以让我点歌、切歌、切换原伴唱、挂载字幕，或直接查看实时日志排查无声与解码问题。"
+                    "你好，我是 NeonAuraPlay 智能助手。你可以让我点歌、切歌、切换原伴唱、挂载字幕，或直接查看实时日志排查无声与解码问题。"
                 }
             )
         )

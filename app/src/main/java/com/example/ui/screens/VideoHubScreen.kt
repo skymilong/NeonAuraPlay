@@ -194,7 +194,7 @@ fun VideoHubScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Default.History, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.History, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(16.dp))
                         Text(
                             "继续观看",
                             style = MaterialTheme.typography.titleSmall,
@@ -233,12 +233,14 @@ fun VideoHubScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val tabsOuterShape = RoundedCornerShape(tokens.cardCorner)
+                val tabInnerShape = RoundedCornerShape(tokens.buttonCorner)
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(tabsOuterShape)
                         .background(ObsidianSurface)
-                        .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                        .border(tokens.borderWidth, ObsidianBorder, tabsOuterShape)
                         .padding(4.dp)
                         .testTag("video_source_tabs"),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -257,8 +259,8 @@ fun VideoHubScreen(
                         }
                         Surface(
                             onClick = { onSelectSource(tab) },
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (selected) tokens.secondary.copy(alpha = 0.18f) else Color.Transparent,
+                            shape = tabInnerShape,
+                            color = if (selected) tokens.accentSoft else Color.Transparent,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("video_source_tab_${tab.name.lowercase()}")
@@ -273,7 +275,7 @@ fun VideoHubScreen(
                                 Icon(
                                     imageVector = icon,
                                     contentDescription = null,
-                                    tint = if (selected) tokens.secondary else TextSecondary,
+                                    tint = if (selected) tokens.accent else TextSecondary,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(Modifier.width(5.dp))
@@ -285,7 +287,7 @@ fun VideoHubScreen(
                                     } + (badgeCount?.let { " $it" }.orEmpty()),
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) tokens.secondary else TextSecondary,
+                                    color = if (selected) tokens.accent else TextSecondary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -297,15 +299,15 @@ fun VideoHubScreen(
                 IconButton(
                     onClick = onToggleVideoGridLayout,
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(tabInnerShape)
                         .background(ObsidianSurface)
-                        .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                        .border(tokens.borderWidth, ObsidianBorder, tabInnerShape)
                         .testTag("video_layout_toggle_btn")
                 ) {
                     Icon(
                         imageVector = if (videoGridLayout) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
                         contentDescription = if (videoGridLayout) "切换列表视图" else "切换网格海报视图",
-                        tint = tokens.secondary,
+                        tint = tokens.accent,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -379,6 +381,8 @@ private fun ContinueWatchingCard(
     onPlay: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val tokens = KtvTheme.tokens
+    val cardShape = RoundedCornerShape(tokens.cardCorner)
     val progress = if (entry.durationMs > 0L) {
         (entry.positionMs.toFloat() / entry.durationMs.toFloat()).coerceIn(0.02f, 0.99f)
     } else 0.15f
@@ -387,9 +391,9 @@ private fun ContinueWatchingCard(
     Box(
         modifier = Modifier
             .width(196.dp)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(cardShape)
             .background(ObsidianSurface)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+            .border(tokens.borderWidth, ObsidianBorder, cardShape)
             .clickable(onClick = onPlay)
             .testTag("continue_watching_card")
     ) {
@@ -413,7 +417,7 @@ private fun ContinueWatchingCard(
                             .fillMaxSize()
                             .background(
                                 Brush.linearGradient(
-                                    listOf(ElectricCyan.copy(alpha = 0.22f), ObsidianSurfaceElevated)
+                                    listOf(tokens.accent.copy(alpha = 0.22f), ObsidianSurfaceElevated)
                                 )
                             ),
                         contentAlignment = Alignment.Center
@@ -421,7 +425,7 @@ private fun ContinueWatchingCard(
                         Icon(
                             Icons.Default.PlayArrow,
                             contentDescription = null,
-                            tint = ElectricCyan,
+                            tint = tokens.accent,
                             modifier = Modifier.size(30.dp)
                         )
                     }
@@ -443,7 +447,7 @@ private fun ContinueWatchingCard(
                     Text(
                         text = sourceLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = ElectricCyan,
+                        color = tokens.accentBright,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
@@ -472,7 +476,7 @@ private fun ContinueWatchingCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(2.5.dp),
-                color = ElectricCyan,
+                color = tokens.accent,
                 trackColor = ObsidianBorder
             )
             Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
@@ -530,6 +534,9 @@ private fun JellyfinVideoSourcePane(
         return
     }
 
+    val tokens = KtvTheme.tokens
+    val cardShape = RoundedCornerShape(tokens.cardCorner)
+    val buttonShape = RoundedCornerShape(tokens.buttonCorner)
     // Series Seasons & Episodes Drill-Down View
     val selectedSeries = videoHubState.selectedSeries
     if (selectedSeries != null) {
@@ -571,8 +578,8 @@ private fun JellyfinVideoSourcePane(
                             onClick = { onSelectSeason(season.id) },
                             label = { Text(season.title) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = ElectricCyan.copy(alpha = 0.2f),
-                                selectedLabelColor = ElectricCyan
+                                selectedContainerColor = tokens.accentSoft,
+                                selectedLabelColor = tokens.accent
                             )
                         )
                     }
@@ -580,7 +587,7 @@ private fun JellyfinVideoSourcePane(
             }
             if (videoHubState.isLoadingEpisodes) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = ElectricCyan)
+                    CircularProgressIndicator(color = tokens.accent)
                 }
             } else {
                 LazyColumn(
@@ -592,9 +599,9 @@ private fun JellyfinVideoSourcePane(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(cardShape)
                                 .background(ObsidianSurface)
-                                .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                                .border(tokens.borderWidth, ObsidianBorder, cardShape)
                                 .clickable { onPlayVideo(ep, videoHubState.seasonEpisodes) }
                                 .padding(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -604,7 +611,7 @@ private fun JellyfinVideoSourcePane(
                                 modifier = Modifier
                                     .width(96.dp)
                                     .height(56.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(tokens.buttonCorner.coerceAtMost(10.dp)))
                                     .background(ObsidianSurfaceElevated),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -616,7 +623,7 @@ private fun JellyfinVideoSourcePane(
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 } else {
-                                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = ElectricCyan)
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null, tint = tokens.accent)
                                 }
                             }
                             Column(modifier = Modifier.weight(1f)) {
@@ -635,7 +642,7 @@ private fun JellyfinVideoSourcePane(
                                         text = MediaFileParser.formatDurationMs(ep.durationMs) +
                                             if (ep.playbackPositionMs >= 5_000L) " · 已看 ${MediaFileParser.formatDurationMs(ep.playbackPositionMs)}" else "",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (ep.playbackPositionMs >= 5_000L) ElectricCyan else TextSecondary
+                                        color = if (ep.playbackPositionMs >= 5_000L) tokens.accent else TextSecondary
                                     )
                                 }
                                 if (ep.overview.isNotBlank()) {
@@ -648,7 +655,7 @@ private fun JellyfinVideoSourcePane(
                                     )
                                 }
                             }
-                            Icon(Icons.Default.PlayArrow, contentDescription = "播放分集", tint = ElectricCyan)
+                            Icon(Icons.Default.PlayArrow, contentDescription = "播放分集", tint = tokens.accent)
                         }
                     }
                 }
@@ -663,9 +670,9 @@ private fun JellyfinVideoSourcePane(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 8.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(ElectricCyan.copy(alpha = 0.14f))
-                    .border(1.dp, ElectricCyan.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                    .clip(buttonShape)
+                    .background(tokens.accentSoft)
+                    .border(tokens.borderWidth, tokens.accent.copy(alpha = 0.4f), buttonShape)
                     .padding(start = 12.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -692,7 +699,7 @@ private fun JellyfinVideoSourcePane(
                 item(key = "search_chip") { activeSearchChip() }
                 item(key = "loading") {
                     Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = ElectricCyan)
+                        CircularProgressIndicator(color = tokens.accent)
                     }
                 }
             }
@@ -772,9 +779,9 @@ private fun JellyfinVideoSourcePane(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
+                                .clip(cardShape)
                                 .background(ObsidianSurface)
-                                .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                                .border(tokens.borderWidth, ObsidianBorder, cardShape)
                                 .clickable {
                                     if (item.isSeries) onOpenSeries(item)
                                     else onPlayVideo(item, videoHubState.jellyfinItems)
@@ -787,7 +794,7 @@ private fun JellyfinVideoSourcePane(
                                 modifier = Modifier
                                     .width(56.dp)
                                     .height(78.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(tokens.buttonCorner.coerceAtMost(10.dp)))
                                     .background(ObsidianSurfaceElevated),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -830,7 +837,7 @@ private fun JellyfinVideoSourcePane(
                                     )
                                 }
                             }
-                            Icon(Icons.Default.PlayArrow, contentDescription = "观看", tint = ElectricCyan)
+                            Icon(Icons.Default.PlayArrow, contentDescription = "观看", tint = tokens.accent)
                         }
                     }
                 }
@@ -844,12 +851,14 @@ private fun JellyfinVideoPosterCard(
     item: JellyfinVideoItem,
     onClick: () -> Unit
 ) {
+    val tokens = KtvTheme.tokens
+    val cardShape = RoundedCornerShape(tokens.cardCorner)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(cardShape)
             .background(ObsidianSurface)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+            .border(tokens.borderWidth, ObsidianBorder, cardShape)
             .clickable(onClick = onClick)
             .testTag("jellyfin_video_card")
     ) {
@@ -887,7 +896,7 @@ private fun JellyfinVideoPosterCard(
                         else -> "电影"
                     },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (item.isSeries) SpotlightGold else ElectricCyan,
+                    color = if (item.isSeries) SpotlightGold else tokens.accentBright,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                 )
             }
@@ -916,7 +925,7 @@ private fun JellyfinVideoPosterCard(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .height(3.dp),
-                    color = ElectricCyan,
+                    color = tokens.accent,
                     trackColor = Color.Black.copy(alpha = 0.5f)
                 )
             }
@@ -988,15 +997,18 @@ private fun OpenListCinemaSourcePane(
         }
     }
 
+    val tokens = KtvTheme.tokens
+    val cardShape = RoundedCornerShape(tokens.cardCorner)
+    val buttonShape = RoundedCornerShape(tokens.buttonCorner)
     val filterControlsHeader: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (discoverState.searchQuery.isNotBlank()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(ElectricCyan.copy(alpha = 0.14f))
-                        .border(1.dp, ElectricCyan.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                        .clip(buttonShape)
+                        .background(tokens.accentSoft)
+                        .border(tokens.borderWidth, tokens.accent.copy(alpha = 0.4f), buttonShape)
                         .padding(start = 12.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -1015,6 +1027,10 @@ private fun OpenListCinemaSourcePane(
                 }
             }
 
+            val chipColors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = tokens.accentSoft,
+                selectedLabelColor = tokens.accent
+            )
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1025,20 +1041,23 @@ private fun OpenListCinemaSourcePane(
                 FilterChip(
                     selected = !discoverState.isBrowseMode,
                     onClick = onExitBrowseToSearch,
+                    colors = chipColors,
                     label = { Text("全局秒搜 (${indexStatus.indexedCount})") }
                 )
                 FilterChip(
                     selected = discoverState.isBrowseMode,
                     onClick = { onBrowseFolder(discoverState.currentBrowsePath) },
+                    colors = chipColors,
                     label = { Text("目录浏览") }
                 )
                 FilterChip(
                     selected = discoverState.onlyCachedFilter,
                     onClick = { onToggleOnlyCached(!discoverState.onlyCachedFilter) },
+                    colors = chipColors,
                     label = { Text("仅已缓存") }
                 )
                 IconButton(onClick = onRebuildIndex) {
-                    Icon(Icons.Default.Refresh, contentDescription = "刷新网盘索引", tint = ElectricCyan)
+                    Icon(Icons.Default.Refresh, contentDescription = "刷新网盘索引", tint = tokens.accent)
                 }
             }
 
@@ -1074,7 +1093,7 @@ private fun OpenListCinemaSourcePane(
             if (discoverState.isLoading) {
                 item(key = "openlist_loading") {
                     Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = ElectricCyan)
+                        CircularProgressIndicator(color = tokens.accent)
                     }
                 }
             } else if (filteredItems.isEmpty()) {
@@ -1097,9 +1116,9 @@ private fun OpenListCinemaSourcePane(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(cardShape)
                             .background(ObsidianSurface)
-                            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                            .border(tokens.borderWidth, ObsidianBorder, cardShape)
                             .clickable {
                                 if (item.isDirectory) onBrowseFolder(item.remotePath)
                                 else onStreamVideo(item, filteredItems)
@@ -1111,17 +1130,17 @@ private fun OpenListCinemaSourcePane(
                         Box(
                             modifier = Modifier
                                 .size(42.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(buttonShape)
                                 .background(
                                     if (item.isDirectory) SpotlightGold.copy(alpha = 0.14f)
-                                    else ElectricCyan.copy(alpha = 0.14f)
+                                    else tokens.accentSoft
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = if (item.isDirectory) Icons.Default.Folder else Icons.Default.PlayArrow,
                                 contentDescription = null,
-                                tint = if (item.isDirectory) SpotlightGold else ElectricCyan,
+                                tint = if (item.isDirectory) SpotlightGold else tokens.accent,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -1161,7 +1180,7 @@ private fun OpenListCinemaSourcePane(
                                     contentDescription = if (isCached) "已离线缓存" else "离线缓存到本地",
                                     tint = when {
                                         isCached -> EmeraldReady
-                                        isDownloading -> ElectricCyan
+                                        isDownloading -> tokens.accent
                                         else -> TextSecondary
                                     },
                                     modifier = Modifier.size(20.dp)
@@ -1194,14 +1213,14 @@ private fun OpenListCinemaSourcePane(
                     val isCached = cached?.downloadStatus == DownloadStatus.COMPLETED.name
                     val isDownloading = cached?.downloadStatus == DownloadStatus.DOWNLOADING.name ||
                         cached?.downloadStatus == DownloadStatus.QUEUED.name
-                    val accentColor = if (item.isDirectory) SpotlightGold else ElectricCyan
+                    val accentColor = if (item.isDirectory) SpotlightGold else tokens.accent
 
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(cardShape)
                             .background(ObsidianSurface)
-                            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                            .border(tokens.borderWidth, ObsidianBorder, cardShape)
                             .clickable {
                                 if (item.isDirectory) onBrowseFolder(item.remotePath)
                                 else onStreamVideo(item, filteredItems)
@@ -1318,6 +1337,9 @@ private fun LocalVideoSourcePane(
         else localVideos.filter { it.title.lowercase().contains(q) || it.folderName.lowercase().contains(q) }
     }
 
+    val tokens = KtvTheme.tokens
+    val cardShape = RoundedCornerShape(tokens.cardCorner)
+    val buttonShape = RoundedCornerShape(tokens.buttonCorner)
     val localControlsHeader: @Composable () -> Unit = {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -1326,8 +1348,8 @@ private fun LocalVideoSourcePane(
             ) {
                 Button(
                     onClick = onPickVideos,
-                    colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = ObsidianBg),
-                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.onAccent),
+                    shape = buttonShape,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("local_video_import_files_btn")
@@ -1338,12 +1360,12 @@ private fun LocalVideoSourcePane(
                 }
                 OutlinedButton(
                     onClick = onPickFolder,
-                    shape = RoundedCornerShape(12.dp),
+                    shape = buttonShape,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("local_video_import_folder_btn")
                 ) {
-                    Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.CreateNewFolder, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("导入视频目录", color = TextPrimary, maxLines = 1)
                 }
@@ -1353,9 +1375,9 @@ private fun LocalVideoSourcePane(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(ElectricCyan.copy(alpha = 0.14f))
-                        .border(1.dp, ElectricCyan.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                        .clip(buttonShape)
+                        .background(tokens.accentSoft)
+                        .border(tokens.borderWidth, tokens.accent.copy(alpha = 0.4f), buttonShape)
                         .padding(start = 12.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -1404,9 +1426,9 @@ private fun LocalVideoSourcePane(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(cardShape)
                             .background(ObsidianSurface)
-                            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                            .border(tokens.borderWidth, ObsidianBorder, cardShape)
                             .clickable { onPlayVideo(video, filtered) }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1415,7 +1437,7 @@ private fun LocalVideoSourcePane(
                         Box(
                             modifier = Modifier
                                 .size(42.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(buttonShape)
                                 .background(EmeraldReady.copy(alpha = 0.14f)),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1474,9 +1496,9 @@ private fun LocalVideoSourcePane(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(cardShape)
                             .background(ObsidianSurface)
-                            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                            .border(tokens.borderWidth, ObsidianBorder, cardShape)
                             .clickable { onPlayVideo(video, filtered) }
                     ) {
                         Box(
@@ -1569,11 +1591,14 @@ private fun EmptySourceCard(
     onAction: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tokens = KtvTheme.tokens
+    val cardShape = RoundedCornerShape(tokens.cardCorner)
+    val buttonShape = RoundedCornerShape(tokens.buttonCorner)
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
+            .clip(cardShape)
             .background(ObsidianSurface)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(18.dp))
+            .border(tokens.borderWidth, ObsidianBorder, cardShape)
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -1581,13 +1606,13 @@ private fun EmptySourceCard(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(Icons.Default.Movie, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(34.dp))
+            Icon(Icons.Default.Movie, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(34.dp))
             Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = TextPrimary)
             Text(description, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
             Button(
                 onClick = onAction,
-                colors = ButtonDefaults.buttonColors(containerColor = ElectricCyan, contentColor = ObsidianBg),
-                shape = RoundedCornerShape(12.dp)
+                colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.onAccent),
+                shape = buttonShape
             ) {
                 Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
@@ -1609,6 +1634,8 @@ fun CinemaQueueAndHistoryScreen(
     onDeleteWatchHistory: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tokens = KtvTheme.tokens
+    val cardShape = RoundedCornerShape(tokens.cardCorner)
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -1631,9 +1658,9 @@ fun CinemaQueueAndHistoryScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (isCurrent) ElectricCyan.copy(alpha = 0.14f) else ObsidianSurface)
-                        .border(1.dp, if (isCurrent) ElectricCyan.copy(alpha = 0.5f) else ObsidianBorder, RoundedCornerShape(14.dp))
+                        .clip(cardShape)
+                        .background(if (isCurrent) tokens.accentSoft else ObsidianSurface)
+                        .border(tokens.borderWidth, if (isCurrent) tokens.accent.copy(alpha = 0.5f) else ObsidianBorder, cardShape)
                         .clickable { onPlayPlaylistIndex(index) }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1642,7 +1669,7 @@ fun CinemaQueueAndHistoryScreen(
                     Text(
                         text = "${index + 1}",
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (isCurrent) ElectricCyan else TextMuted,
+                        color = if (isCurrent) tokens.accent else TextMuted,
                         modifier = Modifier.width(24.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -1650,7 +1677,7 @@ fun CinemaQueueAndHistoryScreen(
                             text = item.title,
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
-                            color = if (isCurrent) ElectricCyan else TextPrimary,
+                            color = if (isCurrent) tokens.accent else TextPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1659,7 +1686,7 @@ fun CinemaQueueAndHistoryScreen(
                         }
                     }
                     if (isCurrent) {
-                        Text("正在播放", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
+                        Text("正在播放", style = MaterialTheme.typography.labelSmall, color = tokens.accent)
                     } else {
                         Icon(Icons.Default.PlayArrow, contentDescription = "播放", tint = TextSecondary)
                     }
@@ -1682,9 +1709,9 @@ fun CinemaQueueAndHistoryScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(cardShape)
                         .background(ObsidianSurface)
-                        .border(1.dp, ObsidianBorder, RoundedCornerShape(16.dp))
+                        .border(tokens.borderWidth, ObsidianBorder, cardShape)
                         .padding(24.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1697,9 +1724,9 @@ fun CinemaQueueAndHistoryScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(cardShape)
                         .background(ObsidianSurface)
-                        .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                        .border(tokens.borderWidth, ObsidianBorder, cardShape)
                         .clickable { onPlayWatchHistory(entry) }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1712,7 +1739,7 @@ fun CinemaQueueAndHistoryScreen(
                             .background(ObsidianSurfaceElevated),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(Icons.Default.History, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.History, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(20.dp))
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text(

@@ -514,7 +514,7 @@ class LanWebKtvServer(
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
-<title>NeonKTV · 手机扫码点歌台</title>
+<title>NeonAuraPlay · 手机扫码点歌台</title>
 <style>
   :root { --bg:#090910; --card:#131320; --elev:#1c1c2e; --border:#2e2e48; --pink:#ff2e88; --cyan:#00e5ff; --gold:#ffb800; --text:#f4f6ff; --muted:#9498b8; }
   * { box-sizing:border-box; }
@@ -557,7 +557,7 @@ class LanWebKtvServer(
 </head>
 <body>
 <div class="header">
-  <div class="brand">NeonKTV · 扫码点歌</div>
+  <div class="brand">NeonAuraPlay · 扫码点歌</div>
   <button id="userBtn" class="user-pill" type="button">未设置昵称</button>
 </div>
 <div class="now-bar">
@@ -620,7 +620,7 @@ class LanWebKtvServer(
 
 <div id="userModal" class="modal-bg">
   <div class="modal">
-    <h3>欢迎加入 NeonKTV</h3>
+    <h3>欢迎加入 NeonAuraPlay</h3>
     <p>请输入你的昵称，系统将按「一人一首」公平为你排麦并记录你的常唱歌单。</p>
     <div class="search-row"><input id="nickInput" placeholder="输入昵称（如：小明）" maxlength="20" /></div>
     <div id="passcodeWrap" class="search-row" style="display:none"><input id="passInput" placeholder="输入包厢 4 位口令" maxlength="12" /></div>

@@ -119,6 +119,7 @@ import com.example.ui.screens.AlbumArtThumb
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldReady
 import com.example.ui.theme.ErrorCrimson
+import com.example.ui.theme.KtvTheme
 import com.example.ui.theme.NeonMagenta
 import com.example.ui.theme.NeonMagentaSoft
 import com.example.ui.theme.ObsidianBg
@@ -200,7 +201,8 @@ fun DockedMiniPlayerBar(
         ((currentSong?.downloadProgress ?: 0) / 100f).coerceIn(0f, 1f)
     } else 0f
 
-    val accentColor = if (isVideoCinema || isDownloadingKtv) ElectricCyan else NeonMagenta
+    val tokens = KtvTheme.tokens
+    val accentColor = tokens.accent
 
     val voiceActive = voiceStatus.state == VoiceEngineState.LISTENING ||
         voiceStatus.state == VoiceEngineState.THINKING ||
@@ -244,15 +246,14 @@ fun DockedMiniPlayerBar(
                     Box(
                         modifier = Modifier
                             .size(42.dp)
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(tokens.buttonCorner.coerceAtMost(10.dp)))
                             .background(
                                 when {
-                                    isVideoCinema && playerState.isPlaying -> ElectricCyan.copy(alpha = 0.16f)
-                                    playerState.isPlaying -> NeonMagentaSoft
+                                    playerState.isPlaying -> tokens.accentSoft
                                     else -> ObsidianSurfaceElevated
                                 }
                             )
-                            .border(0.5.dp, ObsidianBorder, RoundedCornerShape(8.dp)),
+                            .border(tokens.borderWidth.coerceAtMost(1.dp), ObsidianBorder, RoundedCornerShape(tokens.buttonCorner.coerceAtMost(10.dp))),
                         contentAlignment = Alignment.Center
                     ) {
                         if (isDownloadingKtv) {
@@ -260,7 +261,7 @@ fun DockedMiniPlayerBar(
                                 progress = { (currentSong?.downloadProgress ?: 0) / 100f },
                                 modifier = Modifier.size(24.dp),
                                 strokeWidth = 2.5.dp,
-                                color = ElectricCyan
+                                color = accentColor
                             )
                         } else {
                             Icon(
@@ -284,7 +285,7 @@ fun DockedMiniPlayerBar(
                     Text(
                         text = subtitleText,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isDownloadingKtv) ElectricCyan else TextSecondary,
+                        color = if (isDownloadingKtv) accentColor else TextSecondary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -323,7 +324,7 @@ fun DockedMiniPlayerBar(
                         Icon(
                             imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                             contentDescription = "播放或暂停",
-                            tint = if (isVideoCinema) ObsidianBg else Color.White,
+                            tint = tokens.onAccent,
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -526,7 +527,7 @@ fun KtvFullscreenStage(
                 } else {
                     Image(
                         painter = painterResource(id = R.drawable.img_ktv_stage_bg_1797434639771),
-                        contentDescription = "NeonKTV 舞台背景",
+                        contentDescription = "NeonAuraPlay 舞台背景",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -908,10 +909,12 @@ internal fun StageQueueDrawerPanel(
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tokens = KtvTheme.tokens
+    val itemShape = RoundedCornerShape(tokens.buttonCorner)
     Column(
         modifier = modifier
             .background(ObsidianBg.copy(alpha = 0.94f))
-            .border(0.5.dp, ObsidianBorder)
+            .border(tokens.borderWidth.coerceAtMost(1.dp), ObsidianBorder)
             .padding(12.dp)
             .testTag("stage_queue_drawer")
     ) {
@@ -940,9 +943,9 @@ internal fun StageQueueDrawerPanel(
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(10.dp),
+            shape = RoundedCornerShape(tokens.inputCorner.coerceAtMost(16.dp)),
             colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = NeonMagenta,
+                focusedBorderColor = tokens.accent,
                 unfocusedBorderColor = ObsidianBorder,
                 focusedContainerColor = ObsidianSurface,
                 unfocusedContainerColor = ObsidianSurface
@@ -954,7 +957,7 @@ internal fun StageQueueDrawerPanel(
 
         if (quickSearchQuery.isNotBlank()) {
             val videoMatches = discoverItems.filter { !it.isDirectory && it.isVideo }.take(25)
-            Text("快速点歌结果 (${videoMatches.size})", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
+            Text("快速点歌结果 (${videoMatches.size})", style = MaterialTheme.typography.labelSmall, color = tokens.accent)
             Spacer(Modifier.height(4.dp))
             LazyColumn(
                 modifier = Modifier.weight(1f),
@@ -964,7 +967,7 @@ internal fun StageQueueDrawerPanel(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(itemShape)
                             .background(ObsidianSurface)
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -975,7 +978,8 @@ internal fun StageQueueDrawerPanel(
                         }
                         Button(
                             onClick = { onQuickOrderRemote(item, false) },
-                            colors = ButtonDefaults.buttonColors(containerColor = NeonMagenta),
+                            shape = itemShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.onAccent),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
                         ) { Text("点歌", style = MaterialTheme.typography.labelSmall) }
                     }
@@ -991,15 +995,15 @@ internal fun StageQueueDrawerPanel(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (isPlaying) NeonMagentaSoft.copy(alpha = 0.6f) else ObsidianSurface)
+                            .clip(itemShape)
+                            .background(if (isPlaying) tokens.accentSoft else ObsidianSurface)
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = if (isPlaying) "唱" else "${idx + 1}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isPlaying) NeonMagenta else TextMuted,
+                            color = if (isPlaying) tokens.accent else TextMuted,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.width(20.dp)
                         )
@@ -1024,11 +1028,11 @@ internal fun StageQueueDrawerPanel(
 
         Surface(
             onClick = onOpenQr,
-            shape = RoundedCornerShape(10.dp),
+            shape = itemShape,
             color = ObsidianSurface,
             modifier = Modifier
                 .fillMaxWidth()
-                .border(1.dp, ObsidianBorder, RoundedCornerShape(10.dp))
+                .border(tokens.borderWidth, ObsidianBorder, itemShape)
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
@@ -1047,7 +1051,7 @@ internal fun StageQueueDrawerPanel(
                         )
                     }
                 }
-                Text("放大", style = MaterialTheme.typography.labelSmall, color = NeonMagenta)
+                Text("放大", style = MaterialTheme.typography.labelSmall, color = tokens.accent)
             }
         }
     }

@@ -758,7 +758,7 @@ fun AiChatScreen(
                                     text = when {
                                         isMusicMode -> "发消息给音乐助手，或让它控播、查日志、诊断解码..."
                                         isCinemaMode -> "发消息给影音助手，或让它调倍速、切K歌、查音轨与日志..."
-                                        else -> "发消息给 NeonKTV 助手，或让它排查日志、搜歌、切伴奏..."
+                                        else -> "发消息给 NeonAuraPlay 助手，或让它排查日志、搜歌、切伴奏..."
                                     },
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = tokens.textMuted,

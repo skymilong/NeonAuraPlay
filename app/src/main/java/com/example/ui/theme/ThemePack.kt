@@ -58,7 +58,7 @@ data class KtvStylePack(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val id: String,
     val name: String,
-    val author: String = "NeonKTV",
+    val author: String = "NeonAuraPlay",
     val description: String = "",
     val isBuiltIn: Boolean = false,
     val light: StylePackPalette = StylePackPalette(),
@@ -178,7 +178,7 @@ object StylePackManager {
         KtvStylePack(
             id = DEFAULT_PACK_ID,
             name = "极简雅致",
-            author = "NeonKTV",
+            author = "NeonAuraPlay",
             description = "柔和炭黑夜间与纯净雅白日间，低噪中性分割线与克制珊瑚红主色。",
             isBuiltIn = true,
             light = StylePackPalette(
@@ -218,7 +218,7 @@ object StylePackManager {
         KtvStylePack(
             id = "modern_indigo",
             name = "现代对话蓝",
-            author = "NeonKTV",
+            author = "NeonAuraPlay",
             description = "现代 AI 工作台风格，清爽蓝灰层次与专注对话阅读感。",
             isBuiltIn = true,
             light = StylePackPalette(
@@ -258,7 +258,7 @@ object StylePackManager {
         KtvStylePack(
             id = "warm_atelier",
             name = "暖调纸墨",
-            author = "NeonKTV",
+            author = "NeonAuraPlay",
             description = "护眼暖白纸感日间与深咖夜间，适合长时间音乐与点歌浏览。",
             isBuiltIn = true,
             light = StylePackPalette(

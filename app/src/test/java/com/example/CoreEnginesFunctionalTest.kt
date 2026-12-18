@@ -171,7 +171,7 @@ class CoreEnginesFunctionalTest {
             http.newCall(Request.Builder().url("http://127.0.0.1:$freePort/").get().build()).execute().use { resp ->
                 assertEquals(200, resp.code)
                 val html = resp.body?.string().orEmpty()
-                assertTrue(html.contains("NeonKTV · 手机扫码点歌台"))
+                assertTrue(html.contains("NeonAuraPlay · 手机扫码点歌台"))
             }
 
             // 2. API rejects missing passcode with 401

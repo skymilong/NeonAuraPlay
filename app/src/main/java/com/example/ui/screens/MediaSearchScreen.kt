@@ -166,8 +166,8 @@ fun MediaSearchScreen(
     val tokens = KtvTheme.tokens
     val isMusic = appMode == AppMode.MUSIC
     val isVideoKtv = appMode == AppMode.VIDEO && videoSubMode == VideoSubMode.KTV
-    val accent = if (isMusic || isVideoKtv) NeonMagenta else ElectricCyan
-    val accentSoft = if (isMusic || isVideoKtv) NeonMagentaSoft else ElectricCyan.copy(alpha = 0.14f)
+    val accent = tokens.accent
+    val accentSoft = tokens.accentSoft
 
     var query by remember { mutableStateOf(initialQuery) }
     var musicCategory by remember { mutableStateOf(MusicSearchCategory.ALL) }
@@ -321,7 +321,7 @@ fun MediaSearchScreen(
                     }
                 },
                 singleLine = true,
-                shape = RoundedCornerShape(999.dp),
+                shape = RoundedCornerShape(tokens.inputCorner),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = accent,
                     unfocusedBorderColor = ObsidianBorder,
@@ -337,12 +337,13 @@ fun MediaSearchScreen(
             )
 
             // Grid <-> List Switch right on the search bar
+            val toggleShape = RoundedCornerShape(tokens.buttonCorner)
             IconButton(
                 onClick = onToggleGridLayout,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(toggleShape)
                     .background(ObsidianSurface)
-                    .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                    .border(tokens.borderWidth, ObsidianBorder, toggleShape)
                     .testTag("search_layout_toggle_btn")
             ) {
                 Icon(
@@ -854,6 +855,7 @@ private fun VideoSearchResultsBody(
     onPlayLocal: (LocalVideoEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tokens = KtvTheme.tokens
     val showJellyfin = (category == VideoSearchCategory.ALL || category == VideoSearchCategory.JELLYFIN) && jellyfinVideos.isNotEmpty()
     val showOpenList = (category == VideoSearchCategory.ALL || category == VideoSearchCategory.OPENLIST) && openListItems.isNotEmpty()
     val showLocal = (category == VideoSearchCategory.ALL || category == VideoSearchCategory.LOCAL) && localVideos.isNotEmpty()
@@ -889,7 +891,7 @@ private fun VideoSearchResultsBody(
                             subtitle = item.displaySubtitle.ifBlank { if (item.isSeries) "剧集" else "电影" },
                             imageUrl = item.imageUrl,
                             placeholderIcon = Icons.Default.Movie,
-                            accent = ElectricCyan,
+                            accent = tokens.accent,
                             aspectRatio = 16f / 10f,
                             onClick = { onPlayJellyfin(item) }
                         )
@@ -909,7 +911,7 @@ private fun VideoSearchResultsBody(
                             },
                             imageUrl = null,
                             placeholderIcon = if (item.isDirectory) Icons.Default.Folder else Icons.Default.LiveTv,
-                            accent = if (item.isDirectory) SpotlightGold else ElectricCyan,
+                            accent = if (item.isDirectory) SpotlightGold else tokens.accent,
                             aspectRatio = 16f / 10f,
                             onClick = { onClickOpenList(item) }
                         )
@@ -947,7 +949,7 @@ private fun VideoSearchResultsBody(
                         subtitle = item.displaySubtitle.ifBlank { if (item.isSeries) "剧集" else "影片" },
                         imageUrl = item.imageUrl,
                         placeholderIcon = Icons.Default.Movie,
-                        accent = ElectricCyan,
+                        accent = tokens.accent,
                         badge = if (item.isSeries) "剧集" else "影视",
                         onClick = { onPlayJellyfin(item) }
                     )
@@ -961,7 +963,7 @@ private fun VideoSearchResultsBody(
                         subtitle = if (item.isDirectory) "目录" else "${item.artist} · ${MediaFileParser.formatFileSize(item.sizeBytes)}",
                         imageUrl = null,
                         placeholderIcon = if (item.isDirectory) Icons.Default.Folder else Icons.Default.PlayArrow,
-                        accent = if (item.isDirectory) SpotlightGold else ElectricCyan,
+                        accent = if (item.isDirectory) SpotlightGold else tokens.accent,
                         badge = if (isVideoKtv && !item.isDirectory) "点歌" else "网盘",
                         onClick = { onClickOpenList(item) }
                     )
@@ -1006,7 +1008,7 @@ private fun SearchSectionHeader(
         )
         if (!actionText.isNullOrBlank()) {
             TextButton(onClick = onAction) {
-                Text(actionText, style = MaterialTheme.typography.labelMedium, color = ElectricCyan)
+                Text(actionText, style = MaterialTheme.typography.labelMedium, color = KtvTheme.tokens.accent)
             }
         }
     }
@@ -1023,12 +1025,14 @@ private fun SearchSquareCard(
     isCircularImage: Boolean = false,
     onClick: () -> Unit
 ) {
+    val tokens = KtvTheme.tokens
+    val cardShape = RoundedCornerShape(tokens.cardCorner)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(cardShape)
             .background(ObsidianSurface)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+            .border(tokens.borderWidth, ObsidianBorder, cardShape)
             .clickable(onClick = onClick)
     ) {
         Box(
@@ -1091,12 +1095,14 @@ private fun SearchListRow(
     badge: String? = null,
     onClick: () -> Unit
 ) {
+    val tokens = KtvTheme.tokens
+    val cardShape = RoundedCornerShape(tokens.cardCorner)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(cardShape)
             .background(ObsidianSurface)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+            .border(tokens.borderWidth, ObsidianBorder, cardShape)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1105,7 +1111,7 @@ private fun SearchListRow(
         Box(
             modifier = Modifier
                 .size(44.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(RoundedCornerShape(tokens.buttonCorner))
                 .background(accent.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center
         ) {

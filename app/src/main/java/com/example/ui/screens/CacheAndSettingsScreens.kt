@@ -987,14 +987,15 @@ private fun ModeOptionCard(
     modifier: Modifier = Modifier
 ) {
     val tokens = KtvTheme.tokens
+    val cardShape = RoundedCornerShape(tokens.cardCorner)
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) NeonMagentaSoft else ObsidianSurfaceElevated)
+            .clip(cardShape)
+            .background(if (selected) tokens.accentSoft else ObsidianSurfaceElevated)
             .border(
-                width = if (selected) 1.5.dp else 1.dp,
-                color = if (selected) NeonMagenta else ObsidianBorder,
-                shape = RoundedCornerShape(14.dp)
+                width = if (selected) (tokens.borderWidth + 0.5.dp) else tokens.borderWidth,
+                color = if (selected) tokens.accent else ObsidianBorder,
+                shape = cardShape
             )
             .clickable(onClick = onClick)
             .padding(12.dp),
@@ -1091,12 +1092,14 @@ private fun SettingsCard(
     trailingAction: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
+    val tokens = KtvTheme.tokens
+    val cardShape = RoundedCornerShape(tokens.cardCorner)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
+            .clip(cardShape)
             .background(ObsidianSurface)
-            .border(1.dp, ObsidianBorder, RoundedCornerShape(18.dp))
+            .border(tokens.borderWidth, ObsidianBorder, cardShape)
             .padding(14.dp)
     ) {
         Row(

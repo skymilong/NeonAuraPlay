@@ -466,7 +466,7 @@ fun VoiceAiConsoleDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("NeonKTV AI Agent & 日志诊断", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
+                    Text("NeonAuraPlay AI Agent & 日志诊断", style = MaterialTheme.typography.titleLarge, color = TextPrimary)
                     Text(voiceStatus.statusHint, style = MaterialTheme.typography.labelSmall, color = ElectricCyan, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 IconButton(onClick = onDismiss) {

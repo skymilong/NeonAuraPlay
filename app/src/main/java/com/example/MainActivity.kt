@@ -435,9 +435,9 @@ private fun NeonKtvAppContent(
     val isVideoCinema = appMode == AppMode.VIDEO && videoSubMode == VideoSubMode.CINEMA
     val isVideoKtv = appMode == AppMode.VIDEO && videoSubMode == VideoSubMode.KTV
     val brandTitle = when {
-        appMode == AppMode.MUSIC -> settings.jellyfinConfig.effectiveUserDisplayName.ifBlank { "云乐 Music" }
-        isVideoKtv -> "NeonKTV"
-        else -> "NeonPlay"
+        appMode == AppMode.MUSIC -> settings.jellyfinConfig.effectiveUserDisplayName.ifBlank { "NeonAuraPlay" }
+        isVideoKtv -> "NeonAuraPlay · K歌"
+        else -> "NeonAuraPlay"
     }
     val hasActiveMusicTimer = musicState.sleepTimerRemainingSec > 0 || settings.musicPlaybackSchedule.hasActiveRule
     // Primary mode-exclusive navigation tabs ONLY (Settings is accessed from top bar / sidebar)
@@ -1283,6 +1283,7 @@ private fun SettingsTopHeaderBar(
                 fontWeight = FontWeight.Bold
             )
         }
+        val tokens = KtvTheme.tokens
         Text(
             text = when {
                 appMode == AppMode.MUSIC -> "当前：音乐模式"
@@ -1290,15 +1291,12 @@ private fun SettingsTopHeaderBar(
                 else -> "当前：视频 · 观影"
             },
             style = MaterialTheme.typography.labelMedium,
-            color = if (appMode == AppMode.VIDEO && videoSubMode == VideoSubMode.CINEMA) ElectricCyan else NeonMagenta,
+            color = tokens.accent,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier
                 .padding(end = 10.dp)
                 .clip(RoundedCornerShape(999.dp))
-                .background(
-                    if (appMode == AppMode.VIDEO && videoSubMode == VideoSubMode.CINEMA) ElectricCyan.copy(alpha = 0.14f)
-                    else NeonMagentaSoft
-                )
+                .background(tokens.accentSoft)
                 .padding(horizontal = 10.dp, vertical = 4.dp)
         )
     }
@@ -1335,8 +1333,9 @@ private fun PlanBSidebarNav(
     val tokens = KtvTheme.tokens
     val isVideoCinema = appMode == AppMode.VIDEO && videoSubMode == VideoSubMode.CINEMA
     val isVideoKtv = appMode == AppMode.VIDEO && videoSubMode == VideoSubMode.KTV
-    val modeAccent = if (isVideoCinema) ElectricCyan else NeonMagenta
-    val modeAccentSoft = if (isVideoCinema) ElectricCyan.copy(alpha = 0.14f) else NeonMagentaSoft
+    val modeAccent = tokens.accent
+    val modeAccentSoft = tokens.accentSoft
+    val navCorner = RoundedCornerShape(tokens.buttonCorner)
     val isCompactRail = sidebarMode == SidebarDisplayMode.COMPACT
     val sidebarWidth = when {
         isCompactRail -> 70.dp
@@ -1351,7 +1350,7 @@ private fun PlanBSidebarNav(
         modifier = Modifier
             .fillMaxHeight()
             .background(ObsidianSurface)
-            .border(width = 0.5.dp, color = ObsidianBorder)
+            .border(width = tokens.borderWidth.coerceAtMost(1.dp), color = ObsidianBorder)
     ) {
         Column(
             modifier = Modifier
@@ -1398,7 +1397,7 @@ private fun PlanBSidebarNav(
                     IconButton(
                         onClick = { onSelectTab(tab) },
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(navCorner)
                             .background(if (selected) modeAccentSoft else Color.Transparent)
                             .testTag(if (tab == AppTab.AI_AGENT) "header_ai_console_btn" else "hd_nav_${tab.name.lowercase()}")
                     ) {
@@ -1407,7 +1406,7 @@ private fun PlanBSidebarNav(
                                 badge = {
                                     Badge(
                                         containerColor = modeAccent,
-                                        contentColor = if (isVideoCinema) ObsidianBg else tokens.onAccent
+                                        contentColor = tokens.onAccent
                                     ) { Text("$queueCount") }
                                 }
                             ) {
@@ -1522,7 +1521,7 @@ private fun PlanBSidebarNav(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = if (compactHeight) 1.dp else 2.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(navCorner)
                         .background(if (selected) modeAccentSoft else Color.Transparent)
                         .clickable { onSelectTab(tab) }
                         .padding(horizontal = 10.dp, vertical = navItemVertPad)
@@ -1552,7 +1551,7 @@ private fun PlanBSidebarNav(
                         Text(
                             text = "$queueCount",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isVideoCinema) ObsidianBg else tokens.onAccent,
+                            color = tokens.onAccent,
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
                                 .background(modeAccent)
@@ -1656,7 +1655,7 @@ private fun PlanBSidebarNav(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(navCorner)
                     .background(if (settingsSelected) modeAccentSoft else Color.Transparent)
                     .clickable(onClick = onOpenSettings)
                     .padding(horizontal = 10.dp, vertical = if (compactHeight) 8.dp else 10.dp)
@@ -1713,9 +1712,9 @@ private fun PlanBCompactTopBar(
     onToggleDayNight: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    val isVideoCinema = appMode == AppMode.VIDEO && videoSubMode == VideoSubMode.CINEMA
+    val tokens = KtvTheme.tokens
     val isVideoKtv = appMode == AppMode.VIDEO && videoSubMode == VideoSubMode.KTV
-    val modeAccent = if (isVideoCinema) ElectricCyan else NeonMagenta
+    val modeAccent = tokens.accent
 
     Row(
         modifier = Modifier
@@ -1818,7 +1817,7 @@ private fun PlanBCompactTopBar(
                 Icon(
                     imageVector = Icons.Default.Settings,
                     contentDescription = "应用设置",
-                    tint = if (isVideoCinema) ElectricCyan else TextSecondary
+                    tint = TextSecondary
                 )
             }
         }
@@ -1835,9 +1834,8 @@ private fun PlanBBottomNavBar(
     onSelectTab: (AppTab) -> Unit
 ) {
     val tokens = KtvTheme.tokens
-    val isVideoCinema = appMode == AppMode.VIDEO && videoSubMode == VideoSubMode.CINEMA
-    val activeAccent = if (isVideoCinema) ElectricCyan else NeonMagenta
-    val activeIndicator = if (isVideoCinema) ElectricCyan.copy(alpha = 0.16f) else NeonMagentaSoft
+    val activeAccent = tokens.accent
+    val activeIndicator = tokens.accentSoft
 
     NavigationBar(
         containerColor = ObsidianSurface,
@@ -1856,7 +1854,7 @@ private fun PlanBBottomNavBar(
                             badge = {
                                 Badge(
                                     containerColor = activeAccent,
-                                    contentColor = if (isVideoCinema) ObsidianBg else tokens.onAccent
+                                    contentColor = tokens.onAccent
                                 ) { Text("$queueCount") }
                             }
                         ) {

@@ -7,7 +7,7 @@ import com.example.BuildConfig
  * Runtime application version & device environment summary for Settings → Version Management.
  */
 data class AppRuntimeBuildInfo(
-    val appName: String = "NeonKTV",
+    val appName: String = "NeonAuraPlay",
     val versionName: String = BuildConfig.VERSION_NAME,
     val versionCode: Int = BuildConfig.VERSION_CODE,
     val applicationId: String = BuildConfig.APPLICATION_ID,
@@ -102,6 +102,16 @@ object AppVersionCatalog {
     fun buildHistory(currentVersionName: String = BuildConfig.VERSION_NAME): List<AppReleaseEntry> = listOf(
         AppReleaseEntry(
             versionName = "v$currentVersionName",
+            title = "NeonAuraPlay 品牌焕新、全局主题与收藏持久化",
+            highlights = listOf(
+                "正式启用 NeonAuraPlay 品牌名称与全新自适应应用图标，内部版本与 GitHub Releases 统一对齐 v1.0.3",
+                "全局明暗主题与样式包全面覆盖观影/K歌大厅、全屏视频播放器控制栏、音轨与选集抽屉",
+                "修复 Jellyfin「我喜欢」重启丢失问题：支持多版本收藏接口校验与本地持久化待同步队列",
+                "支持横屏 TV 感多列大海报、可收起侧边栏、独立聚合搜索页及 Android 实况/灵动岛歌词适配"
+            )
+        ),
+        AppReleaseEntry(
+            versionName = "v1.0.2",
             title = "合规规范与版本管理更新",
             highlights = listOf(
                 "设置页新增版本管理模块：支持查看完整构建/ABI 架构信息、GitHub Releases 在线检查更新与诊断信息一键复制",
@@ -110,21 +120,12 @@ object AppVersionCatalog {
             )
         ),
         AppReleaseEntry(
-            versionName = "v8.0",
-            title = "沉浸毛玻璃全屏播放器与统一 AI 能力注册表",
+            versionName = "v1.0.1",
+            title = "沉浸毛玻璃全屏播放器与双模式统一架构",
             highlights = listOf(
                 "全屏音乐播放页重构为专辑色调沉浸毛玻璃交互，统一当前播放队列、定时与倍速、加入歌单三大抽屉",
-                "新增单任务定时开始/停止播放计划与倒计时睡眠定时，并全部接入统一 AI 能力注册表",
-                "接入 Android Media3 MediaSession 系统媒体中心通知与后台播放保活，修复队列浮层手势回退穿透"
-            )
-        ),
-        AppReleaseEntry(
-            versionName = "v7.0",
-            title = "双模式独立体验与加密配置分享",
-            highlights = listOf(
-                "纯净音乐模式（Jellyfin 音乐/有声书/歌单/续播）与家庭 KTV 模式（OpenList/WebDAV、原伴唱、扫码点歌）完全解耦",
-                "新增 AES-256-GCM 应用专属加密配置导出与导入，支持多设备与好友间安全迁移配置",
-                "支持日间/夜间/跟随系统主题与可扩展 JSON 样式包导入"
+                "接入 Android Media3 MediaSession 系统媒体中心通知与后台播放保活，支持单任务定时播停计划",
+                "新增 AES-256-GCM 应用专属加密配置导出与导入，支持多设备安全迁移服务配置"
             )
         )
     )

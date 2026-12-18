@@ -1,11 +1,11 @@
 <resources>
-    <string name="app_name">NeonKTV</string>
+    <string name="app_name">NeonAuraPlay</string>
     <string name="nav_discover">点歌台</string>
     <string name="nav_queue">排麦队列</string>
     <string name="nav_singers">常唱歌单</string>
     <string name="nav_cache">本地缓存</string>
     <string name="nav_settings">服务设置</string>
-    <string name="stage_empty_title">NeonKTV 舞台已就绪</string>
+    <string name="stage_empty_title">NeonAuraPlay 舞台已就绪</string>
     <string name="stage_empty_subtitle">在点歌台点歌、手机扫码点歌，或呼叫语音 AI 开启包厢欢唱</string>
     <string name="lan_qr_title">局域网手机扫码点歌</string>
     <string name="ai_voice_title">星幕 AI 语音中枢</string>

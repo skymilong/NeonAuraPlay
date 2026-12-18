@@ -59,7 +59,7 @@ class GitHubReleaseChecker(
             .url(apiUrl)
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
-            .header("User-Agent", "NeonKTV-Android/$currentVersionName")
+            .header("User-Agent", "NeonAuraPlay-Android/$currentVersionName")
             .get()
             .build()
 

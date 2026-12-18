@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Release tag name (e.g. v8.0.0)'
+        description: 'Release tag name (e.g. v1.0.3)'
         required: true
-        default: 'v8.0.0'
+        default: 'v1.0.3'
 
 permissions:
   contents: write
@@ -99,7 +99,7 @@ jobs:
               -alias upload \
               -storepass "release123456" \
               -keypass "release123456" \
-              -dname "CN=NeonKTV, OU=Community, O=NeonKTV, L=City, ST=State, C=CN"
+              -dname "CN=NeonAuraPlay, OU=Community, O=NeonAuraPlay, L=City, ST=State, C=CN"
             echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
             echo "STORE_PASSWORD=release123456" >> "$GITHUB_ENV"
             echo "KEY_PASSWORD=release123456" >> "$GITHUB_ENV"
@@ -132,17 +132,17 @@ jobs:
             [ -e "$apk" ] || continue
             base=$(basename "$apk")
             case "$base" in
-              *universal*)  cp "$apk" "${OUT_DIR}/NeonKTV-${TAG}-universal.apk" ;;
-              *arm64-v8a*)  cp "$apk" "${OUT_DIR}/NeonKTV-${TAG}-arm64-v8a.apk" ;;
-              *armeabi-v7a*) cp "$apk" "${OUT_DIR}/NeonKTV-${TAG}-armeabi-v7a.apk" ;;
-              *x86_64*)     cp "$apk" "${OUT_DIR}/NeonKTV-${TAG}-x86_64.apk" ;;
-              *)            cp "$apk" "${OUT_DIR}/NeonKTV-${TAG}-${base}" ;;
+              *universal*)  cp "$apk" "${OUT_DIR}/NeonAuraPlay-${TAG}-universal.apk" ;;
+              *arm64-v8a*)  cp "$apk" "${OUT_DIR}/NeonAuraPlay-${TAG}-arm64-v8a.apk" ;;
+              *armeabi-v7a*) cp "$apk" "${OUT_DIR}/NeonAuraPlay-${TAG}-armeabi-v7a.apk" ;;
+              *x86_64*)     cp "$apk" "${OUT_DIR}/NeonAuraPlay-${TAG}-x86_64.apk" ;;
+              *)            cp "$apk" "${OUT_DIR}/NeonAuraPlay-${TAG}-${base}" ;;
             esac
           done
 
           for aab in app/build/outputs/bundle/release/*.aab; do
             [ -e "$aab" ] || continue
-            cp "$aab" "${OUT_DIR}/NeonKTV-${TAG}.aab"
+            cp "$aab" "${OUT_DIR}/NeonAuraPlay-${TAG}.aab"
           done
 
           cd "${OUT_DIR}"
@@ -153,18 +153,18 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: "Release ${{ steps.meta.outputs.tag }}"
+          name: "NeonAuraPlay ${{ steps.meta.outputs.tag }}"
           generate_release_notes: true
           body: |
             ## 安装包选择说明（多平台 Android）
 
             | 文件 | 适用设备 | 说明 |
             | :--- | :--- | :--- |
-            | `NeonKTV-${{ steps.meta.outputs.tag }}-universal.apk` | **全平台通用（推荐直接发给朋友）** | 兼容绝大多数手机、平板与电视盒子，无需区分 CPU 架构 |
-            | `NeonKTV-${{ steps.meta.outputs.tag }}-arm64-v8a.apk` | 现代 64 位 Android 手机 / 平板 / 电视盒子 | 安装包体积更小、主流新设备首选 |
-            | `NeonKTV-${{ steps.meta.outputs.tag }}-armeabi-v7a.apk` | 老款 32 位 Android 手机 / 旧款电视盒子 | 兼容老设备 |
-            | `NeonKTV-${{ steps.meta.outputs.tag }}-x86_64.apk` | ChromeOS / x86_64 平板 / 模拟器 | x86 架构 Android 设备 |
-            | `NeonKTV-${{ steps.meta.outputs.tag }}.aab` | Android App Bundle | 用于应用商店分发 |
+            | `NeonAuraPlay-${{ steps.meta.outputs.tag }}-universal.apk` | **全平台通用（推荐直接发给朋友）** | 兼容绝大多数手机、平板与电视盒子，无需区分 CPU 架构 |
+            | `NeonAuraPlay-${{ steps.meta.outputs.tag }}-arm64-v8a.apk` | 现代 64 位 Android 手机 / 平板 / 电视盒子 | 安装包体积更小、主流新设备首选 |
+            | `NeonAuraPlay-${{ steps.meta.outputs.tag }}-armeabi-v7a.apk` | 老款 32 位 Android 手机 / 旧款电视盒子 | 兼容老设备 |
+            | `NeonAuraPlay-${{ steps.meta.outputs.tag }}-x86_64.apk` | ChromeOS / x86_64 平板 / 模拟器 | x86 架构 Android 设备 |
+            | `NeonAuraPlay-${{ steps.meta.outputs.tag }}.aab` | Android App Bundle | 用于应用商店分发 |
 
             > 校验文件：`SHA256SUMS.txt`
             > 签名模式：`${{ steps.signing.outputs.mode }}`（如需后续版本直接覆盖升级，请在仓库 Settings → Secrets 中配置 `ANDROID_KEYSTORE_BASE64`、`STORE_PASSWORD`、`KEY_PASSWORD`，alias 固定为 `upload`）。
