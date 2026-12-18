@@ -1,6 +1,6 @@
 {
   "name": "NeonAuraPlay",
-  "description": "",
+  "description": "面向 Android 的音乐与全源视频播放工具，支持 Jellyfin/OpenList/本地视频、一键无缝切换 K 歌模式及 AI 助手与自定义主题样式。",
   "requestFramePermissions": [],
   "majorCapabilities": [
     "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"

@@ -49,6 +49,64 @@ enum class VideoSourceType(val label: String) {
     LOCAL("本地")
 }
 
+enum class SidebarDisplayMode(val label: String) {
+    EXPANDED("展开"),
+    COMPACT("极简"),
+    HIDDEN("隐藏");
+
+    fun next(): SidebarDisplayMode = when (this) {
+        EXPANDED -> COMPACT
+        COMPACT -> HIDDEN
+        HIDDEN -> EXPANDED
+    }
+
+    companion object {
+        fun fromStorage(raw: String?): SidebarDisplayMode {
+            val clean = raw?.trim().orEmpty()
+            return entries.firstOrNull { it.name.equals(clean, ignoreCase = true) } ?: EXPANDED
+        }
+    }
+}
+
+object SearchHistoryCodec {
+    private const val MAX_ITEMS = 15
+
+    fun decode(json: String?): List<String> {
+        if (json.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(json)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val item = arr.optString(i).trim()
+                    if (item.isNotEmpty() && !contains(item)) add(item)
+                }
+            }.take(MAX_ITEMS)
+        }.getOrDefault(emptyList())
+    }
+
+    fun encode(items: List<String>): String {
+        val arr = org.json.JSONArray()
+        items.map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(MAX_ITEMS)
+            .forEach { arr.put(it) }
+        return arr.toString()
+    }
+
+    fun addQuery(currentJson: String?, query: String): String {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return encode(decode(currentJson))
+        val updated = listOf(trimmed) + decode(currentJson).filterNot { it.equals(trimmed, ignoreCase = true) }
+        return encode(updated)
+    }
+
+    fun removeQuery(currentJson: String?, query: String): String {
+        val updated = decode(currentJson).filterNot { it.equals(query.trim(), ignoreCase = true) }
+        return encode(updated)
+    }
+}
+
 enum class MusicPlayMode(val label: String) {
     LOOP_ALL("列表循环"),
     SHUFFLE("随机播放"),
@@ -346,7 +404,12 @@ data class AppSettings(
     val activeStylePackId: String = com.example.ui.theme.StylePackManager.DEFAULT_PACK_ID,
     val customStylePacksJson: String = "",
     val musicPlaybackSchedule: MusicPlaybackSchedule = MusicPlaybackSchedule(),
-    val githubReleaseRepo: String = ""
+    val githubReleaseRepo: String = "",
+    val sidebarDisplayMode: SidebarDisplayMode = SidebarDisplayMode.EXPANDED,
+    val videoGridLayout: Boolean = true,
+    val searchHistoryJson: String = "[]",
+    val dynamicIslandEnabled: Boolean = true,
+    val statusBarLyricEnabled: Boolean = true
 )
 
 enum class VideoResizeMode(val label: String) {

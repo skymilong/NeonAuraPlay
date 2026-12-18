@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Refresh
@@ -61,6 +62,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -266,9 +268,14 @@ fun SettingsScreen(
     updateCheckState: UpdateCheckUiState = UpdateCheckUiState.Idle,
     onSaveGithubReleaseRepo: (String) -> Unit = {},
     onCheckForUpdates: (String) -> Unit = {},
+    onSetDynamicIslandEnabled: (Boolean) -> Unit = {},
+    onSetStatusBarLyricEnabled: (Boolean) -> Unit = {},
+    canPostPromotedLiveUpdates: Boolean = false,
     onShowNotice: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val romInfo = remember { com.example.player.DynamicIslandBridge.detectRomInfo() }
     // Modal dialog visibility state for OpenList, Jellyfin, and AI configs
     var showOpenListDialog by remember { mutableStateOf(false) }
     var editingOpenListServer by remember { mutableStateOf<MediaServerEntity?>(null) }
@@ -779,6 +786,102 @@ fun SettingsScreen(
                 valueRange = 0.70f..1.05f,
                 modifier = Modifier.testTag("settings_ui_scale_slider")
             )
+        }
+
+        // Section 3.5: Android Dynamic Island / Live Updates & Status-Bar Lyrics
+        SettingsCard(
+            title = "灵动岛 / 实况窗与状态栏歌词",
+            icon = Icons.Default.NotificationsActive,
+            accent = ElectricCyan
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(ObsidianSurfaceElevated)
+                    .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = romInfo.romFamily,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = TextPrimary
+                        )
+                        CompactStatusTag(text = romInfo.capsuleFeatureName, color = ElectricCyan)
+                    }
+                    Text(
+                        text = romInfo.guidanceText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TextSecondary
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("灵动岛 / 系统实况通知胶囊", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                    Text("适配 Android 16 实况通知及 ColorOS 流体云 / HyperOS 超级岛 / OriginOS 原子岛", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                }
+                Switch(
+                    checked = settings.dynamicIslandEnabled,
+                    onCheckedChange = onSetDynamicIslandEnabled,
+                    modifier = Modifier.testTag("settings_dynamic_island_toggle")
+                )
+            }
+
+            HorizontalDivider(color = ObsidianBorder, modifier = Modifier.padding(vertical = 8.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("状态栏实时歌词推送", style = MaterialTheme.typography.titleMedium, color = TextPrimary)
+                    Text("随播放进度同步刷新当前歌词（逐行节流，不频繁打扰）", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+                }
+                Switch(
+                    checked = settings.statusBarLyricEnabled,
+                    onCheckedChange = onSetStatusBarLyricEnabled,
+                    modifier = Modifier.testTag("settings_status_bar_lyric_toggle")
+                )
+            }
+
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = {
+                    runCatching {
+                        context.startActivity(com.example.player.DynamicIslandBridge.buildSettingsIntent(context))
+                    }.onFailure {
+                        onShowNotice("无法直接打开系统通知权限页，请在系统设置 → 通知管理中开启")
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("settings_dynamic_island_permission_btn")
+            ) {
+                Text(
+                    text = when {
+                        romInfo.supportsNativeLiveUpdates && canPostPromotedLiveUpdates -> "已获 Android 16 实况通知授权 · 前往管理"
+                        romInfo.supportsNativeLiveUpdates -> "前往开启 Android 16 实况通知权限"
+                        else -> "前往系统通知与胶囊设置"
+                    }
+                )
+            }
         }
 
         // Section 4: Version Management & GitHub Releases Update Checker

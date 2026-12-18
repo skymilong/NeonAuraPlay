@@ -44,6 +44,8 @@ import com.example.data.model.MusicPlayMode
 import com.example.data.model.MusicPlaybackSchedule
 import com.example.data.model.ProtocolMode
 import com.example.data.model.RemoteMediaItem
+import com.example.data.model.SearchHistoryCodec
+import com.example.data.model.SidebarDisplayMode
 import com.example.data.model.SingerSummary
 import com.example.data.model.SubtitleCandidate
 import com.example.data.model.SubtitleCue
@@ -64,6 +66,7 @@ import com.example.diagnostics.KtvDiagnosticsLog
 import com.example.lan.LanPlaybackBridge
 import com.example.lan.LanWebKtvServer
 import com.example.lan.QrCodeGenerator
+import com.example.player.DynamicIslandBridge
 import com.example.player.KtvPlayerController
 import com.example.player.PlaybackRuntimeHolder
 import com.example.player.PlayerUiState
@@ -173,6 +176,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     val playerController: KtvPlayerController = PlaybackRuntimeHolder.getOrCreateController(application)
+    val dynamicIslandBridge = DynamicIslandBridge(application)
     val aiUiRegistry = AiUiRegistry()
     val capabilityRegistry = AppCapabilityRegistry()
     private val aiClient = CustomAiServiceClient()
@@ -373,6 +377,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         observeVideoProgressPersistence()
         observeAudioRouteNotices()
         observeMusicPlaybackSchedule()
+        observeDynamicIslandLiveLyrics()
     }
 
     private fun bindSystemMediaControls() {
@@ -412,6 +417,61 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             playerController.audioRouteEvents.collect { notice ->
                 showToast(notice)
             }
+        }
+    }
+
+    private fun observeDynamicIslandLiveLyrics() {
+        viewModelScope.launch {
+            combine(
+                playerState,
+                settings,
+                musicState,
+                videoHubState,
+                currentQueueItem
+            ) { p, st, music, videoHub, ktvHead ->
+                val isMusic = st.appMode == AppMode.MUSIC
+                val isKtv = st.appMode == AppMode.VIDEO && st.videoSubMode == VideoSubMode.KTV
+                val trackKey: String
+                val title: String
+                val artist: String
+                val lyricLine: String?
+
+                fun activeLyricText(cues: List<SubtitleCue>, posMs: Long): String? {
+                    if (cues.isEmpty()) return null
+                    return cues.lastOrNull { posMs >= it.startMs && posMs <= it.endMs }?.text
+                        ?: cues.lastOrNull { posMs >= it.startMs }?.text
+                }
+
+                if (isMusic) {
+                    val tr = music.currentTrack
+                    trackKey = "music:${tr?.id.orEmpty()}"
+                    title = tr?.title.orEmpty()
+                    artist = tr?.artist.orEmpty()
+                    lyricLine = activeLyricText(music.currentLyrics, p.positionMs)
+                } else if (isKtv) {
+                    trackKey = "ktv:${ktvHead?.id ?: 0L}"
+                    title = ktvHead?.title.orEmpty()
+                    artist = ktvHead?.artist.orEmpty()
+                    lyricLine = activeLyricText(_currentSubtitleCues.value, p.positionMs)
+                } else {
+                    val v = videoHub.currentVideo
+                    trackKey = "video:${v?.mediaKey.orEmpty()}"
+                    title = v?.title.orEmpty()
+                    artist = v?.sourceType?.label.orEmpty()
+                    lyricLine = activeLyricText(_currentSubtitleCues.value, p.positionMs)
+                }
+
+                dynamicIslandBridge.updateLivePlayback(
+                    trackKey = trackKey,
+                    title = title,
+                    artist = artist,
+                    lyricLine = lyricLine,
+                    isPlaying = p.isPlaying,
+                    isMusicMode = isMusic,
+                    dynamicIslandEnabled = st.dynamicIslandEnabled,
+                    statusBarLyricEnabled = st.statusBarLyricEnabled
+                )
+            }.collect { }
         }
     }
 
@@ -2083,6 +2143,64 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun cycleSidebarDisplayMode() {
+        val next = settings.value.sidebarDisplayMode.next()
+        setSidebarDisplayMode(next)
+    }
+
+    fun setSidebarDisplayMode(mode: SidebarDisplayMode) {
+        viewModelScope.launch {
+            settingsStore.updateSidebarDisplayMode(mode)
+        }
+    }
+
+    fun toggleVideoGridLayout() {
+        val next = !settings.value.videoGridLayout
+        viewModelScope.launch {
+            settingsStore.updateVideoGridLayout(next)
+        }
+    }
+
+    fun addSearchHistory(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        val updated = SearchHistoryCodec.addQuery(settings.value.searchHistoryJson, trimmed)
+        viewModelScope.launch {
+            settingsStore.updateSearchHistoryJson(updated)
+        }
+    }
+
+    fun removeSearchHistoryItem(query: String) {
+        val updated = SearchHistoryCodec.removeQuery(settings.value.searchHistoryJson, query)
+        viewModelScope.launch {
+            settingsStore.updateSearchHistoryJson(updated)
+        }
+    }
+
+    fun clearSearchHistory() {
+        viewModelScope.launch {
+            settingsStore.updateSearchHistoryJson("[]")
+        }
+    }
+
+    fun setDynamicIslandEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.updateDynamicIslandEnabled(enabled)
+            if (!enabled && !settings.value.statusBarLyricEnabled) {
+                dynamicIslandBridge.clear()
+            }
+        }
+    }
+
+    fun setStatusBarLyricEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsStore.updateStatusBarLyricEnabled(enabled)
+            if (!enabled && !settings.value.dynamicIslandEnabled) {
+                dynamicIslandBridge.clear()
+            }
+        }
+    }
+
     // --- App Version Management & GitHub Releases Update Check ---
 
     fun saveGithubReleaseRepo(rawInput: String) {
@@ -3740,6 +3858,7 @@ OpenList/WebDAV 媒体源：$serversSummary | 测试结果：${_serverTestResult
         voiceEngine.release()
         // Keep shared ExoPlayer alive if music is actively playing in background via MusicPlaybackService
         if (!playerController.exoPlayer.isPlaying && !playerController.exoPlayer.playWhenReady) {
+            dynamicIslandBridge.release()
             PlaybackRuntimeHolder.releaseSessionConnectionIfIdle()
         }
     }

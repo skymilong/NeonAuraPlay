@@ -37,12 +37,14 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ViewList
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
@@ -154,6 +156,8 @@ fun VideoHubScreen(
     onPlayWatchHistory: (VideoWatchHistoryEntity) -> Unit,
     onDeleteWatchHistory: (String) -> Unit,
     onGoToSettings: () -> Unit,
+    videoGridLayout: Boolean = true,
+    onToggleVideoGridLayout: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tokens = KtvTheme.tokens
@@ -223,65 +227,87 @@ fun VideoHubScreen(
                 Spacer(Modifier.height(10.dp))
             }
 
-            // Three-Source Segmented Switcher
+            // Three-Source Segmented Switcher + Grid/List Layout Toggle
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(ObsidianSurface)
-                    .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
-                    .padding(4.dp)
-                    .testTag("video_source_tabs"),
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                VideoSourceTab.entries.forEach { tab ->
-                    val selected = videoHubState.activeSource == tab
-                    val badgeCount = when (tab) {
-                        VideoSourceTab.JELLYFIN -> videoHubState.jellyfinItems.size.takeIf { it > 0 }
-                        VideoSourceTab.OPENLIST -> indexStatus.indexedCount.takeIf { it > 0 }
-                        VideoSourceTab.LOCAL -> localVideos.size.takeIf { it > 0 }
-                    }
-                    val icon = when (tab) {
-                        VideoSourceTab.JELLYFIN -> Icons.Default.Movie
-                        VideoSourceTab.OPENLIST -> Icons.Default.LiveTv
-                        VideoSourceTab.LOCAL -> Icons.Default.VideoLibrary
-                    }
-                    Surface(
-                        onClick = { onSelectSource(tab) },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selected) tokens.secondary.copy(alpha = 0.18f) else Color.Transparent,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("video_source_tab_${tab.name.lowercase()}")
-                    ) {
-                        Row(
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(ObsidianSurface)
+                        .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                        .padding(4.dp)
+                        .testTag("video_source_tabs"),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    VideoSourceTab.entries.forEach { tab ->
+                        val selected = videoHubState.activeSource == tab
+                        val badgeCount = when (tab) {
+                            VideoSourceTab.JELLYFIN -> videoHubState.jellyfinItems.size.takeIf { it > 0 }
+                            VideoSourceTab.OPENLIST -> indexStatus.indexedCount.takeIf { it > 0 }
+                            VideoSourceTab.LOCAL -> localVideos.size.takeIf { it > 0 }
+                        }
+                        val icon = when (tab) {
+                            VideoSourceTab.JELLYFIN -> Icons.Default.Movie
+                            VideoSourceTab.OPENLIST -> Icons.Default.LiveTv
+                            VideoSourceTab.LOCAL -> Icons.Default.VideoLibrary
+                        }
+                        Surface(
+                            onClick = { onSelectSource(tab) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) tokens.secondary.copy(alpha = 0.18f) else Color.Transparent,
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
+                                .weight(1f)
+                                .testTag("video_source_tab_${tab.name.lowercase()}")
                         ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = null,
-                                tint = if (selected) tokens.secondary else TextSecondary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = when (tab) {
-                                    VideoSourceTab.JELLYFIN -> "Jellyfin"
-                                    VideoSourceTab.OPENLIST -> "网盘"
-                                    VideoSourceTab.LOCAL -> "本地"
-                                } + (badgeCount?.let { " $it" }.orEmpty()),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                color = if (selected) tokens.secondary else TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = null,
+                                    tint = if (selected) tokens.secondary else TextSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    text = when (tab) {
+                                        VideoSourceTab.JELLYFIN -> "Jellyfin"
+                                        VideoSourceTab.OPENLIST -> "网盘"
+                                        VideoSourceTab.LOCAL -> "本地"
+                                    } + (badgeCount?.let { " $it" }.orEmpty()),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) tokens.secondary else TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
+                }
+
+                IconButton(
+                    onClick = onToggleVideoGridLayout,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ObsidianSurface)
+                        .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                        .testTag("video_layout_toggle_btn")
+                ) {
+                    Icon(
+                        imageVector = if (videoGridLayout) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
+                        contentDescription = if (videoGridLayout) "切换列表视图" else "切换网格海报视图",
+                        tint = tokens.secondary,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -298,6 +324,7 @@ fun VideoHubScreen(
             VideoSourceTab.JELLYFIN -> JellyfinVideoSourcePane(
                 videoHubState = videoHubState,
                 jellyfinConfig = jellyfinConfig,
+                isGridLayout = videoGridLayout,
                 hubHeader = hubHeader,
                 onRefresh = onRefreshJellyfin,
                 onSelectLibrary = onSelectJellyfinLibrary,
@@ -315,6 +342,7 @@ fun VideoHubScreen(
                 indexStatus = indexStatus,
                 activeServer = activeOpenListServer,
                 cachedSongs = cachedSongs,
+                isGridLayout = videoGridLayout,
                 hubHeader = hubHeader,
                 onQueryChange = onOpenListQueryChange,
                 onSearchSubmit = onOpenListSearchSubmit,
@@ -332,6 +360,7 @@ fun VideoHubScreen(
             VideoSourceTab.LOCAL -> LocalVideoSourcePane(
                 localVideos = localVideos,
                 searchQuery = videoHubState.localSearchQuery,
+                isGridLayout = videoGridLayout,
                 hubHeader = hubHeader,
                 onSearchChange = onLocalSearchChange,
                 onPickVideos = { openVideosLauncher.launch(arrayOf("video/*")) },
@@ -473,6 +502,7 @@ private fun ContinueWatchingCard(
 private fun JellyfinVideoSourcePane(
     videoHubState: VideoHubUiState,
     jellyfinConfig: JellyfinConfig,
+    isGridLayout: Boolean,
     hubHeader: @Composable () -> Unit,
     onRefresh: () -> Unit,
     onSelectLibrary: (String?) -> Unit,
@@ -698,32 +728,110 @@ private fun JellyfinVideoSourcePane(
             }
         }
         else -> {
-            BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-                val columns = when {
-                    maxWidth >= 900.dp -> 5
-                    maxWidth >= 640.dp -> 4
-                    maxWidth >= 420.dp -> 3
-                    else -> 2
+            if (isGridLayout) {
+                BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+                    val columns = when {
+                        maxWidth >= 900.dp -> 5
+                        maxWidth >= 640.dp -> 4
+                        maxWidth >= 420.dp -> 3
+                        else -> 2
+                    }
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(columns),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(bottom = 84.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        item(key = "hub_header", span = { GridItemSpan(maxLineSpan) }) { hubHeader() }
+                        if (videoHubState.jellyfinSearchQuery.isNotBlank()) {
+                            item(key = "search_chip", span = { GridItemSpan(maxLineSpan) }) { activeSearchChip() }
+                        }
+                        items(videoHubState.jellyfinItems, key = { it.id }) { item ->
+                            JellyfinVideoPosterCard(
+                                item = item,
+                                onClick = {
+                                    if (item.isSeries) onOpenSeries(item)
+                                    else onPlayVideo(item, videoHubState.jellyfinItems)
+                                }
+                            )
+                        }
+                    }
                 }
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(columns),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+            } else {
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(bottom = 84.dp),
-                    modifier = Modifier.fillMaxSize()
+                    modifier = modifier.fillMaxSize()
                 ) {
-                    item(key = "hub_header", span = { GridItemSpan(maxLineSpan) }) { hubHeader() }
+                    item(key = "hub_header") { hubHeader() }
                     if (videoHubState.jellyfinSearchQuery.isNotBlank()) {
-                        item(key = "search_chip", span = { GridItemSpan(maxLineSpan) }) { activeSearchChip() }
+                        item(key = "search_chip") { activeSearchChip() }
                     }
                     items(videoHubState.jellyfinItems, key = { it.id }) { item ->
-                        JellyfinVideoPosterCard(
-                            item = item,
-                            onClick = {
-                                if (item.isSeries) onOpenSeries(item)
-                                else onPlayVideo(item, videoHubState.jellyfinItems)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(ObsidianSurface)
+                                .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                                .clickable {
+                                    if (item.isSeries) onOpenSeries(item)
+                                    else onPlayVideo(item, videoHubState.jellyfinItems)
+                                }
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(56.dp)
+                                    .height(78.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(ObsidianSurfaceElevated),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (!item.imageUrl.isNullOrBlank()) {
+                                    AsyncImage(
+                                        model = item.imageUrl,
+                                        contentDescription = item.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Icon(Icons.Default.Movie, contentDescription = null, tint = TextMuted, modifier = Modifier.size(24.dp))
+                                }
                             }
-                        )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    text = item.displaySubtitle.ifBlank { if (item.isSeries) "剧集" else "影片" },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (item.overview.isNotBlank()) {
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        text = item.overview,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextMuted,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Icon(Icons.Default.PlayArrow, contentDescription = "观看", tint = ElectricCyan)
+                        }
                     }
                 }
             }
@@ -840,6 +948,7 @@ private fun OpenListCinemaSourcePane(
     indexStatus: LibraryIndexStatus,
     activeServer: MediaServerEntity?,
     cachedSongs: List<CachedSongEntity>,
+    isGridLayout: Boolean,
     hubHeader: @Composable () -> Unit,
     onQueryChange: (String) -> Unit,
     onSearchSubmit: () -> Unit,
@@ -879,15 +988,9 @@ private fun OpenListCinemaSourcePane(
         }
     }
 
-    LazyColumn(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(bottom = 84.dp),
-        modifier = modifier.fillMaxSize()
-    ) {
-        item(key = "hub_header") { hubHeader() }
-
-        if (discoverState.searchQuery.isNotBlank()) {
-            item(key = "openlist_search_chip") {
+    val filterControlsHeader: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (discoverState.searchQuery.isNotBlank()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -911,9 +1014,7 @@ private fun OpenListCinemaSourcePane(
                     }
                 }
             }
-        }
 
-        item(key = "openlist_filters") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -940,10 +1041,8 @@ private fun OpenListCinemaSourcePane(
                     Icon(Icons.Default.Refresh, contentDescription = "刷新网盘索引", tint = ElectricCyan)
                 }
             }
-        }
 
-        if (discoverState.isBrowseMode && discoverState.currentBrowsePath != "/") {
-            item(key = "openlist_up_dir") {
+            if (discoverState.isBrowseMode && discoverState.currentBrowsePath != "/") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -961,25 +1060,35 @@ private fun OpenListCinemaSourcePane(
                 }
             }
         }
+    }
 
-        if (discoverState.isLoading) {
-            item(key = "openlist_loading") {
-                Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = ElectricCyan)
+    if (discoverState.isLoading || filteredItems.isEmpty() || !isGridLayout) {
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 84.dp),
+            modifier = modifier.fillMaxSize()
+        ) {
+            item(key = "hub_header") { hubHeader() }
+            item(key = "openlist_controls") { filterControlsHeader() }
+
+            if (discoverState.isLoading) {
+                item(key = "openlist_loading") {
+                    Box(modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = ElectricCyan)
+                    }
                 }
-            }
-        } else if (filteredItems.isEmpty()) {
-            item(key = "openlist_empty") {
-                EmptySourceCard(
-                    title = "未找到匹配的视频",
-                    description = discoverState.error ?: "试试调整搜索关键词，或刷新 OpenList/WebDAV 媒体索引。",
-                    actionLabel = "刷新索引",
-                    onAction = onRebuildIndex,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        } else {
-            items(filteredItems, key = { "${it.serverId}:${it.remotePath}" }) { item ->
+            } else if (filteredItems.isEmpty()) {
+                item(key = "openlist_empty") {
+                    EmptySourceCard(
+                        title = "未找到匹配的视频",
+                        description = discoverState.error ?: "试试调整搜索关键词，或刷新 OpenList/WebDAV 媒体索引。",
+                        actionLabel = "刷新索引",
+                        onAction = onRebuildIndex,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            } else {
+                items(filteredItems, key = { "${it.serverId}:${it.remotePath}" }) { item ->
                     val cached = cachedByPath["${item.serverId}:${item.remotePath}"]
                     val isCached = cached?.downloadStatus == DownloadStatus.COMPLETED.name
                     val isDownloading = cached?.downloadStatus == DownloadStatus.DOWNLOADING.name ||
@@ -1060,6 +1169,131 @@ private fun OpenListCinemaSourcePane(
                             }
                         }
                     }
+                }
+            }
+        }
+    } else {
+        // TV-grade multi-column 16:9 card wall for OpenList / WebDAV
+        BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+            val columns = when {
+                maxWidth >= 960.dp -> 4
+                maxWidth >= 640.dp -> 3
+                else -> 2
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(bottom = 84.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                item(key = "hub_header", span = { GridItemSpan(maxLineSpan) }) { hubHeader() }
+                item(key = "openlist_controls", span = { GridItemSpan(maxLineSpan) }) { filterControlsHeader() }
+                items(filteredItems, key = { "${it.serverId}:${it.remotePath}" }) { item ->
+                    val cached = cachedByPath["${item.serverId}:${item.remotePath}"]
+                    val isCached = cached?.downloadStatus == DownloadStatus.COMPLETED.name
+                    val isDownloading = cached?.downloadStatus == DownloadStatus.DOWNLOADING.name ||
+                        cached?.downloadStatus == DownloadStatus.QUEUED.name
+                    val accentColor = if (item.isDirectory) SpotlightGold else ElectricCyan
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(ObsidianSurface)
+                            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                            .clickable {
+                                if (item.isDirectory) onBrowseFolder(item.remotePath)
+                                else onStreamVideo(item, filteredItems)
+                            }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f)
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(accentColor.copy(alpha = 0.22f), ObsidianSurfaceElevated)
+                                    )
+                                )
+                        ) {
+                            Icon(
+                                imageVector = if (item.isDirectory) Icons.Default.Folder else Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                tint = accentColor,
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .size(34.dp)
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color.Black.copy(alpha = 0.62f),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(6.dp)
+                            ) {
+                                Text(
+                                    text = when {
+                                        item.isDirectory -> "目录"
+                                        isCached -> "已缓存"
+                                        isDownloading -> "缓存 ${cached?.downloadProgress ?: 0}%"
+                                        else -> "网盘秒播"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isCached) EmeraldReady else accentColor,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                            if (!item.isDirectory) {
+                                IconButton(
+                                    onClick = { onCacheVideo(item) },
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .testTag("openlist_video_cache_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isCached) Icons.Default.DownloadDone else Icons.Default.CloudDownload,
+                                        contentDescription = if (isCached) "已离线缓存" else "离线缓存到本地",
+                                        tint = if (isCached) EmeraldReady else Color.White.copy(alpha = 0.9f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            if (!item.isDirectory && item.sizeBytes > 0L) {
+                                Text(
+                                    text = MediaFileParser.formatFileSize(item.sizeBytes),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                            Text(
+                                text = if (item.isDirectory) item.name else item.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = if (item.isDirectory) {
+                                    "文件夹 · 点击进入"
+                                } else {
+                                    item.artist.takeIf { it.isNotBlank() && it != "未知歌手" } ?: "OpenList / WebDAV"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -1069,6 +1303,7 @@ private fun OpenListCinemaSourcePane(
 private fun LocalVideoSourcePane(
     localVideos: List<LocalVideoEntity>,
     searchQuery: String,
+    isGridLayout: Boolean,
     hubHeader: @Composable () -> Unit,
     onSearchChange: (String) -> Unit,
     onPickVideos: () -> Unit,
@@ -1083,14 +1318,8 @@ private fun LocalVideoSourcePane(
         else localVideos.filter { it.title.lowercase().contains(q) || it.folderName.lowercase().contains(q) }
     }
 
-    LazyColumn(
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        contentPadding = PaddingValues(bottom = 84.dp),
-        modifier = modifier.fillMaxSize()
-    ) {
-        item(key = "hub_header") { hubHeader() }
-
-        item(key = "local_import_actions") {
+    val localControlsHeader: @Composable () -> Unit = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1119,10 +1348,8 @@ private fun LocalVideoSourcePane(
                     Text("导入视频目录", color = TextPrimary, maxLines = 1)
                 }
             }
-        }
 
-        if (searchQuery.isNotBlank()) {
-            item(key = "local_search_chip") {
+            if (searchQuery.isNotBlank()) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1147,23 +1374,33 @@ private fun LocalVideoSourcePane(
                 }
             }
         }
+    }
 
-        if (filtered.isEmpty()) {
-            item(key = "local_empty") {
-                EmptySourceCard(
-                    title = if (localVideos.isEmpty()) "尚未导入本地视频" else "没有匹配的本地视频",
-                    description = if (localVideos.isEmpty()) {
-                        "通过系统安全文件选择器导入单个视频或整个目录（零存储权限），自动记忆播放进度并支持挂载本地 SRT/ASS/LRC 字幕。"
-                    } else {
-                        "尝试清空关键词查看全部 ${localVideos.size} 个已导入视频。"
-                    },
-                    actionLabel = if (localVideos.isEmpty()) "选择本地视频" else "清空搜索",
-                    onAction = if (localVideos.isEmpty()) onPickVideos else { { onSearchChange("") } },
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-        } else {
-            items(filtered, key = { it.id }) { video ->
+    if (filtered.isEmpty() || !isGridLayout) {
+        LazyColumn(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(bottom = 84.dp),
+            modifier = modifier.fillMaxSize()
+        ) {
+            item(key = "hub_header") { hubHeader() }
+            item(key = "local_controls") { localControlsHeader() }
+
+            if (filtered.isEmpty()) {
+                item(key = "local_empty") {
+                    EmptySourceCard(
+                        title = if (localVideos.isEmpty()) "尚未导入本地视频" else "没有匹配的本地视频",
+                        description = if (localVideos.isEmpty()) {
+                            "通过系统安全文件选择器导入单个视频或整个目录（零存储权限），自动记忆播放进度并支持挂载本地 SRT/ASS/LRC 字幕。"
+                        } else {
+                            "尝试清空关键词查看全部 ${localVideos.size} 个已导入视频。"
+                        },
+                        actionLabel = if (localVideos.isEmpty()) "选择本地视频" else "清空搜索",
+                        onAction = if (localVideos.isEmpty()) onPickVideos else { { onSearchChange("") } },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            } else {
+                items(filtered, key = { it.id }) { video ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1212,6 +1449,111 @@ private fun LocalVideoSourcePane(
                         }
                         IconButton(onClick = { onDeleteVideo(video.id) }) {
                             Icon(Icons.Default.DeleteOutline, contentDescription = "移除记录", tint = TextMuted, modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+            val columns = when {
+                maxWidth >= 960.dp -> 4
+                maxWidth >= 640.dp -> 3
+                else -> 2
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(bottom = 84.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                item(key = "hub_header", span = { GridItemSpan(maxLineSpan) }) { hubHeader() }
+                item(key = "local_controls", span = { GridItemSpan(maxLineSpan) }) { localControlsHeader() }
+                items(filtered, key = { it.id }) { video ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(ObsidianSurface)
+                            .border(1.dp, ObsidianBorder, RoundedCornerShape(14.dp))
+                            .clickable { onPlayVideo(video, filtered) }
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f)
+                                .background(
+                                    Brush.linearGradient(
+                                        listOf(EmeraldReady.copy(alpha = 0.22f), ObsidianSurfaceElevated)
+                                    )
+                                )
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VideoFile,
+                                contentDescription = null,
+                                tint = EmeraldReady,
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .size(34.dp)
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color.Black.copy(alpha = 0.62f),
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(6.dp)
+                            ) {
+                                Text(
+                                    text = if (!video.subtitleUri.isNullOrBlank()) "本地 · 有字幕" else "本地视频",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldReady,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { onDeleteVideo(video.id) },
+                                modifier = Modifier.align(Alignment.TopEnd)
+                            ) {
+                                Icon(
+                                    Icons.Default.DeleteOutline,
+                                    contentDescription = "移除记录",
+                                    tint = Color.White.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            if (video.durationMs > 0L) {
+                                Text(
+                                    text = MediaFileParser.formatDurationMs(video.durationMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.9f),
+                                    modifier = Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(horizontal = 8.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                            Text(
+                                text = video.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = buildList {
+                                    add(video.folderName)
+                                    if (video.sizeBytes > 0L) add(MediaFileParser.formatFileSize(video.sizeBytes))
+                                }.joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }

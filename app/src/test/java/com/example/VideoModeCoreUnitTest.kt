@@ -147,4 +147,55 @@ class VideoModeCoreUnitTest {
         val badPatch = JSONObject().put("light", JSONObject().put("accent", "not-a-color"))
         assertTrue(StylePackManager.mergeStylePackPatch(base, badPatch).isFailure)
     }
+
+    @Test
+    fun sidebarDisplayMode_cyclesAndParsesSafely() {
+        val m1 = com.example.data.model.SidebarDisplayMode.EXPANDED
+        val m2 = m1.next()
+        val m3 = m2.next()
+        assertEquals(com.example.data.model.SidebarDisplayMode.COMPACT, m2)
+        assertEquals(com.example.data.model.SidebarDisplayMode.HIDDEN, m3)
+        assertEquals(com.example.data.model.SidebarDisplayMode.EXPANDED, m3.next())
+        assertEquals(com.example.data.model.SidebarDisplayMode.HIDDEN, com.example.data.model.SidebarDisplayMode.fromStorage("hidden"))
+        assertEquals(com.example.data.model.SidebarDisplayMode.EXPANDED, com.example.data.model.SidebarDisplayMode.fromStorage(null))
+    }
+
+    @Test
+    fun searchHistoryCodec_dedupsCapsAndRemovesEntries() {
+        var json = "[]"
+        json = com.example.data.model.SearchHistoryCodec.addQuery(json, "周杰伦")
+        json = com.example.data.model.SearchHistoryCodec.addQuery(json, "Beyond")
+        json = com.example.data.model.SearchHistoryCodec.addQuery(json, "周杰伦")
+        assertEquals(listOf("周杰伦", "Beyond"), com.example.data.model.SearchHistoryCodec.decode(json))
+
+        json = com.example.data.model.SearchHistoryCodec.removeQuery(json, "beyond")
+        assertEquals(listOf("周杰伦"), com.example.data.model.SearchHistoryCodec.decode(json))
+
+        for (i in 1..20) {
+            json = com.example.data.model.SearchHistoryCodec.addQuery(json, "词条$i")
+        }
+        assertEquals(15, com.example.data.model.SearchHistoryCodec.decode(json).size)
+        assertEquals("词条20", com.example.data.model.SearchHistoryCodec.decode(json).first())
+    }
+
+    @Test
+    fun dynamicIslandBridge_detectsRomFamiliesAndFormatsShortCriticalText() {
+        val oppo = com.example.player.DynamicIslandBridge.detectRomInfo("OnePlus", "OnePlus", 36)
+        assertTrue(oppo.romFamily.contains("ColorOS"))
+        assertTrue(oppo.supportsNativeLiveUpdates)
+
+        val xiaomi = com.example.player.DynamicIslandBridge.detectRomInfo("Xiaomi", "Redmi", 35)
+        assertTrue(xiaomi.romFamily.contains("HyperOS"))
+        assertFalse(xiaomi.supportsNativeLiveUpdates)
+
+        val shortText = com.example.player.DynamicIslandBridge.formatShortCriticalText(
+            lyricLine = "这是一句非常长非常长需要被优雅截断的实时同步歌词文本",
+            title = "默认标题"
+        )
+        assertTrue(shortText.length <= 14)
+        assertTrue(shortText.endsWith("…"))
+
+        val fallback = com.example.player.DynamicIslandBridge.formatShortCriticalText(null, "晴天")
+        assertEquals("晴天", fallback)
+    }
 }

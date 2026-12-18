@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -701,15 +702,15 @@ fun VideoFullscreenStage(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = ObsidianSurface.copy(alpha = 0.9f),
-                        modifier = Modifier.border(1.dp, ElectricCyan.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
+                        color = VideoHudSurface,
+                        modifier = Modifier.border(1.dp, VideoHudAccent.copy(alpha = 0.7f), RoundedCornerShape(999.dp))
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Icon(Icons.Default.FastForward, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.FastForward, contentDescription = null, tint = VideoHudAccent, modifier = Modifier.size(18.dp))
                             Text("2.0x 倍速快进中", style = MaterialTheme.typography.labelLarge, color = Color.White, fontWeight = FontWeight.Bold)
                         }
                     }
@@ -795,9 +796,9 @@ fun VideoFullscreenStage(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = ObsidianSurface.copy(alpha = 0.92f),
+                        color = VideoHudSurface,
                         modifier = Modifier
-                            .border(1.dp, ElectricCyan.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
+                            .border(1.dp, VideoHudAccent.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                             .testTag("video_resume_banner")
                     ) {
                         Row(
@@ -813,18 +814,18 @@ fun VideoFullscreenStage(
                             Surface(
                                 onClick = onRestartFromBeginning,
                                 shape = RoundedCornerShape(8.dp),
-                                color = ElectricCyan.copy(alpha = 0.2f)
+                                color = VideoHudAccent.copy(alpha = 0.22f)
                             ) {
                                 Text(
                                     text = "从头播放",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = ElectricCyan,
+                                    color = VideoHudAccent,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                                 )
                             }
                             IconButton(onClick = onDismissResumeNotice) {
-                                Icon(Icons.Default.Close, contentDescription = "关闭续播提示", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.Close, contentDescription = "关闭续播提示", tint = Color.White.copy(alpha = 0.72f), modifier = Modifier.size(16.dp))
                             }
                         }
                     }
@@ -837,12 +838,13 @@ fun VideoFullscreenStage(
                     exit = fadeOut(),
                     modifier = Modifier
                         .align(Alignment.CenterStart)
+                        .displayCutoutPadding()
                         .padding(start = 20.dp)
                 ) {
                     Surface(
                         shape = CircleShape,
-                        color = ObsidianSurface.copy(alpha = 0.88f),
-                        modifier = Modifier.border(1.dp, ElectricCyan.copy(alpha = 0.6f), CircleShape)
+                        color = VideoHudSurface,
+                        modifier = Modifier.border(1.dp, VideoHudAccent.copy(alpha = 0.6f), CircleShape)
                     ) {
                         IconButton(
                             onClick = {
@@ -855,7 +857,7 @@ fun VideoFullscreenStage(
                             Icon(
                                 imageVector = Icons.Default.Lock,
                                 contentDescription = "解除屏幕锁定",
-                                tint = ElectricCyan,
+                                tint = VideoHudAccent,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -872,9 +874,10 @@ fun VideoFullscreenStage(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.82f), Color.Transparent)))
+                            .background(Brush.verticalGradient(listOf(Color.Black.copy(alpha = 0.80f), Color.Transparent)))
                             .statusBarsPadding()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .displayCutoutPadding()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -912,18 +915,11 @@ fun VideoFullscreenStage(
                             }
                         }
 
-                        // Right: One-tap 观影 | K歌 Sub-Mode Pill + Orientation + Lock + Drawer
+                        // Right: Clean minimal Orientation + Lock (+ KTV Queue Drawer in KTV mode only; Cinema/KTV switcher stays on Home)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            VideoSubModeTogglePill(
-                                currentSubMode = videoSubMode,
-                                onSwitch = onSwitchVideoSubMode,
-                                compact = !isWide,
-                                modifier = Modifier.testTag("stage_submode_toggle")
-                            )
-
                             IconButton(
                                 onClick = {
                                     activity?.requestedOrientation = if (isLandscape) {
@@ -970,8 +966,10 @@ fun VideoFullscreenStage(
                                         }
                                     },
                                     shape = RoundedCornerShape(999.dp),
-                                    color = if (activeDrawer == FullscreenSideDrawer.KTV_QUEUE) NeonMagenta else ObsidianSurface.copy(alpha = 0.8f),
-                                    modifier = Modifier.testTag("stage_queue_drawer_btn")
+                                    color = if (activeDrawer == FullscreenSideDrawer.KTV_QUEUE) NeonMagenta else VideoHudSurface,
+                                    modifier = Modifier
+                                        .border(0.5.dp, VideoHudBorder, RoundedCornerShape(999.dp))
+                                        .testTag("stage_queue_drawer_btn")
                                 ) {
                                     Row(
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
@@ -987,7 +985,7 @@ fun VideoFullscreenStage(
                     }
                 }
 
-                // Bottom Floating Translucent Dock (adapts cleanly to Cinema vs KTV)
+                // Bottom Floating Unified Dark Translucent Dock (theme-isolated so Daylight theme never turns pills white)
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showHud && !isLocked,
                     enter = fadeIn(),
@@ -997,8 +995,9 @@ fun VideoFullscreenStage(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.90f))))
+                            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f))))
                             .navigationBarsPadding()
+                            .displayCutoutPadding()
                             .padding(horizontal = 14.dp, vertical = 8.dp)
                     ) {
                         // Inline Speed Picker Strip (Cinema)
@@ -1018,19 +1017,19 @@ fun VideoFullscreenStage(
                                             showSpeedRow = false
                                         },
                                         shape = RoundedCornerShape(999.dp),
-                                        color = if (selected) ElectricCyan else ObsidianSurface.copy(alpha = 0.88f),
+                                        color = if (selected) VideoHudAccent else VideoHudSurface,
                                         modifier = Modifier.border(
-                                            1.dp,
-                                            if (selected) ElectricCyan else Color.White.copy(alpha = 0.16f),
+                                            0.5.dp,
+                                            if (selected) VideoHudAccent else VideoHudBorder,
                                             RoundedCornerShape(999.dp)
                                         )
                                     ) {
                                         Text(
                                             text = formatVideoSpeedLabel(spd),
                                             style = MaterialTheme.typography.labelLarge,
-                                            color = if (selected) ObsidianBg else Color.White,
+                                            color = if (selected) Color(0xFF0A1014) else Color.White,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
                                         )
                                     }
                                 }
@@ -1039,7 +1038,7 @@ fun VideoFullscreenStage(
 
                         // Progress Slider
                         if (hasActiveVideoSurface && playerState.durationMs > 0L) {
-                            val accentColor = if (isCinema) ElectricCyan else NeonMagenta
+                            val accentColor = if (isCinema) VideoHudAccent else NeonMagenta
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically
@@ -1047,37 +1046,37 @@ fun VideoFullscreenStage(
                                 Text(
                                     text = MediaFileParser.formatDurationMs(playerState.positionMs),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.85f)
+                                    color = Color.White.copy(alpha = 0.88f)
                                 )
                                 Slider(
                                     value = playerState.positionMs.toFloat().coerceIn(0f, playerState.durationMs.toFloat().coerceAtLeast(1f)),
                                     onValueChange = { onSeek(it.toLong()) },
                                     valueRange = 0f..playerState.durationMs.toFloat().coerceAtLeast(1f),
                                     colors = SliderDefaults.colors(
-                                        thumbColor = accentColor,
+                                        thumbColor = Color.White,
                                         activeTrackColor = accentColor,
-                                        inactiveTrackColor = Color.White.copy(alpha = 0.25f)
+                                        inactiveTrackColor = Color.White.copy(alpha = 0.24f)
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(30.dp)
+                                        .height(28.dp)
                                         .padding(horizontal = 8.dp)
                                 )
                                 Text(
                                     text = MediaFileParser.formatDurationMs(playerState.durationMs),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.85f)
+                                    color = Color.White.copy(alpha = 0.88f)
                                 )
                             }
                         }
 
-                        // Action Controls Row
+                        // Unified Minimal Dark Action Bar
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             if (isCinema) {
                                 if (videoHubState.activePlaylist.size > 1) {
@@ -1089,7 +1088,8 @@ fun VideoFullscreenStage(
                                     Icon(
                                         imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                         contentDescription = "播放或暂停",
-                                        tint = ElectricCyan
+                                        tint = Color.White,
+                                        modifier = Modifier.size(26.dp)
                                     )
                                 }
                                 if (videoHubState.activePlaylist.size > 1) {
@@ -1098,17 +1098,21 @@ fun VideoFullscreenStage(
                                     }
                                 }
 
+                                Spacer(Modifier.width(4.dp))
+
                                 VideoDockPill(
                                     icon = Icons.Default.Speed,
                                     label = formatVideoSpeedLabel(playerState.playbackSpeed),
-                                    tint = if (abs(playerState.playbackSpeed - 1.0f) > 0.04f) ElectricCyan else Color.White,
+                                    tint = if (abs(playerState.playbackSpeed - 1.0f) > 0.04f) VideoHudAccent else Color.White,
+                                    active = showSpeedRow || abs(playerState.playbackSpeed - 1.0f) > 0.04f,
                                     onClick = { showSpeedRow = !showSpeedRow },
                                     tag = "stage_speed_btn"
                                 )
                                 VideoDockPill(
                                     icon = Icons.Default.Subtitles,
                                     label = "音轨/字幕",
-                                    tint = if (playerState.subtitleTracks.any { it.isSelected } || subtitleCues.isNotEmpty()) EmeraldReady else Color.White,
+                                    tint = if (playerState.subtitleTracks.any { it.isSelected } || subtitleCues.isNotEmpty()) VideoHudAccent else Color.White,
+                                    active = activeDrawer == FullscreenSideDrawer.TRACKS_AND_SUBTITLES,
                                     onClick = {
                                         activeDrawer = if (activeDrawer == FullscreenSideDrawer.TRACKS_AND_SUBTITLES) {
                                             FullscreenSideDrawer.NONE
@@ -1129,7 +1133,8 @@ fun VideoFullscreenStage(
                                     VideoDockPill(
                                         icon = Icons.Default.PlaylistPlay,
                                         label = "选集 (${videoHubState.activePlaylist.size})",
-                                        tint = ElectricCyan,
+                                        tint = Color.White,
+                                        active = activeDrawer == FullscreenSideDrawer.CINEMA_PLAYLIST,
                                         onClick = {
                                             activeDrawer = if (activeDrawer == FullscreenSideDrawer.CINEMA_PLAYLIST) {
                                                 FullscreenSideDrawer.NONE
@@ -1147,8 +1152,8 @@ fun VideoFullscreenStage(
                                 ) {
                                     VideoDockPill(
                                         icon = Icons.Default.CloudDownload,
-                                        label = "离线缓存",
-                                        tint = SpotlightGold,
+                                        label = "缓存",
+                                        tint = Color.White,
                                         onClick = onCacheCurrentOpenListVideo,
                                         tag = "stage_cache_video_btn"
                                     )
@@ -1156,17 +1161,19 @@ fun VideoFullscreenStage(
                                 VideoDockPill(
                                     icon = Icons.Default.Mic,
                                     label = if (voiceStatus.state == VoiceEngineState.LISTENING) "聆听中" else "语音",
-                                    tint = if (voiceStatus.state == VoiceEngineState.LISTENING) ElectricCyan else Color.White,
+                                    tint = if (voiceStatus.state == VoiceEngineState.LISTENING) VideoHudAccent else Color.White,
+                                    active = voiceStatus.state == VoiceEngineState.LISTENING,
                                     onClick = onVoiceClick,
                                     tag = "stage_voice_btn"
                                 )
                             } else {
-                                // KTV Sub-Mode Bottom Dock
+                                // KTV Sub-Mode Bottom Dock (unified dark translucent)
                                 IconButton(onClick = onTogglePlayPause, modifier = Modifier.testTag("stage_play_pause_btn")) {
                                     Icon(
                                         imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                         contentDescription = "播停",
-                                        tint = NeonMagenta
+                                        tint = Color.White,
+                                        modifier = Modifier.size(26.dp)
                                     )
                                 }
                                 IconButton(onClick = onSkipNext, modifier = Modifier.testTag("stage_next_btn")) {
@@ -1179,13 +1186,13 @@ fun VideoFullscreenStage(
                                     Icon(
                                         imageVector = if (playerState.isRepeatOne) Icons.Default.RepeatOne else Icons.Default.Repeat,
                                         contentDescription = "单曲循环",
-                                        tint = if (playerState.isRepeatOne) EmeraldReady else Color.White.copy(alpha = 0.75f)
+                                        tint = if (playerState.isRepeatOne) VideoHudAccent else Color.White.copy(alpha = 0.78f)
                                     )
                                 }
                                 VideoDockPill(
                                     icon = Icons.Default.RecordVoiceOver,
                                     label = playerState.activeAudioLabel.take(8),
-                                    tint = ElectricCyan,
+                                    tint = VideoHudAccent,
                                     onClick = onToggleVocal,
                                     tag = "stage_vocal_btn"
                                 )
@@ -1199,7 +1206,7 @@ fun VideoFullscreenStage(
                                 VideoDockPill(
                                     icon = Icons.Default.Subtitles,
                                     label = if (subtitleCues.isNotEmpty()) "字幕" else "挂字幕",
-                                    tint = if (subtitleCues.isNotEmpty()) EmeraldReady else Color.White,
+                                    tint = if (subtitleCues.isNotEmpty()) VideoHudAccent else Color.White,
                                     onClick = onOpenSubtitles,
                                     tag = "stage_subtitle_btn"
                                 )
@@ -1207,13 +1214,14 @@ fun VideoFullscreenStage(
                                     icon = Icons.Default.Mic,
                                     label = if (voiceStatus.state == VoiceEngineState.LISTENING) "聆听中" else "语音",
                                     tint = if (voiceStatus.state == VoiceEngineState.LISTENING) NeonMagenta else Color.White,
+                                    active = voiceStatus.state == VoiceEngineState.LISTENING,
                                     onClick = onVoiceClick,
                                     tag = "stage_voice_btn"
                                 )
                                 VideoDockPill(
                                     icon = Icons.Default.GraphicEq,
-                                    label = "日志/AI",
-                                    tint = TextSecondary,
+                                    label = "AI",
+                                    tint = Color.White.copy(alpha = 0.85f),
                                     onClick = onOpenAiConsole,
                                     tag = "stage_ai_console_btn"
                                 )
@@ -1360,24 +1368,34 @@ fun VideoSubModeTogglePill(
     }
 }
 
+private val VideoHudSurface = Color(0x9E12151B)
+private val VideoHudSurfaceActive = Color(0xCC1E2630)
+private val VideoHudBorder = Color.White.copy(alpha = 0.14f)
+private val VideoHudAccent = Color(0xFF56D8CC)
+
 @Composable
 private fun VideoDockPill(
     icon: ImageVector,
     label: String,
     tint: Color,
+    active: Boolean = false,
     onClick: () -> Unit,
     tag: String
 ) {
     Surface(
         onClick = onClick,
-        shape = RoundedCornerShape(999.dp),
-        color = ObsidianSurface.copy(alpha = 0.84f),
+        shape = RoundedCornerShape(10.dp),
+        color = if (active) VideoHudSurfaceActive else VideoHudSurface,
         modifier = Modifier
-            .border(0.5.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
+            .border(
+                0.5.dp,
+                if (active) VideoHudAccent.copy(alpha = 0.55f) else VideoHudBorder,
+                RoundedCornerShape(10.dp)
+            )
             .testTag(tag)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {

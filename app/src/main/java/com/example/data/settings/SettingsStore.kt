@@ -13,6 +13,7 @@ import com.example.data.model.AppMode
 import com.example.data.model.AppSettings
 import com.example.data.model.JellyfinConfig
 import com.example.data.model.MusicPlaybackSchedule
+import com.example.data.model.SidebarDisplayMode
 import com.example.data.model.VideoSubMode
 import com.example.ui.theme.StylePackManager
 import com.example.ui.theme.ThemeAppearanceMode
@@ -70,6 +71,11 @@ class SettingsStore(private val context: Context) {
         val MUSIC_SCHED_STOP_MIN = intPreferencesKey("music_sched_stop_min")
         val MUSIC_SCHED_REPEAT_DAILY = booleanPreferencesKey("music_sched_repeat_daily")
         val GITHUB_RELEASE_REPO = stringPreferencesKey("github_release_repo")
+        val SIDEBAR_DISPLAY_MODE = stringPreferencesKey("sidebar_display_mode")
+        val VIDEO_GRID_LAYOUT = booleanPreferencesKey("video_grid_layout")
+        val SEARCH_HISTORY_JSON = stringPreferencesKey("search_history_json")
+        val DYNAMIC_ISLAND_ENABLED = booleanPreferencesKey("dynamic_island_enabled")
+        val STATUS_BAR_LYRIC_ENABLED = booleanPreferencesKey("status_bar_lyric_enabled")
     }
 
     val settingsFlow: Flow<AppSettings> = context.ktvDataStore.data.map { prefs ->
@@ -130,7 +136,12 @@ class SettingsStore(private val context: Context) {
                 stopMinute = (prefs[Keys.MUSIC_SCHED_STOP_MIN] ?: 0).coerceIn(0, 59),
                 repeatDaily = prefs[Keys.MUSIC_SCHED_REPEAT_DAILY] ?: true
             ),
-            githubReleaseRepo = prefs[Keys.GITHUB_RELEASE_REPO].orEmpty().trim()
+            githubReleaseRepo = prefs[Keys.GITHUB_RELEASE_REPO].orEmpty().trim(),
+            sidebarDisplayMode = SidebarDisplayMode.fromStorage(prefs[Keys.SIDEBAR_DISPLAY_MODE]),
+            videoGridLayout = prefs[Keys.VIDEO_GRID_LAYOUT] ?: true,
+            searchHistoryJson = prefs[Keys.SEARCH_HISTORY_JSON] ?: "[]",
+            dynamicIslandEnabled = prefs[Keys.DYNAMIC_ISLAND_ENABLED] ?: true,
+            statusBarLyricEnabled = prefs[Keys.STATUS_BAR_LYRIC_ENABLED] ?: true
         )
     }
 
@@ -239,6 +250,26 @@ class SettingsStore(private val context: Context) {
         context.ktvDataStore.edit { it[Keys.GITHUB_RELEASE_REPO] = repoSlug.trim() }
     }
 
+    suspend fun updateSidebarDisplayMode(mode: SidebarDisplayMode) {
+        context.ktvDataStore.edit { it[Keys.SIDEBAR_DISPLAY_MODE] = mode.name }
+    }
+
+    suspend fun updateVideoGridLayout(isGrid: Boolean) {
+        context.ktvDataStore.edit { it[Keys.VIDEO_GRID_LAYOUT] = isGrid }
+    }
+
+    suspend fun updateSearchHistoryJson(json: String) {
+        context.ktvDataStore.edit { it[Keys.SEARCH_HISTORY_JSON] = json }
+    }
+
+    suspend fun updateDynamicIslandEnabled(enabled: Boolean) {
+        context.ktvDataStore.edit { it[Keys.DYNAMIC_ISLAND_ENABLED] = enabled }
+    }
+
+    suspend fun updateStatusBarLyricEnabled(enabled: Boolean) {
+        context.ktvDataStore.edit { it[Keys.STATUS_BAR_LYRIC_ENABLED] = enabled }
+    }
+
     suspend fun applyAllSettings(settings: AppSettings) {
         val jf = settings.jellyfinConfig
         val ai = settings.aiConfig
@@ -289,6 +320,11 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.MUSIC_SCHED_STOP_MIN] = sched.stopMinute.coerceIn(0, 59)
             prefs[Keys.MUSIC_SCHED_REPEAT_DAILY] = sched.repeatDaily
             prefs[Keys.GITHUB_RELEASE_REPO] = settings.githubReleaseRepo.trim()
+            prefs[Keys.SIDEBAR_DISPLAY_MODE] = settings.sidebarDisplayMode.name
+            prefs[Keys.VIDEO_GRID_LAYOUT] = settings.videoGridLayout
+            prefs[Keys.SEARCH_HISTORY_JSON] = settings.searchHistoryJson
+            prefs[Keys.DYNAMIC_ISLAND_ENABLED] = settings.dynamicIslandEnabled
+            prefs[Keys.STATUS_BAR_LYRIC_ENABLED] = settings.statusBarLyricEnabled
         }
     }
 }
