@@ -30,15 +30,26 @@ import NeonAuraCore
         if stale, let refreshed = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil) { var next = bookmarks; next[identifier] = refreshed; defaults.set(next, forKey: "NeonAuraLocalBookmarks") }
         if url.startAccessingSecurityScopedResource() { scopes[identifier] = url }; return url
     }
+    func importFolder(_ folderURL: URL) async throws -> [LocalVideoEntity] {
+        let scoped = folderURL.startAccessingSecurityScopedResource()
+        defer { if scoped { folderURL.stopAccessingSecurityScopedResource() } }
+        guard let enumerator = FileManager.default.enumerator(at: folderURL, includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey], options: [.skipsHiddenFiles]) else { return [] }
+        var urls: [URL] = []
+        while let fileURL = enumerator.nextObject() as? URL {
+            if MediaFileParser.isVideoFile(fileURL.lastPathComponent) { urls.append(fileURL) }
+        }
+        return try await importVideos(urls)
+    }
     func readSubtitle(_ url: URL) throws -> (text: String, format: String) { let scoped = url.startAccessingSecurityScopedResource(); defer { if scoped { url.stopAccessingSecurityScopedResource() } }; let text = try String(contentsOf: url, encoding: .utf8); return (text, url.pathExtension.lowercased()) }
 }
 struct LocalFilePicker: UIViewControllerRepresentable {
     var subtitlesOnly = false
+    var foldersOnly = false
     var onPick: ([URL]) -> Void
     var onCancel: () -> Void = {}
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let types: [UTType] = subtitlesOnly ? [.plainText, .text, .data] : [.movie, .video, .audiovisualContent]
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false); picker.allowsMultipleSelection = !subtitlesOnly; picker.delegate = context.coordinator; return picker
+        let types: [UTType] = foldersOnly ? [.folder] : subtitlesOnly ? [.plainText, .text, .data] : [.movie, .video, .audiovisualContent]
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: false); picker.allowsMultipleSelection = !subtitlesOnly && !foldersOnly; picker.delegate = context.coordinator; return picker
     }
     func updateUIViewController(_ view: UIDocumentPickerViewController, context: Context) {}
     func makeCoordinator() -> Coordinator { Coordinator(self) }

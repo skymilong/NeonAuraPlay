@@ -26,9 +26,23 @@ import NeonAuraCore
         let id = UUID(); generation = id; let request = SFSpeechAudioBufferRecognitionRequest(); request.shouldReportPartialResults = true; recognition = request
         let input = audio.inputNode, format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw NeonError.unavailable("麦克风音频格式不可用") }
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in request.append(buffer) }; tapInstalled = true
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            request.append(buffer)
+            if let channel = buffer.floatChannelData?[0] {
+                let count = Int(buffer.frameLength)
+                if count > 0 {
+                    var sum: Float = 0
+                    for i in 0..<count { let s = channel[i]; sum += s * s }
+                    let rms = min(1, sqrt(sum / Float(count)) * 5)
+                    Task { @MainActor in
+                        guard let self, self.generation == id else { return }
+                        self.state.rmsLevel = rms
+                    }
+                }
+            }
+        }; tapInstalled = true
         audio.prepare(); do { try audio.start() } catch { stopListening(); throw error }
-        state.isListening = true; state.transcript = ""; state.error = nil; lastPartial = ""
+        state.isListening = true; state.transcript = ""; state.error = nil; state.rmsLevel = 0; lastPartial = ""
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             let text = result?.bestTranscription.formattedString, final = result?.isFinal ?? false, failure = error?.localizedDescription
             Task { @MainActor in
@@ -44,7 +58,7 @@ import NeonAuraCore
     }
     func stopListening() {
         generation = UUID(); task?.cancel(); task = nil; recognition?.endAudio(); recognition = nil
-        audio.stop(); if tapInstalled { audio.inputNode.removeTap(onBus: 0); tapInstalled = false }; state.isListening = false
+        audio.stop(); if tapInstalled { audio.inputNode.removeTap(onBus: 0); tapInstalled = false }; state.isListening = false; state.rmsLevel = 0
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [.allowAirPlay, .allowBluetoothA2DP])
     }
     func speak(_ text: String) {
