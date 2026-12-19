@@ -15,8 +15,11 @@ val appVersionProps = Properties().apply {
     propsFile.inputStream().use { load(it) }
   }
 }
-val resolvedVersionName = appVersionProps.getProperty("VERSION_NAME")?.trim().orEmpty().ifEmpty { "1.0.4" }
-val resolvedVersionCode = appVersionProps.getProperty("VERSION_CODE")?.trim()?.toIntOrNull() ?: 11
+val resolvedVersionName = appVersionProps.getProperty("VERSION_NAME")?.trim().orEmpty().ifEmpty { "1.0.5" }
+val resolvedVersionCode = appVersionProps.getProperty("VERSION_CODE")?.trim()?.toIntOrNull() ?: 12
+val resolvedGithubRepo = System.getenv("GITHUB_REPOSITORY")?.trim().orEmpty()
+  .ifEmpty { appVersionProps.getProperty("GITHUB_REPO")?.trim().orEmpty() }
+  .ifEmpty { "skymilong/NeonAuraPlay" }
 
 android {
   namespace = "com.example"
@@ -28,6 +31,7 @@ android {
     targetSdk = 36
     versionCode = resolvedVersionCode
     versionName = resolvedVersionName
+    buildConfigField("String", "DEFAULT_GITHUB_REPO", "\"${resolvedGithubRepo.replace("\"", "")}\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

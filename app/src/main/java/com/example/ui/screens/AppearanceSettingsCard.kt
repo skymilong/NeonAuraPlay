@@ -75,6 +75,8 @@ fun AppearanceAndStylePacksCard(
     onSelectStylePack: (String) -> Unit,
     onImportStylePackJson: (String) -> Boolean,
     onDeleteCustomStylePack: (String) -> Unit,
+    onUpdateStyleVisualTuning: (com.example.ui.theme.StyleVisualTuning) -> Unit = {},
+    onResetStyleVisualTuning: () -> Unit = {},
     onRequestAiStyleDesign: ((String) -> Unit)? = null,
     onShowNotice: (String) -> Unit = {},
     modifier: Modifier = Modifier
@@ -91,6 +93,9 @@ fun AppearanceAndStylePacksCard(
     }
     val activePack = remember(allPacks, settings.activeStylePackId) {
         allPacks.firstOrNull { it.id == settings.activeStylePackId } ?: StylePackManager.builtInPacks.first()
+    }
+    val visualTuning = remember(settings.styleVisualTuningJson) {
+        com.example.ui.theme.StyleVisualTuning.fromJson(settings.styleVisualTuningJson)
     }
 
     var showPasteDialog by remember { mutableStateOf(false) }
@@ -285,6 +290,14 @@ fun AppearanceAndStylePacksCard(
                 }
             }
         }
+
+        Spacer(Modifier.height(12.dp))
+        StyleVisualCustomizerSection(
+            activePack = activePack,
+            tuning = visualTuning,
+            onUpdateTuning = onUpdateStyleVisualTuning,
+            onResetTuning = onResetStyleVisualTuning
+        )
 
         HorizontalDivider(color = tokens.border, modifier = Modifier.padding(vertical = 12.dp))
 

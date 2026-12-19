@@ -92,6 +92,14 @@ internal fun VersionManagementCard(
     val clipboard = LocalClipboardManager.current
     val buildInfo = remember { AppRuntimeBuildInfo() }
 
+    val effectiveRepo = githubReleaseRepo.trim().ifBlank {
+        com.example.data.model.AppSettings.DEFAULT_GITHUB_RELEASE_REPO
+    }
+    val isUsingDefaultRepo = effectiveRepo.equals(
+        com.example.data.model.AppSettings.DEFAULT_GITHUB_RELEASE_REPO,
+        ignoreCase = true
+    )
+
     var showRepoDialog by remember { mutableStateOf(false) }
     var showChangelogDialog by remember { mutableStateOf(false) }
 
@@ -187,17 +195,33 @@ internal fun VersionManagementCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "GitHub Releases 更新源",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.textSecondary
+                    )
+                    if (isUsingDefaultRepo) {
+                        Text(
+                            text = "内置默认",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.accent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(tokens.accentSoft)
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
                 Text(
-                    text = "GitHub Releases 更新源",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = tokens.textSecondary
-                )
-                Text(
-                    text = githubReleaseRepo.ifBlank { "尚未配置（点击填写 owner/repo 检查新版）" },
+                    text = effectiveRepo,
                     style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = if (githubReleaseRepo.isNotBlank()) FontFamily.Monospace else FontFamily.Default
+                        fontFamily = FontFamily.Monospace
                     ),
-                    color = if (githubReleaseRepo.isNotBlank()) tokens.textPrimary else tokens.textMuted,
+                    color = tokens.textPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -220,13 +244,7 @@ internal fun VersionManagementCard(
         // Check for Updates Primary Button
         val isChecking = updateState is UpdateCheckUiState.Checking
         Button(
-            onClick = {
-                if (githubReleaseRepo.isBlank()) {
-                    showRepoDialog = true
-                } else {
-                    onCheckForUpdates(githubReleaseRepo)
-                }
-            },
+            onClick = { onCheckForUpdates(effectiveRepo) },
             enabled = !isChecking,
             colors = ButtonDefaults.buttonColors(
                 containerColor = tokens.accent,
@@ -249,7 +267,7 @@ internal fun VersionManagementCard(
                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = if (githubReleaseRepo.isBlank()) "配置更新仓库并检查更新" else "检查新版本",
+                    text = "检查新版本",
                     fontWeight = FontWeight.SemiBold
                 )
             }
@@ -441,14 +459,15 @@ internal fun VersionManagementCard(
 
     if (showRepoDialog) {
         ConfigureGithubRepoDialog(
-            initialRepo = githubReleaseRepo,
+            initialRepo = effectiveRepo,
             onDismiss = { showRepoDialog = false },
             onSaveAndCheck = { normalizedSlug ->
                 onSaveGithubReleaseRepo(normalizedSlug)
                 showRepoDialog = false
-                if (normalizedSlug.isNotBlank()) {
-                    onCheckForUpdates(normalizedSlug)
+                val target = normalizedSlug.ifBlank {
+                    com.example.data.model.AppSettings.DEFAULT_GITHUB_RELEASE_REPO
                 }
+                onCheckForUpdates(target)
             }
         )
     }
@@ -560,9 +579,10 @@ private fun ConfigureGithubRepoDialog(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (initialRepo.isNotBlank()) {
-                        TextButton(onClick = { onSaveAndCheck("") }) {
-                            Text("清空配置", color = ErrorCrimson)
+                    val defaultRepo = com.example.data.model.AppSettings.DEFAULT_GITHUB_RELEASE_REPO
+                    if (!initialRepo.equals(defaultRepo, ignoreCase = true)) {
+                        TextButton(onClick = { onSaveAndCheck(defaultRepo) }) {
+                            Text("恢复默认", color = tokens.accent)
                         }
                         Spacer(Modifier.weight(1f))
                     }

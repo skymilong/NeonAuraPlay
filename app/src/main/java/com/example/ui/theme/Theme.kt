@@ -25,6 +25,7 @@ fun NeonKtvTheme(
     appearanceMode: ThemeAppearanceMode = ThemeAppearanceMode.DARK,
     stylePackId: String = StylePackManager.DEFAULT_PACK_ID,
     customStylePacks: List<KtvStylePack> = emptyList(),
+    styleVisualTuning: StyleVisualTuning = StyleVisualTuning(),
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -34,11 +35,12 @@ fun NeonKtvTheme(
         ThemeAppearanceMode.DARK -> true
     }
 
-    val tokens = remember(stylePackId, customStylePacks, isDark) {
+    val tokens = remember(stylePackId, customStylePacks, isDark, styleVisualTuning) {
         StylePackManager.resolveTokens(
             activePackId = stylePackId,
             customPacks = customStylePacks,
-            isDark = isDark
+            isDark = isDark,
+            tuning = styleVisualTuning
         )
     }
 

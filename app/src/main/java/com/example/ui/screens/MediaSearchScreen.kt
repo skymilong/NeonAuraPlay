@@ -118,6 +118,7 @@ import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.SpotlightGold
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
+import com.example.ui.theme.ktvAppBackground
 import com.example.ui.theme.TextSecondary
 import com.example.viewmodel.DiscoverUiState
 import com.example.viewmodel.MusicSearchPhase
@@ -283,7 +284,7 @@ fun MediaSearchScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianBg)
+            .then(Modifier.ktvAppBackground(KtvTheme.tokens))
             .statusBarsPadding()
             .navigationBarsPadding()
             .displayCutoutPadding()

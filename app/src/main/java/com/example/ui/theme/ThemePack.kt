@@ -1,7 +1,13 @@
 package com.example.ui.theme
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import org.json.JSONArray
@@ -11,6 +17,200 @@ enum class ThemeAppearanceMode(val label: String) {
     SYSTEM("跟随系统"),
     LIGHT("日间"),
     DARK("夜间")
+}
+
+enum class BackgroundStyleMode(val label: String, val shortDesc: String) {
+    SOLID("纯色", "纯净克制底色"),
+    LINEAR_GRADIENT("线性渐变", "柔和双色渐变"),
+    RADIAL_GLOW("氛围光晕", "顶部柔光氛围"),
+    AURORA("极光双辉", "双角极光柔彩");
+
+    companion object {
+        fun fromStorage(raw: String?): BackgroundStyleMode =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: SOLID
+    }
+}
+
+enum class GradientDirection(val label: String) {
+    TOP_TO_BOTTOM("上→下"),
+    DIAGONAL_TL_BR("左上→右下"),
+    DIAGONAL_TR_BL("右上→左下"),
+    LEFT_TO_RIGHT("左→右");
+
+    companion object {
+        fun fromStorage(raw: String?): GradientDirection =
+            entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) } ?: DIAGONAL_TL_BR
+    }
+}
+
+/**
+ * Safe, bounded per-user visual style tuning layered cleanly over any built-in or custom Style Pack.
+ * All ranges are strictly clamped to prevent unreadable contrast, broken shapes, or layout collapse.
+ */
+@Immutable
+data class StyleVisualTuning(
+    val backgroundMode: BackgroundStyleMode = BackgroundStyleMode.SOLID,
+    val gradientTintHex: String? = null,
+    val gradientSecondaryHex: String? = null,
+    val gradientDirection: GradientDirection = GradientDirection.DIAGONAL_TL_BR,
+    val gradientIntensity: Float = DEFAULT_GRADIENT_INTENSITY,
+    val surfaceOpacity: Float = DEFAULT_SURFACE_OPACITY,
+    val accentOverrideHex: String? = null,
+    val cardCornerDp: Float? = null,
+    val buttonCornerDp: Float? = null,
+    val borderWidthDp: Float? = null
+) {
+    fun normalized(): StyleVisualTuning = copy(
+        gradientTintHex = gradientTintHex?.trim()?.takeIf { StylePackManager.parseHexOrNull(it) != null },
+        gradientSecondaryHex = gradientSecondaryHex?.trim()?.takeIf { StylePackManager.parseHexOrNull(it) != null },
+        gradientIntensity = gradientIntensity.coerceIn(MIN_GRADIENT_INTENSITY, MAX_GRADIENT_INTENSITY),
+        surfaceOpacity = surfaceOpacity.coerceIn(MIN_SURFACE_OPACITY, MAX_SURFACE_OPACITY),
+        accentOverrideHex = accentOverrideHex?.trim()?.takeIf { StylePackManager.parseHexOrNull(it) != null },
+        cardCornerDp = cardCornerDp?.coerceIn(MIN_CARD_CORNER_DP, MAX_CARD_CORNER_DP),
+        buttonCornerDp = buttonCornerDp?.coerceIn(MIN_BUTTON_CORNER_DP, MAX_BUTTON_CORNER_DP),
+        borderWidthDp = borderWidthDp?.coerceIn(MIN_BORDER_WIDTH_DP, MAX_BORDER_WIDTH_DP)
+    )
+
+    val hasAnyCustomization: Boolean
+        get() = backgroundMode != BackgroundStyleMode.SOLID ||
+            !gradientTintHex.isNullOrBlank() ||
+            !gradientSecondaryHex.isNullOrBlank() ||
+            gradientDirection != GradientDirection.DIAGONAL_TL_BR ||
+            kotlin.math.abs(gradientIntensity - DEFAULT_GRADIENT_INTENSITY) > 0.01f ||
+            kotlin.math.abs(surfaceOpacity - DEFAULT_SURFACE_OPACITY) > 0.01f ||
+            !accentOverrideHex.isNullOrBlank() ||
+            cardCornerDp != null ||
+            buttonCornerDp != null ||
+            borderWidthDp != null
+
+    fun toJsonString(): String {
+        val safe = normalized()
+        if (!safe.hasAnyCustomization) return ""
+        return JSONObject().apply {
+            put("backgroundMode", safe.backgroundMode.name)
+            safe.gradientTintHex?.let { put("gradientTintHex", it) }
+            safe.gradientSecondaryHex?.let { put("gradientSecondaryHex", it) }
+            put("gradientDirection", safe.gradientDirection.name)
+            put("gradientIntensity", safe.gradientIntensity.toDouble())
+            put("surfaceOpacity", safe.surfaceOpacity.toDouble())
+            safe.accentOverrideHex?.let { put("accentOverrideHex", it) }
+            safe.cardCornerDp?.let { put("cardCornerDp", it.toDouble()) }
+            safe.buttonCornerDp?.let { put("buttonCornerDp", it.toDouble()) }
+            safe.borderWidthDp?.let { put("borderWidthDp", it.toDouble()) }
+        }.toString()
+    }
+
+    companion object {
+        const val MIN_GRADIENT_INTENSITY = 0.08f
+        const val MAX_GRADIENT_INTENSITY = 0.46f
+        const val DEFAULT_GRADIENT_INTENSITY = 0.26f
+
+        const val MIN_SURFACE_OPACITY = 0.76f
+        const val MAX_SURFACE_OPACITY = 1.0f
+        const val DEFAULT_SURFACE_OPACITY = 1.0f
+
+        const val MIN_CARD_CORNER_DP = 4f
+        const val MAX_CARD_CORNER_DP = 24f
+
+        const val MIN_BUTTON_CORNER_DP = 6f
+        const val MAX_BUTTON_CORNER_DP = 24f
+
+        const val MIN_BORDER_WIDTH_DP = 0f
+        const val MAX_BORDER_WIDTH_DP = 2f
+
+        fun fromJson(raw: String?): StyleVisualTuning {
+            if (raw.isNullOrBlank()) return StyleVisualTuning()
+            return runCatching {
+                val obj = JSONObject(raw)
+                StyleVisualTuning(
+                    backgroundMode = BackgroundStyleMode.fromStorage(obj.optString("backgroundMode", "")),
+                    gradientTintHex = obj.optString("gradientTintHex", "").takeIf { it.isNotBlank() },
+                    gradientSecondaryHex = obj.optString("gradientSecondaryHex", "").takeIf { it.isNotBlank() },
+                    gradientDirection = GradientDirection.fromStorage(obj.optString("gradientDirection", "")),
+                    gradientIntensity = obj.optDouble("gradientIntensity", DEFAULT_GRADIENT_INTENSITY.toDouble()).toFloat(),
+                    surfaceOpacity = obj.optDouble("surfaceOpacity", DEFAULT_SURFACE_OPACITY.toDouble()).toFloat(),
+                    accentOverrideHex = obj.optString("accentOverrideHex", "").takeIf { it.isNotBlank() },
+                    cardCornerDp = if (obj.has("cardCornerDp") && !obj.isNull("cardCornerDp")) {
+                        obj.optDouble("cardCornerDp").toFloat()
+                    } else null,
+                    buttonCornerDp = if (obj.has("buttonCornerDp") && !obj.isNull("buttonCornerDp")) {
+                        obj.optDouble("buttonCornerDp").toFloat()
+                    } else null,
+                    borderWidthDp = if (obj.has("borderWidthDp") && !obj.isNull("borderWidthDp")) {
+                        obj.optDouble("borderWidthDp").toFloat()
+                    } else null
+                ).normalized()
+            }.getOrDefault(StyleVisualTuning())
+        }
+    }
+}
+
+/**
+ * Draws the active solid or safe ambient gradient background using DrawScope size so it adapts cleanly
+ * to portrait, landscape, foldables, and tablets without hardcoded screen dimensions.
+ */
+fun Modifier.ktvAppBackground(tokens: KtvThemeTokens): Modifier = drawBehind {
+    drawRect(color = tokens.background)
+    when (tokens.backgroundMode) {
+        BackgroundStyleMode.SOLID -> Unit
+        BackgroundStyleMode.LINEAR_GRADIENT -> {
+            val (start, end) = when (tokens.gradientDirection) {
+                GradientDirection.TOP_TO_BOTTOM -> Offset(size.width * 0.5f, 0f) to Offset(size.width * 0.5f, size.height)
+                GradientDirection.DIAGONAL_TL_BR -> Offset(0f, 0f) to Offset(size.width, size.height)
+                GradientDirection.DIAGONAL_TR_BL -> Offset(size.width, 0f) to Offset(0f, size.height)
+                GradientDirection.LEFT_TO_RIGHT -> Offset(0f, size.height * 0.5f) to Offset(size.width, size.height * 0.5f)
+            }
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        tokens.backgroundGradientStart,
+                        tokens.backgroundGradientMid,
+                        tokens.backgroundGradientEnd
+                    ),
+                    start = start,
+                    end = end
+                )
+            )
+        }
+        BackgroundStyleMode.RADIAL_GLOW -> {
+            val radius = maxOf(size.width, size.height) * 0.92f
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        tokens.backgroundGradientStart,
+                        tokens.backgroundGradientMid,
+                        tokens.background.copy(alpha = 0f)
+                    ),
+                    center = Offset(size.width * 0.5f, size.height * 0.08f),
+                    radius = radius.coerceAtLeast(1f)
+                )
+            )
+        }
+        BackgroundStyleMode.AURORA -> {
+            val radiusPrimary = maxOf(size.width, size.height) * 0.85f
+            val radiusSecondary = maxOf(size.width, size.height) * 0.78f
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        tokens.backgroundGradientStart,
+                        tokens.background.copy(alpha = 0f)
+                    ),
+                    center = Offset(size.width * 0.14f, size.height * 0.10f),
+                    radius = radiusPrimary.coerceAtLeast(1f)
+                )
+            )
+            drawRect(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        tokens.backgroundGradientEnd,
+                        tokens.background.copy(alpha = 0f)
+                    ),
+                    center = Offset(size.width * 0.88f, size.height * 0.86f),
+                    radius = radiusSecondary.coerceAtLeast(1f)
+                )
+            )
+        }
+    }
 }
 
 /**
@@ -103,7 +303,14 @@ data class KtvThemeTokens(
     val buttonCorner: Dp,
     val inputCorner: Dp,
     val dialogCorner: Dp,
-    val borderWidth: Dp
+    val borderWidth: Dp,
+    val backgroundMode: BackgroundStyleMode = BackgroundStyleMode.SOLID,
+    val backgroundGradientStart: Color = background,
+    val backgroundGradientMid: Color = background,
+    val backgroundGradientEnd: Color = background,
+    val gradientDirection: GradientDirection = GradientDirection.DIAGONAL_TL_BR,
+    val gradientIntensity: Float = StyleVisualTuning.DEFAULT_GRADIENT_INTENSITY,
+    val surfaceOpacity: Float = StyleVisualTuning.DEFAULT_SURFACE_OPACITY
 )
 
 object StylePackManager {
@@ -313,31 +520,103 @@ object StylePackManager {
     fun resolveTokens(
         activePackId: String,
         customPacks: List<KtvStylePack>,
-        isDark: Boolean
+        isDark: Boolean,
+        tuning: StyleVisualTuning = StyleVisualTuning()
     ): KtvThemeTokens {
         val pack = allAvailablePacks(customPacks).firstOrNull { it.id == activePackId }
             ?: builtInPacks.first()
-        return resolveTokens(pack, isDark)
+        return resolveTokens(pack, isDark, tuning)
     }
 
-    fun resolveTokens(pack: KtvStylePack, isDark: Boolean): KtvThemeTokens {
+    fun resolveTokens(
+        pack: KtvStylePack,
+        isDark: Boolean,
+        tuning: StyleVisualTuning = StyleVisualTuning()
+    ): KtvThemeTokens {
         val base = if (isDark) defaultDarkTokens else defaultLightTokens
         val p = if (isDark) pack.dark else pack.light
         val shapes = pack.shapes
+        val safeTuning = tuning.normalized()
+
+        val bg = parseHexOrNull(p.background) ?: base.background
+        val rawSurface = parseHexOrNull(p.surface) ?: base.surface
+        val rawSurfaceElevated = parseHexOrNull(p.surfaceElevated) ?: base.surfaceElevated
+        val rawSurfaceHighest = parseHexOrNull(p.surfaceHighest) ?: base.surfaceHighest
+
+        val customAccent = parseHexOrNull(safeTuning.accentOverrideHex)
+        val resolvedAccent = customAccent ?: parseHexOrNull(p.accent) ?: base.accent
+        val resolvedOnAccent = if (customAccent != null) {
+            contrastingForegroundFor(customAccent)
+        } else {
+            parseHexOrNull(p.onAccent) ?: base.onAccent
+        }
+        val resolvedAccentSoft = if (customAccent != null) {
+            lerp(bg, customAccent, if (isDark) 0.22f else 0.13f)
+        } else {
+            parseHexOrNull(p.accentSoft) ?: base.accentSoft
+        }
+        val resolvedAccentBright = if (customAccent != null) {
+            lerp(customAccent, if (isDark) Color.White else Color.Black, 0.20f)
+        } else {
+            parseHexOrNull(p.accentBright) ?: base.accentBright
+        }
+
+        val resolvedSecondary = parseHexOrNull(p.secondary) ?: base.secondary
+        val effectiveSurfaceAlpha = safeTuning.surfaceOpacity.coerceIn(
+            StyleVisualTuning.MIN_SURFACE_OPACITY,
+            StyleVisualTuning.MAX_SURFACE_OPACITY
+        )
+        val surface = if (effectiveSurfaceAlpha < 0.995f) rawSurface.copy(alpha = effectiveSurfaceAlpha) else rawSurface
+        val surfaceElevated = if (effectiveSurfaceAlpha < 0.995f) {
+            rawSurfaceElevated.copy(alpha = (effectiveSurfaceAlpha + 0.04f).coerceAtMost(1f))
+        } else {
+            rawSurfaceElevated
+        }
+
+        val primaryTint = parseHexOrNull(safeTuning.gradientTintHex) ?: resolvedAccent
+        val secondaryTint = parseHexOrNull(safeTuning.gradientSecondaryHex) ?: resolvedSecondary
+        // Dampen blend ratio in Light mode so dark typography always keeps comfortable contrast
+        val safeBlend = safeTuning.gradientIntensity * (if (isDark) 1.0f else 0.52f)
+        val gradStart = when (safeTuning.backgroundMode) {
+            BackgroundStyleMode.SOLID -> bg
+            BackgroundStyleMode.LINEAR_GRADIENT -> lerp(bg, primaryTint, safeBlend)
+            BackgroundStyleMode.RADIAL_GLOW -> lerp(bg, primaryTint, (safeBlend * 1.15f).coerceAtMost(0.55f))
+            BackgroundStyleMode.AURORA -> lerp(bg, primaryTint, (safeBlend * 1.10f).coerceAtMost(0.52f))
+        }
+        val gradMid = when (safeTuning.backgroundMode) {
+            BackgroundStyleMode.SOLID -> bg
+            BackgroundStyleMode.LINEAR_GRADIENT -> lerp(bg, primaryTint, safeBlend * 0.42f)
+            BackgroundStyleMode.RADIAL_GLOW -> lerp(bg, primaryTint, safeBlend * 0.35f)
+            BackgroundStyleMode.AURORA -> bg
+        }
+        val gradEnd = when (safeTuning.backgroundMode) {
+            BackgroundStyleMode.SOLID -> bg
+            BackgroundStyleMode.LINEAR_GRADIENT -> lerp(bg, secondaryTint, safeBlend * 0.65f)
+            BackgroundStyleMode.RADIAL_GLOW -> bg
+            BackgroundStyleMode.AURORA -> lerp(bg, secondaryTint, (safeBlend * 1.0f).coerceAtMost(0.48f))
+        }
+
+        val resolvedCardCorner = (safeTuning.cardCornerDp ?: shapes.cardCornerDp)
+            .coerceIn(StyleVisualTuning.MIN_CARD_CORNER_DP, StyleVisualTuning.MAX_CARD_CORNER_DP)
+        val resolvedButtonCorner = (safeTuning.buttonCornerDp ?: shapes.buttonCornerDp)
+            .coerceIn(StyleVisualTuning.MIN_BUTTON_CORNER_DP, StyleVisualTuning.MAX_BUTTON_CORNER_DP)
+        val resolvedBorderWidth = (safeTuning.borderWidthDp ?: shapes.borderWidthDp)
+            .coerceIn(StyleVisualTuning.MIN_BORDER_WIDTH_DP, StyleVisualTuning.MAX_BORDER_WIDTH_DP)
+
         return KtvThemeTokens(
             isDark = isDark,
             packId = pack.id,
             packName = pack.name,
-            background = parseHexOrNull(p.background) ?: base.background,
-            surface = parseHexOrNull(p.surface) ?: base.surface,
-            surfaceElevated = parseHexOrNull(p.surfaceElevated) ?: base.surfaceElevated,
-            surfaceHighest = parseHexOrNull(p.surfaceHighest) ?: base.surfaceHighest,
+            background = bg,
+            surface = surface,
+            surfaceElevated = surfaceElevated,
+            surfaceHighest = rawSurfaceHighest,
             border = parseHexOrNull(p.border) ?: base.border,
-            accent = parseHexOrNull(p.accent) ?: base.accent,
-            accentSoft = parseHexOrNull(p.accentSoft) ?: base.accentSoft,
-            accentBright = parseHexOrNull(p.accentBright) ?: base.accentBright,
-            onAccent = parseHexOrNull(p.onAccent) ?: base.onAccent,
-            secondary = parseHexOrNull(p.secondary) ?: base.secondary,
+            accent = resolvedAccent,
+            accentSoft = resolvedAccentSoft,
+            accentBright = resolvedAccentBright,
+            onAccent = resolvedOnAccent,
+            secondary = resolvedSecondary,
             secondarySoft = parseHexOrNull(p.secondarySoft) ?: base.secondarySoft,
             tertiary = parseHexOrNull(p.tertiary) ?: base.tertiary,
             tertiarySoft = parseHexOrNull(p.tertiarySoft) ?: base.tertiarySoft,
@@ -349,13 +628,23 @@ object StylePackManager {
             chatUserBubble = parseHexOrNull(p.chatUserBubble) ?: base.chatUserBubble,
             chatUserText = parseHexOrNull(p.chatUserText) ?: base.chatUserText,
             chatComposerBg = parseHexOrNull(p.chatComposerBg) ?: base.chatComposerBg,
-            cardCorner = shapes.cardCornerDp.coerceIn(4f, 28f).dp,
-            buttonCorner = shapes.buttonCornerDp.coerceIn(4f, 28f).dp,
+            cardCorner = resolvedCardCorner.dp,
+            buttonCorner = resolvedButtonCorner.dp,
             inputCorner = shapes.inputCornerDp.coerceIn(8f, 32f).dp,
             dialogCorner = shapes.dialogCornerDp.coerceIn(8f, 32f).dp,
-            borderWidth = shapes.borderWidthDp.coerceIn(0f, 2f).dp
+            borderWidth = resolvedBorderWidth.dp,
+            backgroundMode = safeTuning.backgroundMode,
+            backgroundGradientStart = gradStart,
+            backgroundGradientMid = gradMid,
+            backgroundGradientEnd = gradEnd,
+            gradientDirection = safeTuning.gradientDirection,
+            gradientIntensity = safeTuning.gradientIntensity,
+            surfaceOpacity = effectiveSurfaceAlpha
         )
     }
+
+    fun contrastingForegroundFor(bgColor: Color): Color =
+        if (bgColor.luminance() > 0.48f) Color(0xFF141821) else Color(0xFFFFFFFF)
 
     fun parseHexOrNull(raw: String?): Color? {
         if (raw.isNullOrBlank()) return null

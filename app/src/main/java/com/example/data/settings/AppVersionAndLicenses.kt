@@ -102,6 +102,17 @@ object AppVersionCatalog {
     fun buildHistory(currentVersionName: String = BuildConfig.VERSION_NAME): List<AppReleaseEntry> = listOf(
         AppReleaseEntry(
             versionName = "v$currentVersionName",
+            title = "个性化渐变视觉微调、服务登录体验统一与内置更新源",
+            highlights = listOf(
+                "【新特性】外观设置新增「个性化视觉微调」：支持纯色 / 线性渐变 / 氛围光晕 / 极光双辉背景、主色调（自动保底对比度）、圆角、描边与卡片通透度安全调节及实时预览",
+                "【新特性】内置默认 GitHub Releases 更新仓库地址（CI 构建自动同步当前仓库），开箱即可一键检查新版本",
+                "【新特性】Jellyfin、OpenList/WebDAV 与 AI 服务配置统一支持验证成功自动关闭弹窗、一键清空 Token/Key 与加载状态提示",
+                "【修复】修复 Jellyfin 账号密码登录成功后误显示红色「连接异常」且未自动退出配置弹窗的问题",
+                "【修复】修复修改用户名/密码/服务地址时未自动清空旧 AccessToken 导致仍复用旧账号登录的问题（三类服务同步统一保护）"
+            )
+        ),
+        AppReleaseEntry(
+            versionName = "v1.0.4",
             title = "两段式搜索、有声书选集与统一图文详情页",
             highlights = listOf(
                 "【新特性】全局搜索升级为两段式中转体验：输入先出高亮联想词确认，支持按 Jellyfin 媒体库区分普通音乐与有声书",

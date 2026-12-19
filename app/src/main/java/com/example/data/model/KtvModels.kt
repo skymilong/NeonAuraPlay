@@ -461,6 +461,38 @@ data class AiConfig(
     val localFastPathEnabled: Boolean = true
 )
 
+enum class ServiceTestState {
+    IDLE,
+    TESTING,
+    SUCCESS,
+    ERROR;
+
+    companion object {
+        fun classifyMessage(message: String?, explicitSuccess: Boolean? = null): ServiceTestState {
+            if (explicitSuccess == true) return SUCCESS
+            val text = message?.trim().orEmpty()
+            if (text.isEmpty()) {
+                return if (explicitSuccess == false) ERROR else IDLE
+            }
+            if (text.startsWith("正在")) return TESTING
+            if (explicitSuccess == false) return ERROR
+            val looksFailed = text.startsWith("连接失败") ||
+                text.startsWith("失败") ||
+                text.contains("异常") ||
+                text.contains("错误") ||
+                text.contains("超时")
+            if (looksFailed) return ERROR
+            val looksSuccess = text.startsWith("已连接") ||
+                text.startsWith("已登录") ||
+                text.startsWith("连通成功") ||
+                text.startsWith("连接成功") ||
+                text.contains("测试通过") ||
+                text.contains("校验成功")
+            return if (looksSuccess) SUCCESS else ERROR
+        }
+    }
+}
+
 data class AppSettings(
     val appMode: AppMode = AppMode.VIDEO,
     val videoSubMode: VideoSubMode = VideoSubMode.CINEMA,
@@ -479,14 +511,20 @@ data class AppSettings(
     val themeAppearanceMode: com.example.ui.theme.ThemeAppearanceMode = com.example.ui.theme.ThemeAppearanceMode.DARK,
     val activeStylePackId: String = com.example.ui.theme.StylePackManager.DEFAULT_PACK_ID,
     val customStylePacksJson: String = "",
+    val styleVisualTuningJson: String = "",
     val musicPlaybackSchedule: MusicPlaybackSchedule = MusicPlaybackSchedule(),
-    val githubReleaseRepo: String = "",
+    val githubReleaseRepo: String = DEFAULT_GITHUB_RELEASE_REPO,
     val sidebarDisplayMode: SidebarDisplayMode = SidebarDisplayMode.EXPANDED,
     val videoGridLayout: Boolean = true,
     val searchHistoryJson: String = "[]",
     val dynamicIslandEnabled: Boolean = true,
     val statusBarLyricEnabled: Boolean = true
-)
+) {
+    companion object {
+        val DEFAULT_GITHUB_RELEASE_REPO: String
+            get() = com.example.BuildConfig.DEFAULT_GITHUB_REPO.trim().ifEmpty { "skymilong/NeonAuraPlay" }
+    }
+}
 
 enum class VideoResizeMode(val label: String) {
     FIT("适应"),

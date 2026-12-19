@@ -48,6 +48,7 @@ import com.example.data.model.MusicSearchSuggestion
 import com.example.data.model.ProtocolMode
 import com.example.data.model.RemoteMediaItem
 import com.example.data.model.SearchHistoryCodec
+import com.example.data.model.ServiceTestState
 import com.example.data.model.SidebarDisplayMode
 import com.example.data.model.SingerSummary
 import com.example.data.model.SubtitleCandidate
@@ -153,6 +154,7 @@ data class MusicUiState(
     val sleepTimerPresetMinutes: Int = 0,
     val playbackSpeed: Float = 1.0f,
     val testStatus: String? = null,
+    val testState: ServiceTestState = ServiceTestState.IDLE,
     val isTesting: Boolean = false
 ) {
     val currentTrack: JellyfinTrack?
@@ -450,8 +452,14 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     private val _serverTestResult = MutableStateFlow<ServerConnectionResult?>(null)
     val serverTestResult: StateFlow<ServerConnectionResult?> = _serverTestResult.asStateFlow()
 
+    private val _serverTestState = MutableStateFlow(ServiceTestState.IDLE)
+    val serverTestState: StateFlow<ServiceTestState> = _serverTestState.asStateFlow()
+
     private val _aiTestStatus = MutableStateFlow<String?>(null)
     val aiTestStatus: StateFlow<String?> = _aiTestStatus.asStateFlow()
+
+    private val _aiTestState = MutableStateFlow(ServiceTestState.IDLE)
+    val aiTestState: StateFlow<ServiceTestState> = _aiTestState.asStateFlow()
 
     private var lastLoadedSubtitleKey: String? = null
     internal var lastLoadedQueueItemId: Long? = null
@@ -942,27 +950,49 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
 
     // --- Jellyfin Music Mode (Albums, Search, Direct Streaming, Lyrics & Independent Queue) ---
 
+    fun clearJellyfinTestStatus() {
+        if (!_musicState.value.isTesting) {
+            _musicState.value = _musicState.value.copy(
+                testStatus = null,
+                testState = ServiceTestState.IDLE
+            )
+        }
+    }
+
     fun testAndSaveJellyfinConfig(config: JellyfinConfig) {
         viewModelScope.launch {
-            _musicState.value = _musicState.value.copy(isTesting = true, testStatus = "正在连接并验证 Jellyfin...")
+            val previousCfg = settings.value.jellyfinConfig
+            _musicState.value = _musicState.value.copy(
+                isTesting = true,
+                testState = ServiceTestState.TESTING,
+                testStatus = "正在连接并验证 Jellyfin..."
+            )
             val res = jellyfinClient.authenticateAndTest(config)
             res.fold(
                 onSuccess = { auth ->
+                    val switchedAccount = previousCfg.serverUrl != auth.resolvedConfig.serverUrl ||
+                        (previousCfg.userId.isNotBlank() && previousCfg.userId != auth.resolvedConfig.userId)
                     settingsStore.updateJellyfinConfig(auth.resolvedConfig)
                     _musicState.value = _musicState.value.copy(
                         isTesting = false,
+                        testState = ServiceTestState.SUCCESS,
                         testStatus = auth.message,
-                        error = null
+                        error = null,
+                        selectedLibraryId = if (switchedAccount) null else _musicState.value.selectedLibraryId
                     )
                     KtvDiagnosticsLog.info(DiagCategory.NETWORK, "Jellyfin 保存并验证成功：${auth.message}")
                     showToast(auth.message)
-                    loadJellyfinLibrary(auth.resolvedConfig)
+                    loadJellyfinLibrary(
+                        configOverride = auth.resolvedConfig,
+                        libraryIdOverride = if (switchedAccount) null else _musicState.value.selectedLibraryId
+                    )
                 },
                 onFailure = { err ->
                     val errMsg = "连接失败：${err.message}"
                     KtvDiagnosticsLog.error(DiagCategory.NETWORK, "Jellyfin $errMsg (url=${config.serverUrl})")
                     _musicState.value = _musicState.value.copy(
                         isTesting = false,
+                        testState = ServiceTestState.ERROR,
                         testStatus = errMsg,
                         error = err.message
                     )
@@ -3332,10 +3362,43 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun clearServerTestResult() {
+        if (_serverTestState.value != ServiceTestState.TESTING) {
+            _serverTestResult.value = null
+            _serverTestState.value = ServiceTestState.IDLE
+        }
+    }
+
     fun testServerConnection(server: MediaServerEntity) {
         viewModelScope.launch {
+            _serverTestState.value = ServiceTestState.TESTING
             _serverTestResult.value = ServerConnectionResult(false, "正在测试 OpenList / WebDAV 连接...")
-            _serverTestResult.value = repository.testServer(server)
+            val res = repository.testServer(server)
+            _serverTestResult.value = res
+            _serverTestState.value = if (res.success) ServiceTestState.SUCCESS else ServiceTestState.ERROR
+        }
+    }
+
+    fun testAndSaveServer(server: MediaServerEntity, setActive: Boolean = true) {
+        viewModelScope.launch {
+            _serverTestState.value = ServiceTestState.TESTING
+            _serverTestResult.value = ServerConnectionResult(false, "正在连接并验证 OpenList / WebDAV...")
+            val res = repository.testServer(server)
+            _serverTestResult.value = res
+            if (res.success) {
+                repository.saveServer(server, setActive)
+                _serverTestState.value = ServiceTestState.SUCCESS
+                showToast("已连接并保存媒体源「${server.name}」")
+            } else {
+                _serverTestState.value = ServiceTestState.ERROR
+            }
+        }
+    }
+
+    fun clearAiTestStatus() {
+        if (_aiTestState.value != ServiceTestState.TESTING) {
+            _aiTestStatus.value = null
+            _aiTestState.value = ServiceTestState.IDLE
         }
     }
 
@@ -3357,11 +3420,47 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
 
     fun testAiConnection(config: AiConfig) {
         viewModelScope.launch {
+            _aiTestState.value = ServiceTestState.TESTING
             _aiTestStatus.value = "正在测试 AI 端点连通性..."
             val res = aiClient.testConnection(config)
-            _aiTestStatus.value = res.fold(
-                onSuccess = { it },
-                onFailure = { "连接失败：${it.message}" }
+            res.fold(
+                onSuccess = { msg ->
+                    _aiTestState.value = ServiceTestState.SUCCESS
+                    _aiTestStatus.value = msg
+                },
+                onFailure = { err ->
+                    _aiTestState.value = ServiceTestState.ERROR
+                    _aiTestStatus.value = "连接失败：${err.message}"
+                }
+            )
+        }
+    }
+
+    fun testAndSaveAiConfig(config: AiConfig) {
+        viewModelScope.launch {
+            _aiTestState.value = ServiceTestState.TESTING
+            _aiTestStatus.value = "正在验证并保存 AI 服务..."
+            val res = aiClient.testConnection(config)
+            res.fold(
+                onSuccess = { msg ->
+                    settingsStore.updateAiConfig(config)
+                    voiceEngine.updateBehaviorConfig(
+                        continuousStandby = config.continuousBargeIn,
+                        wakeWord = config.wakeWord,
+                        wakeWordGuardEnabled = config.wakeWordGuardEnabled,
+                        localFastPathEnabled = config.localFastPathEnabled
+                    )
+                    if (!config.continuousBargeIn && voiceEngine.status.value.state == VoiceEngineState.STANDBY_WAKE) {
+                        voiceEngine.interruptAndStop()
+                    }
+                    _aiTestState.value = ServiceTestState.SUCCESS
+                    _aiTestStatus.value = msg
+                    showToast("AI 服务验证通过并已保存")
+                },
+                onFailure = { err ->
+                    _aiTestState.value = ServiceTestState.ERROR
+                    _aiTestStatus.value = "连接失败：${err.message}"
+                }
             )
         }
     }
@@ -3470,9 +3569,10 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val trimmed = rawInput.trim()
             if (trimmed.isEmpty()) {
-                settingsStore.updateGithubReleaseRepo("")
+                val fallback = AppSettings.DEFAULT_GITHUB_RELEASE_REPO
+                settingsStore.updateGithubReleaseRepo(fallback)
                 _updateCheckState.value = com.example.data.network.UpdateCheckUiState.Idle
-                showToast("已清空 GitHub 更新仓库配置")
+                showToast("已恢复内置更新仓库：$fallback")
                 return@launch
             }
             val normalized = com.example.data.network.GitHubReleaseChecker.normalizeRepoSlug(trimmed)
@@ -3494,7 +3594,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun checkForAppUpdatesSuspend(repoOverride: String? = null): String {
         val targetRepo = repoOverride?.trim()?.takeIf { it.isNotEmpty() }
-            ?: settings.value.githubReleaseRepo.trim()
+            ?: settings.value.githubReleaseRepo.trim().ifEmpty { AppSettings.DEFAULT_GITHUB_RELEASE_REPO }
         if (targetRepo.isEmpty()) {
             val msg = "尚未配置 GitHub 更新仓库（请先在设置 → 版本管理中填入 owner/repo）"
             _updateCheckState.value = com.example.data.network.UpdateCheckUiState.Error(msg)
@@ -3678,6 +3778,19 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 settingsStore.updateActiveStylePack(com.example.ui.theme.StylePackManager.DEFAULT_PACK_ID)
             }
             showToast("已删除自定义样式包")
+        }
+    }
+
+    fun updateStyleVisualTuning(tuning: com.example.ui.theme.StyleVisualTuning) {
+        viewModelScope.launch {
+            settingsStore.updateStyleVisualTuningJson(tuning.normalized().toJsonString())
+        }
+    }
+
+    fun resetStyleVisualTuning() {
+        viewModelScope.launch {
+            settingsStore.updateStyleVisualTuningJson("")
+            showToast("已恢复当前样式包默认视觉参数")
         }
     }
 
@@ -4327,9 +4440,19 @@ OpenList/WebDAV 媒体源：$serversSummary | 测试结果：${_serverTestResult
             }
             "test_ai_connection" -> {
                 val cfg = settings.value.aiConfig
+                _aiTestState.value = ServiceTestState.TESTING
                 _aiTestStatus.value = "正在测试 AI 端点连通性..."
                 val res = aiClient.testConnection(cfg)
-                val msg = res.fold(onSuccess = { it }, onFailure = { "连接失败：${it.message}" })
+                val msg = res.fold(
+                    onSuccess = {
+                        _aiTestState.value = ServiceTestState.SUCCESS
+                        it
+                    },
+                    onFailure = {
+                        _aiTestState.value = ServiceTestState.ERROR
+                        "连接失败：${it.message}"
+                    }
+                )
                 _aiTestStatus.value = msg
                 msg
             }
@@ -4361,9 +4484,11 @@ OpenList/WebDAV 媒体源：$serversSummary | 测试结果：${_serverTestResult
                         token = args.optString("token", "")
                     )
                 }
+                _serverTestState.value = ServiceTestState.TESTING
                 _serverTestResult.value = ServerConnectionResult(false, "正在底层直连验证 OpenList / WebDAV...")
                 val res = repository.testServer(effective)
                 _serverTestResult.value = res
+                _serverTestState.value = if (res.success) ServiceTestState.SUCCESS else ServiceTestState.ERROR
                 if (res.success) {
                     KtvDiagnosticsLog.info(DiagCategory.NETWORK, "OpenList 底层实测成功：${res.message}")
                 } else {

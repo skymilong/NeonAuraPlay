@@ -210,6 +210,7 @@ object EncryptedConfigBackup {
             put("themeAppearanceMode", s.themeAppearanceMode.name)
             put("activeStylePackId", s.activeStylePackId)
             put("customStylePacksJson", s.customStylePacksJson)
+            put("styleVisualTuningJson", s.styleVisualTuningJson)
             put("musicPlaybackSchedule", schedJson)
             put("githubReleaseRepo", s.githubReleaseRepo)
         }
@@ -322,8 +323,10 @@ object EncryptedConfigBackup {
             activeStylePackId = settingsObj.optString("activeStylePackId", StylePackManager.DEFAULT_PACK_ID)
                 .ifBlank { StylePackManager.DEFAULT_PACK_ID },
             customStylePacksJson = settingsObj.optString("customStylePacksJson", ""),
+            styleVisualTuningJson = settingsObj.optString("styleVisualTuningJson", ""),
             musicPlaybackSchedule = musicSchedule,
             githubReleaseRepo = settingsObj.optString("githubReleaseRepo", "").trim()
+                .ifBlank { AppSettings.DEFAULT_GITHUB_RELEASE_REPO }
         )
 
         val servers = mutableListOf<MediaServerEntity>()

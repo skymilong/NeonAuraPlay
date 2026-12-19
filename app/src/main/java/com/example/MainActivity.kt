@@ -144,9 +144,11 @@ import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.StylePackManager
+import com.example.ui.theme.StyleVisualTuning
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
+import com.example.ui.theme.ktvAppBackground
 import com.example.viewmodel.KtvViewModel
 import com.example.viewmodel.MusicLibrarySection
 import com.example.viewmodel.attachLocalSubtitleToCurrentVideo
@@ -269,11 +271,15 @@ fun NeonKtvApp(
     val customStylePacks = remember(settings.customStylePacksJson) {
         StylePackManager.parseCustomPacksList(settings.customStylePacksJson)
     }
+    val styleVisualTuning = remember(settings.styleVisualTuningJson) {
+        StyleVisualTuning.fromJson(settings.styleVisualTuningJson)
+    }
 
     NeonKtvTheme(
         appearanceMode = settings.themeAppearanceMode,
         stylePackId = settings.activeStylePackId,
-        customStylePacks = customStylePacks
+        customStylePacks = customStylePacks,
+        styleVisualTuning = styleVisualTuning
     ) {
         val tokens = KtvTheme.tokens
         val isStageFullscreen by viewModel.isStageFullscreen.collectAsStateWithLifecycle()
@@ -332,7 +338,9 @@ private fun NeonKtvAppContent(
     val aiMessages by viewModel.aiMessages.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val serverTestResult by viewModel.serverTestResult.collectAsStateWithLifecycle()
+    val serverTestState by viewModel.serverTestState.collectAsStateWithLifecycle()
     val aiTestStatus by viewModel.aiTestStatus.collectAsStateWithLifecycle()
+    val aiTestState by viewModel.aiTestState.collectAsStateWithLifecycle()
     val aiActionBanner by viewModel.aiUiRegistry.lastActionBanner.collectAsStateWithLifecycle()
 
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
@@ -480,7 +488,7 @@ private fun NeonKtvAppContent(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(ObsidianBg)
+                .ktvAppBackground(tokens)
         ) {
             if (isStageFullscreen) {
                 if (appMode == AppMode.VIDEO) {
@@ -826,17 +834,25 @@ private fun NeonKtvAppContent(
                                 lanStatus = lanStatus,
                                 indexStatus = indexStatus,
                                 serverTestResult = serverTestResult,
+                                serverTestState = serverTestState,
                                 jellyfinTestStatus = musicState.testStatus,
+                                jellyfinTestState = musicState.testState,
                                 isTestingJellyfin = musicState.isTesting,
                                 aiTestStatus = aiTestStatus,
+                                aiTestState = aiTestState,
                                 onSaveServer = { viewModel.saveServer(it) },
+                                onTestAndSaveServer = { viewModel.testAndSaveServer(it) },
                                 onSetActiveServer = { viewModel.setActiveServer(it) },
                                 onDeleteServer = { viewModel.deleteServer(it) },
                                 onTestServer = { viewModel.testServerConnection(it) },
+                                onClearServerTest = { viewModel.clearServerTestResult() },
                                 onRebuildKtvIndex = { viewModel.rebuildKtvIndex() },
                                 onTestAndSaveJellyfin = { viewModel.testAndSaveJellyfinConfig(it) },
+                                onClearJellyfinTest = { viewModel.clearJellyfinTestStatus() },
                                 onSaveAiConfig = { viewModel.saveAiConfig(it) },
+                                onTestAndSaveAiConfig = { viewModel.testAndSaveAiConfig(it) },
                                 onTestAiConfig = { viewModel.testAiConnection(it) },
+                                onClearAiTest = { viewModel.clearAiTestStatus() },
                                 onSaveLanSettings = { p, c, a -> viewModel.saveLanSettings(p, c, a) },
                                 onToggleLanServer = { on -> if (on) viewModel.startLanServer() else viewModel.stopLanServer() },
                                 onOpenLanQr = { viewModel.setShowLanQrDialog(true) },
@@ -847,6 +863,8 @@ private fun NeonKtvAppContent(
                                 onSelectStylePack = { viewModel.selectStylePack(it) },
                                 onImportStylePackJson = { viewModel.importStylePackJson(it) },
                                 onDeleteCustomStylePack = { viewModel.deleteCustomStylePack(it) },
+                                onUpdateStyleVisualTuning = { viewModel.updateStyleVisualTuning(it) },
+                                onResetStyleVisualTuning = { viewModel.resetStyleVisualTuning() },
                                 onRequestAiStyleDesign = { prompt ->
                                     viewModel.selectTab(AppTab.AI_AGENT)
                                     viewModel.submitAiCommand(prompt)

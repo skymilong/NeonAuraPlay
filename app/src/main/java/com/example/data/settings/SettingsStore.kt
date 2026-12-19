@@ -61,6 +61,7 @@ class SettingsStore(private val context: Context) {
         val THEME_APPEARANCE = stringPreferencesKey("theme_appearance")
         val STYLE_PACK_ID = stringPreferencesKey("style_pack_id")
         val CUSTOM_STYLE_PACKS_JSON = stringPreferencesKey("custom_style_packs_json")
+        val STYLE_VISUAL_TUNING_JSON = stringPreferencesKey("style_visual_tuning_json")
 
         val MUSIC_SCHED_ENABLED = booleanPreferencesKey("music_sched_enabled")
         val MUSIC_SCHED_START_ENABLED = booleanPreferencesKey("music_sched_start_enabled")
@@ -127,6 +128,7 @@ class SettingsStore(private val context: Context) {
             activeStylePackId = prefs[Keys.STYLE_PACK_ID]?.ifBlank { StylePackManager.DEFAULT_PACK_ID }
                 ?: StylePackManager.DEFAULT_PACK_ID,
             customStylePacksJson = prefs[Keys.CUSTOM_STYLE_PACKS_JSON].orEmpty(),
+            styleVisualTuningJson = prefs[Keys.STYLE_VISUAL_TUNING_JSON].orEmpty(),
             musicPlaybackSchedule = MusicPlaybackSchedule(
                 enabled = prefs[Keys.MUSIC_SCHED_ENABLED] ?: false,
                 startEnabled = prefs[Keys.MUSIC_SCHED_START_ENABLED] ?: true,
@@ -137,7 +139,8 @@ class SettingsStore(private val context: Context) {
                 stopMinute = (prefs[Keys.MUSIC_SCHED_STOP_MIN] ?: 0).coerceIn(0, 59),
                 repeatDaily = prefs[Keys.MUSIC_SCHED_REPEAT_DAILY] ?: true
             ),
-            githubReleaseRepo = prefs[Keys.GITHUB_RELEASE_REPO].orEmpty().trim(),
+            githubReleaseRepo = prefs[Keys.GITHUB_RELEASE_REPO].orEmpty().trim()
+                .ifBlank { AppSettings.DEFAULT_GITHUB_RELEASE_REPO },
             sidebarDisplayMode = SidebarDisplayMode.fromStorage(prefs[Keys.SIDEBAR_DISPLAY_MODE]),
             videoGridLayout = prefs[Keys.VIDEO_GRID_LAYOUT] ?: true,
             searchHistoryJson = prefs[Keys.SEARCH_HISTORY_JSON] ?: "[]",
@@ -234,6 +237,10 @@ class SettingsStore(private val context: Context) {
         context.ktvDataStore.edit { it[Keys.CUSTOM_STYLE_PACKS_JSON] = json }
     }
 
+    suspend fun updateStyleVisualTuningJson(json: String) {
+        context.ktvDataStore.edit { it[Keys.STYLE_VISUAL_TUNING_JSON] = json }
+    }
+
     suspend fun updateMusicPlaybackSchedule(schedule: MusicPlaybackSchedule) {
         context.ktvDataStore.edit { prefs ->
             prefs[Keys.MUSIC_SCHED_ENABLED] = schedule.enabled
@@ -319,6 +326,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.THEME_APPEARANCE] = settings.themeAppearanceMode.name
             prefs[Keys.STYLE_PACK_ID] = settings.activeStylePackId.ifBlank { StylePackManager.DEFAULT_PACK_ID }
             prefs[Keys.CUSTOM_STYLE_PACKS_JSON] = settings.customStylePacksJson
+            prefs[Keys.STYLE_VISUAL_TUNING_JSON] = settings.styleVisualTuningJson
 
             prefs[Keys.MUSIC_SCHED_ENABLED] = sched.enabled
             prefs[Keys.MUSIC_SCHED_START_ENABLED] = sched.startEnabled
@@ -329,6 +337,7 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.MUSIC_SCHED_STOP_MIN] = sched.stopMinute.coerceIn(0, 59)
             prefs[Keys.MUSIC_SCHED_REPEAT_DAILY] = sched.repeatDaily
             prefs[Keys.GITHUB_RELEASE_REPO] = settings.githubReleaseRepo.trim()
+                .ifBlank { AppSettings.DEFAULT_GITHUB_RELEASE_REPO }
             prefs[Keys.SIDEBAR_DISPLAY_MODE] = settings.sidebarDisplayMode.name
             prefs[Keys.VIDEO_GRID_LAYOUT] = settings.videoGridLayout
             prefs[Keys.SEARCH_HISTORY_JSON] = settings.searchHistoryJson

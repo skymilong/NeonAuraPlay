@@ -237,17 +237,25 @@ fun SettingsScreen(
     lanStatus: LanServerStatus,
     indexStatus: LibraryIndexStatus = LibraryIndexStatus(),
     serverTestResult: ServerConnectionResult?,
+    serverTestState: com.example.data.model.ServiceTestState = com.example.data.model.ServiceTestState.IDLE,
     jellyfinTestStatus: String? = null,
+    jellyfinTestState: com.example.data.model.ServiceTestState = com.example.data.model.ServiceTestState.IDLE,
     isTestingJellyfin: Boolean = false,
     aiTestStatus: String?,
+    aiTestState: com.example.data.model.ServiceTestState = com.example.data.model.ServiceTestState.IDLE,
     onSaveServer: (MediaServerEntity) -> Unit,
+    onTestAndSaveServer: ((MediaServerEntity) -> Unit)? = null,
     onSetActiveServer: (Long) -> Unit,
     onDeleteServer: (Long) -> Unit,
     onTestServer: (MediaServerEntity) -> Unit,
+    onClearServerTest: () -> Unit = {},
     onRebuildKtvIndex: () -> Unit = {},
     onTestAndSaveJellyfin: (JellyfinConfig) -> Unit = {},
+    onClearJellyfinTest: () -> Unit = {},
     onSaveAiConfig: (AiConfig) -> Unit,
+    onTestAndSaveAiConfig: ((AiConfig) -> Unit)? = null,
     onTestAiConfig: (AiConfig) -> Unit,
+    onClearAiTest: () -> Unit = {},
     onSaveLanSettings: (Int, String, Boolean) -> Unit,
     onToggleLanServer: (Boolean) -> Unit,
     onOpenLanQr: () -> Unit,
@@ -258,6 +266,8 @@ fun SettingsScreen(
     onSelectStylePack: (String) -> Unit = {},
     onImportStylePackJson: (String) -> Boolean = { false },
     onDeleteCustomStylePack: (String) -> Unit = {},
+    onUpdateStyleVisualTuning: (com.example.ui.theme.StyleVisualTuning) -> Unit = {},
+    onResetStyleVisualTuning: () -> Unit = {},
     onRequestAiStyleDesign: ((String) -> Unit)? = null,
     onSwitchAppMode: (AppMode) -> Unit = {},
     onSwitchVideoSubMode: (VideoSubMode) -> Unit = {},
@@ -358,6 +368,8 @@ fun SettingsScreen(
             onSelectStylePack = onSelectStylePack,
             onImportStylePackJson = onImportStylePackJson,
             onDeleteCustomStylePack = onDeleteCustomStylePack,
+            onUpdateStyleVisualTuning = onUpdateStyleVisualTuning,
+            onResetStyleVisualTuning = onResetStyleVisualTuning,
             onRequestAiStyleDesign = onRequestAiStyleDesign,
             onShowNotice = onShowNotice
         )
@@ -515,7 +527,25 @@ fun SettingsScreen(
                 }
             ) {
                 if (jfCfg.isConfigured) {
-                    val hasErr = !jellyfinTestStatus.isNullOrBlank() && !jellyfinTestStatus.startsWith("已连接")
+                    val effectiveJfState = when {
+                        isTestingJellyfin -> com.example.data.model.ServiceTestState.TESTING
+                        jellyfinTestState != com.example.data.model.ServiceTestState.IDLE -> jellyfinTestState
+                        else -> com.example.data.model.ServiceTestState.classifyMessage(jellyfinTestStatus)
+                    }
+                    val hasErr = effectiveJfState == com.example.data.model.ServiceTestState.ERROR
+                    val isTestingNow = effectiveJfState == com.example.data.model.ServiceTestState.TESTING
+                    val isConnected = effectiveJfState == com.example.data.model.ServiceTestState.SUCCESS
+                    val statusTint = when {
+                        hasErr -> ErrorCrimson
+                        isTestingNow -> ElectricCyan
+                        else -> EmeraldReady
+                    }
+                    val statusBadge = when {
+                        hasErr -> "连接异常"
+                        isTestingNow -> "连接中"
+                        isConnected -> "已连接"
+                        else -> "已配置"
+                    }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -529,7 +559,7 @@ fun SettingsScreen(
                         Icon(
                             Icons.Default.CheckCircle,
                             contentDescription = null,
-                            tint = if (hasErr) ErrorCrimson else EmeraldReady,
+                            tint = statusTint,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(8.dp))
@@ -547,8 +577,8 @@ fun SettingsScreen(
                                     modifier = Modifier.weight(1f, fill = false)
                                 )
                                 CompactStatusTag(
-                                    text = if (hasErr) "连接异常" else "已配置",
-                                    color = if (hasErr) ErrorCrimson else EmeraldReady
+                                    text = statusBadge,
+                                    color = statusTint
                                 )
                             }
                             Text(
@@ -562,7 +592,7 @@ fun SettingsScreen(
                                 Text(
                                     text = jellyfinTestStatus,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (jellyfinTestStatus.startsWith("已连接")) EmeraldReady else ErrorCrimson,
+                                    color = statusTint,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -658,10 +688,21 @@ fun SettingsScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         if (!aiTestStatus.isNullOrBlank()) {
+                            val effectiveAiState = if (aiTestState != com.example.data.model.ServiceTestState.IDLE) {
+                                aiTestState
+                            } else {
+                                com.example.data.model.ServiceTestState.classifyMessage(aiTestStatus)
+                            }
+                            val aiStatusColor = when (effectiveAiState) {
+                                com.example.data.model.ServiceTestState.SUCCESS -> EmeraldReady
+                                com.example.data.model.ServiceTestState.TESTING -> ElectricCyan
+                                com.example.data.model.ServiceTestState.ERROR -> ErrorCrimson
+                                com.example.data.model.ServiceTestState.IDLE -> ElectricCyan
+                            }
                             Text(
                                 text = aiTestStatus,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = ElectricCyan,
+                                color = aiStatusColor,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -905,18 +946,23 @@ fun SettingsScreen(
         OpenListServerDialog(
             initialServer = editingOpenListServer,
             serverTestResult = serverTestResult,
+            serverTestState = serverTestState,
             onDismiss = { showOpenListDialog = false },
             onTestServer = onTestServer,
-            onSaveServer = onSaveServer
+            onSaveServer = onSaveServer,
+            onTestAndSaveServer = onTestAndSaveServer,
+            onClearServerTest = onClearServerTest
         )
     }
     if (showJellyfinDialog) {
         JellyfinConfigDialog(
             initialConfig = settings.jellyfinConfig,
             jellyfinTestStatus = jellyfinTestStatus,
+            jellyfinTestState = jellyfinTestState,
             isTestingJellyfin = isTestingJellyfin,
             onDismiss = { showJellyfinDialog = false },
-            onTestAndSaveJellyfin = onTestAndSaveJellyfin
+            onTestAndSaveJellyfin = onTestAndSaveJellyfin,
+            onClearJellyfinTest = onClearJellyfinTest
         )
     }
     if (showAiDialog) {
@@ -924,9 +970,12 @@ fun SettingsScreen(
             initialConfig = settings.aiConfig,
             isMusicMode = isMusicMode,
             aiTestStatus = aiTestStatus,
+            aiTestState = aiTestState,
             onDismiss = { showAiDialog = false },
             onTestAiConfig = onTestAiConfig,
-            onSaveAiConfig = onSaveAiConfig
+            onSaveAiConfig = onSaveAiConfig,
+            onTestAndSaveAiConfig = onTestAndSaveAiConfig,
+            onClearAiTest = onClearAiTest
         )
     }
 }
