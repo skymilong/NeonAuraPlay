@@ -261,7 +261,8 @@ public struct JellyfinAlbum: Codable, Equatable, Sendable, Identifiable {
     public var imageUrl: String?
     public var songCount: Int
     public var itemType: String
-    public init(id: String = "", name: String = "", artist: String = "", year: Int? = nil, imageUrl: String? = nil, songCount: Int = 0, itemType: String = "MusicAlbum") {
+    public var overview: String
+    public init(id: String = "", name: String = "", artist: String = "", year: Int? = nil, imageUrl: String? = nil, songCount: Int = 0, itemType: String = "MusicAlbum", overview: String = "") {
         self.id = id
         self.name = name
         self.artist = artist
@@ -269,8 +270,9 @@ public struct JellyfinAlbum: Codable, Equatable, Sendable, Identifiable {
         self.imageUrl = imageUrl
         self.songCount = songCount
         self.itemType = itemType
+        self.overview = overview
     }
-    enum CodingKeys: String, CodingKey { case id, name, artist, year, imageUrl, songCount, itemType }
+    enum CodingKeys: String, CodingKey { case id, name, artist, year, imageUrl, songCount, itemType, overview }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
@@ -280,6 +282,7 @@ public struct JellyfinAlbum: Codable, Equatable, Sendable, Identifiable {
         imageUrl = try c.decodeIfPresent(String.self, forKey: .imageUrl)
         songCount = try c.decodeIfPresent(Int.self, forKey: .songCount) ?? 0
         itemType = try c.decodeIfPresent(String.self, forKey: .itemType) ?? "MusicAlbum"
+        overview = try c.decodeIfPresent(String.self, forKey: .overview) ?? ""
     }
 }
 
@@ -328,7 +331,9 @@ public struct JellyfinTrack: Codable, Equatable, Sendable, Identifiable {
     public var playbackPositionMs: Int64
     public var overview: String
     public var playlistItemId: String?
-    public init(id: String = "", title: String = "", artist: String = "", album: String = "", albumId: String? = nil, durationMs: Int64 = 0, imageUrl: String? = nil, streamUrl: String = "", authHeader: String? = nil, container: String? = nil, hasLyrics: Bool = false, itemType: String = "Audio", isFavorite: Bool = false, playCount: Int = 0, playbackPositionMs: Int64 = 0, overview: String = "", playlistItemId: String? = nil) {
+    public var indexNumber: Int?
+    public var parentIndexNumber: Int?
+    public init(id: String = "", title: String = "", artist: String = "", album: String = "", albumId: String? = nil, durationMs: Int64 = 0, imageUrl: String? = nil, streamUrl: String = "", authHeader: String? = nil, container: String? = nil, hasLyrics: Bool = false, itemType: String = "Audio", isFavorite: Bool = false, playCount: Int = 0, playbackPositionMs: Int64 = 0, overview: String = "", playlistItemId: String? = nil, indexNumber: Int? = nil, parentIndexNumber: Int? = nil) {
         self.id = id
         self.title = title
         self.artist = artist
@@ -346,8 +351,10 @@ public struct JellyfinTrack: Codable, Equatable, Sendable, Identifiable {
         self.playbackPositionMs = playbackPositionMs
         self.overview = overview
         self.playlistItemId = playlistItemId
+        self.indexNumber = indexNumber
+        self.parentIndexNumber = parentIndexNumber
     }
-    enum CodingKeys: String, CodingKey { case id, title, artist, album, albumId, durationMs, imageUrl, streamUrl, authHeader, container, hasLyrics, itemType, isFavorite, playCount, playbackPositionMs, overview, playlistItemId }
+    enum CodingKeys: String, CodingKey { case id, title, artist, album, albumId, durationMs, imageUrl, streamUrl, authHeader, container, hasLyrics, itemType, isFavorite, playCount, playbackPositionMs, overview, playlistItemId, indexNumber, parentIndexNumber }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
@@ -367,6 +374,8 @@ public struct JellyfinTrack: Codable, Equatable, Sendable, Identifiable {
         playbackPositionMs = try c.decodeIfPresent(Int64.self, forKey: .playbackPositionMs) ?? 0
         overview = try c.decodeIfPresent(String.self, forKey: .overview) ?? ""
         playlistItemId = try c.decodeIfPresent(String.self, forKey: .playlistItemId)
+        indexNumber = try c.decodeIfPresent(Int.self, forKey: .indexNumber)
+        parentIndexNumber = try c.decodeIfPresent(Int.self, forKey: .parentIndexNumber)
     }
 }
 
@@ -434,6 +443,8 @@ public struct AiConfig: Codable, Equatable, Sendable {
 }
 
 public struct AppSettings: Codable, Equatable, Sendable {
+    public static let defaultGitHubReleaseRepo = "skymilong/NeonAuraPlay"
+    public static let defaultAppVersion = "1.0.5"
     public var appMode: AppMode
     public var videoSubMode: VideoSubMode
     public var videoDefaultSpeed: Double
@@ -451,9 +462,15 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var themeAppearanceMode: ThemeAppearanceMode
     public var activeStylePackId: String
     public var customStylePacksJson: String
+    public var styleVisualTuningJson: String
     public var musicPlaybackSchedule: MusicPlaybackSchedule
     public var githubReleaseRepo: String
-    public init(appMode: AppMode = AppMode.VIDEO, videoSubMode: VideoSubMode = VideoSubMode.CINEMA, videoDefaultSpeed: Double = 1.0, videoAutoResume: Bool = true, jellyfinConfig: JellyfinConfig = JellyfinConfig(), aiConfig: AiConfig = AiConfig(), defaultUsername: String = "房主", fairRoundRobinEnabled: Bool = true, lanServerPort: Int = 8899, lanRoomPasscode: String = "", lanAutoStart: Bool = true, subtitleFontSizeSp: Double = 24, hdForceMode: Bool = false, uiScale: Double = 0.92, themeAppearanceMode: ThemeAppearanceMode = ThemeAppearanceMode.DARK, activeStylePackId: String = "studio_default", customStylePacksJson: String = "", musicPlaybackSchedule: MusicPlaybackSchedule = MusicPlaybackSchedule(), githubReleaseRepo: String = "") {
+    public var sidebarDisplayMode: SidebarDisplayMode
+    public var videoGridLayout: Bool
+    public var searchHistoryJson: String
+    public var dynamicIslandEnabled: Bool
+    public var statusBarLyricEnabled: Bool
+    public init(appMode: AppMode = AppMode.VIDEO, videoSubMode: VideoSubMode = VideoSubMode.CINEMA, videoDefaultSpeed: Double = 1.0, videoAutoResume: Bool = true, jellyfinConfig: JellyfinConfig = JellyfinConfig(), aiConfig: AiConfig = AiConfig(), defaultUsername: String = "房主", fairRoundRobinEnabled: Bool = true, lanServerPort: Int = 8899, lanRoomPasscode: String = "", lanAutoStart: Bool = true, subtitleFontSizeSp: Double = 24, hdForceMode: Bool = false, uiScale: Double = 0.92, themeAppearanceMode: ThemeAppearanceMode = ThemeAppearanceMode.DARK, activeStylePackId: String = "studio_default", customStylePacksJson: String = "", styleVisualTuningJson: String = "", musicPlaybackSchedule: MusicPlaybackSchedule = MusicPlaybackSchedule(), githubReleaseRepo: String = AppSettings.defaultGitHubReleaseRepo, sidebarDisplayMode: SidebarDisplayMode = .EXPANDED, videoGridLayout: Bool = true, searchHistoryJson: String = "[]", dynamicIslandEnabled: Bool = true, statusBarLyricEnabled: Bool = true) {
         self.appMode = appMode
         self.videoSubMode = videoSubMode
         self.videoDefaultSpeed = videoDefaultSpeed
@@ -471,10 +488,17 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.themeAppearanceMode = themeAppearanceMode
         self.activeStylePackId = activeStylePackId
         self.customStylePacksJson = customStylePacksJson
+        self.styleVisualTuningJson = styleVisualTuningJson
         self.musicPlaybackSchedule = musicPlaybackSchedule
-        self.githubReleaseRepo = githubReleaseRepo
+        let cleanRepo = githubReleaseRepo.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.githubReleaseRepo = cleanRepo.isEmpty ? AppSettings.defaultGitHubReleaseRepo : cleanRepo
+        self.sidebarDisplayMode = sidebarDisplayMode
+        self.videoGridLayout = videoGridLayout
+        self.searchHistoryJson = searchHistoryJson
+        self.dynamicIslandEnabled = dynamicIslandEnabled
+        self.statusBarLyricEnabled = statusBarLyricEnabled
     }
-    enum CodingKeys: String, CodingKey { case appMode, videoSubMode, videoDefaultSpeed, videoAutoResume, jellyfinConfig, aiConfig, defaultUsername, fairRoundRobinEnabled, lanServerPort, lanRoomPasscode, lanAutoStart, subtitleFontSizeSp, hdForceMode, uiScale, themeAppearanceMode, activeStylePackId, customStylePacksJson, musicPlaybackSchedule, githubReleaseRepo }
+    enum CodingKeys: String, CodingKey { case appMode, videoSubMode, videoDefaultSpeed, videoAutoResume, jellyfinConfig, aiConfig, defaultUsername, fairRoundRobinEnabled, lanServerPort, lanRoomPasscode, lanAutoStart, subtitleFontSizeSp, hdForceMode, uiScale, themeAppearanceMode, activeStylePackId, customStylePacksJson, styleVisualTuningJson, musicPlaybackSchedule, githubReleaseRepo, sidebarDisplayMode, videoGridLayout, searchHistoryJson, dynamicIslandEnabled, statusBarLyricEnabled }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         appMode = try c.decodeIfPresent(AppMode.self, forKey: .appMode) ?? AppMode.VIDEO
@@ -494,8 +518,143 @@ public struct AppSettings: Codable, Equatable, Sendable {
         themeAppearanceMode = try c.decodeIfPresent(ThemeAppearanceMode.self, forKey: .themeAppearanceMode) ?? ThemeAppearanceMode.DARK
         activeStylePackId = try c.decodeIfPresent(String.self, forKey: .activeStylePackId) ?? "studio_default"
         customStylePacksJson = try c.decodeIfPresent(String.self, forKey: .customStylePacksJson) ?? ""
+        styleVisualTuningJson = try c.decodeIfPresent(String.self, forKey: .styleVisualTuningJson) ?? ""
         musicPlaybackSchedule = try c.decodeIfPresent(MusicPlaybackSchedule.self, forKey: .musicPlaybackSchedule) ?? MusicPlaybackSchedule()
-        githubReleaseRepo = try c.decodeIfPresent(String.self, forKey: .githubReleaseRepo) ?? ""
+        let rawRepo = (try c.decodeIfPresent(String.self, forKey: .githubReleaseRepo) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        githubReleaseRepo = rawRepo.isEmpty ? AppSettings.defaultGitHubReleaseRepo : rawRepo
+        sidebarDisplayMode = try c.decodeIfPresent(SidebarDisplayMode.self, forKey: .sidebarDisplayMode) ?? .EXPANDED
+        videoGridLayout = try c.decodeIfPresent(Bool.self, forKey: .videoGridLayout) ?? true
+        searchHistoryJson = try c.decodeIfPresent(String.self, forKey: .searchHistoryJson) ?? "[]"
+        dynamicIslandEnabled = try c.decodeIfPresent(Bool.self, forKey: .dynamicIslandEnabled) ?? true
+        statusBarLyricEnabled = try c.decodeIfPresent(Bool.self, forKey: .statusBarLyricEnabled) ?? true
+    }
+}
+
+public struct JellyfinPage<T: Sendable>: Sendable {
+    public var items: [T]
+    public var totalCount: Int
+    public var startIndex: Int
+    public var nextStartIndex: Int { startIndex + items.count }
+    public var hasMore: Bool { !items.isEmpty && nextStartIndex < totalCount }
+    public init(items: [T] = [], totalCount: Int = 0, startIndex: Int = 0) {
+        self.items = items
+        self.totalCount = totalCount
+        self.startIndex = startIndex
+    }
+}
+
+public struct MusicSearchSuggestion: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { "\(keyword.lowercased())::\(directAlbum?.id ?? typeBadge)" }
+    public var keyword: String
+    public var subtitle: String
+    public var typeBadge: String
+    public var directAlbum: JellyfinAlbum?
+    public init(keyword: String, subtitle: String = "", typeBadge: String = "", directAlbum: JellyfinAlbum? = nil) {
+        self.keyword = keyword
+        self.subtitle = subtitle
+        self.typeBadge = typeBadge
+        self.directAlbum = directAlbum
+    }
+}
+
+public struct AudiobookEpisodeSegment: Codable, Equatable, Sendable, Identifiable {
+    public var id: Int { index }
+    public var index: Int
+    public var startOffset: Int
+    public var count: Int
+    public var label: String
+    public init(index: Int, startOffset: Int, count: Int, label: String) {
+        self.index = index
+        self.startOffset = startOffset
+        self.count = count
+        self.label = label
+    }
+}
+
+public enum AudiobookPagination {
+    public static func segmentSizeForTotal(_ totalEpisodes: Int) -> Int {
+        totalEpisodes > 1000 ? 100 : 50
+    }
+    public static func buildSegments(totalEpisodes: Int) -> [AudiobookEpisodeSegment] {
+        guard totalEpisodes > 0 else { return [] }
+        let size = segmentSizeForTotal(totalEpisodes)
+        let segmentCount = (totalEpisodes + size - 1) / size
+        return (0..<segmentCount).map { idx in
+            let startOffset = idx * size
+            let endNumber = min((idx + 1) * size, totalEpisodes)
+            let count = max(0, endNumber - startOffset)
+            return AudiobookEpisodeSegment(index: idx, startOffset: startOffset, count: count, label: "\(startOffset + 1)-\(endNumber)")
+        }
+    }
+    public static func displayEpisodeNumber(segmentStartOffset: Int, indexInSegment: Int, totalEpisodes: Int, sortAscending: Bool) -> Int {
+        let rawPos = segmentStartOffset + indexInSegment
+        return sortAscending ? (rawPos + 1) : max(1, totalEpisodes - rawPos)
+    }
+    public static func ascendingIndexForSegmentItem(segmentStartOffset: Int, indexInSegment: Int, totalEpisodes: Int, sortAscending: Bool) -> Int {
+        let rawPos = segmentStartOffset + indexInSegment
+        return sortAscending ? max(0, rawPos) : max(0, totalEpisodes - 1 - rawPos)
+    }
+    public static func extractEpisodeNumberHint(_ input: String) -> Int? {
+        let clean = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        if let direct = Int(clean), direct > 0 { return direct }
+        let groups = clean.matches("^(?:第)?\\s*(\\d{1,5})\\s*(?:集|章|回|话)?$")
+        if let match = groups.first, match.count > 1, let num = Int(match[1]), num > 0 {
+            return num
+        }
+        return nil
+    }
+}
+
+public struct AudiobookQueueWindow: Codable, Equatable, Sendable {
+    public var albumId: String
+    public var albumName: String
+    public var totalEpisodes: Int
+    public var windowStartIndex: Int
+    public var windowEndIndex: Int
+    public init(albumId: String, albumName: String, totalEpisodes: Int, windowStartIndex: Int, windowEndIndex: Int) {
+        self.albumId = albumId
+        self.albumName = albumName
+        self.totalEpisodes = totalEpisodes
+        self.windowStartIndex = windowStartIndex
+        self.windowEndIndex = windowEndIndex
+    }
+}
+
+public enum SearchHistoryCodec {
+    public static let maxItems = 15
+    public static func decode(_ json: String?) -> [String] {
+        guard let raw = json, let data = raw.data(using: .utf8),
+              let arr = try? JSONDecoder().decode([String].self, from: data) else { return [] }
+        var seen: Set<String> = []
+        var result: [String] = []
+        for item in arr {
+            let clean = item.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else { continue }
+            if seen.insert(clean.lowercased()).inserted {
+                result.append(clean)
+                if result.count >= maxItems { break }
+            }
+        }
+        return result
+    }
+    public static func encode(_ items: [String]) -> String {
+        let capped = Array(items.prefix(maxItems))
+        guard let data = try? JSONEncoder().encode(capped),
+              let text = String(data: data, encoding: .utf8) else { return "[]" }
+        return text
+    }
+    public static func addQuery(currentJson: String, query: String) -> String {
+        let clean = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return currentJson }
+        var items = decode(currentJson).filter { $0.lowercased() != clean.lowercased() }
+        items.insert(clean, at: 0)
+        return encode(items)
+    }
+    public static func removeQuery(currentJson: String, query: String) -> String {
+        let clean = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let items = decode(currentJson).filter { $0.lowercased() != clean }
+        return encode(items)
     }
 }
 

@@ -12,9 +12,11 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
 @MainActor public final class NeonAuraStore: ObservableObject, LanPlaybackBridge {
     @Published public private(set) var settings = AppSettings()
     @Published public var selectedTab: AppTab = .DISCOVER
-    @Published public private(set) var videoHub = VideoHubUiState()
-    @Published public private(set) var discover = DiscoverUiState()
-    @Published public private(set) var music = MusicUiState()
+    @Published public internal(set) var videoHub = VideoHubUiState()
+    @Published public internal(set) var discover = DiscoverUiState()
+    @Published public internal(set) var music = MusicUiState()
+    @Published public internal(set) var audiobookDetail = AudiobookDetailState()
+    @Published public var mediaSearch = MediaSearchUiState()
     @Published public private(set) var playerState = PlayerUiState()
     @Published public private(set) var servers: [MediaServerEntity] = []
     @Published public private(set) var cachedSongs: [CachedSongEntity] = []
@@ -48,6 +50,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public let playerEngine: MediaPlayerEngine
     public let database: NeonAuraDatabase
     public let settingsStore: SettingsStore
+    public let localFavoritesRepo: LocalFavoritesRepository
     public let jellyfin: JellyfinApiClient
     public let openList: OpenListWebDavClient
     public let cacheManager: OfflineCacheManager
@@ -60,6 +63,11 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     private var subscriptions: Set<AnyCancellable> = []
     private var ticker: Task<Void, Never>?
     private var searchTask: Task<Void, Never>?
+    internal var suggestionSearchTask: Task<Void, Never>?
+    internal var catalogSearchTask: Task<Void, Never>?
+    internal var audiobookSearchTask: Task<Void, Never>?
+    internal var detailSearchTask: Task<Void, Never>?
+    internal var isExtendingAudiobookQueue = false
     private var settingsWriteTask: Task<Void, Never>?
     private var lastScheduleMinute = ""
     private var lastHistorySecond: Int64 = -1
@@ -76,11 +84,26 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public var activeSubtitleText: String { let cues = appMode == .MUSIC ? music.currentLyrics : subtitleCues; return cues.indices.contains(activeSubtitleIndex) ? cues[activeSubtitleIndex].text : "" }
     public var availableStylePacks: [KtvStylePack] { StylePackManager.allAvailablePacks(customStylePacks) }
     public var availableTabs: [AppTab] { appMode == .MUSIC ? [.DISCOVER, .MUSIC_LIBRARY, .AI_AGENT, .SETTINGS] : videoSubMode == .KTV ? [.DISCOVER, .QUEUE, .SINGERS, .CACHE, .AI_AGENT, .SETTINGS] : [.DISCOVER, .CACHE, .AI_AGENT, .SETTINGS] }
-    public func themeTokens(systemDark: Bool) -> KtvThemeTokens { StylePackManager.resolveTokens(activePackId: settings.activeStylePackId, customPacks: customStylePacks, isDark: settings.themeAppearanceMode == .DARK || settings.themeAppearanceMode == .SYSTEM && systemDark) }
+    public var visualTuning: StyleVisualTuning { StyleVisualTuning.fromJson(settings.styleVisualTuningJson) }
+    public var searchHistory: [String] { SearchHistoryCodec.decode(settings.searchHistoryJson) }
+    public var appVersionName: String {
+        let infoVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        let clean = infoVersion?.trimmed ?? ""
+        return clean.isEmpty ? AppSettings.defaultAppVersion : clean
+    }
+    public func themeTokens(systemDark: Bool) -> KtvThemeTokens {
+        StylePackManager.resolveTokens(
+            activePackId: settings.activeStylePackId,
+            customPacks: customStylePacks,
+            isDark: settings.themeAppearanceMode == .DARK || (settings.themeAppearanceMode == .SYSTEM && systemDark),
+            visualTuning: visualTuning
+        )
+    }
     public init(rootDirectory: URL, playerEngine: MediaPlayerEngine, transport: HTTPTransport = URLSessionTransport()) throws {
         root = rootDirectory; self.playerEngine = playerEngine
         database = try NeonAuraDatabase(url: rootDirectory.appendingPathComponent("database.json"))
         settingsStore = try SettingsStore(url: rootDirectory.appendingPathComponent("settings.json"))
+        localFavoritesRepo = LocalFavoritesRepository(url: rootDirectory.appendingPathComponent("local-favorites.json"))
         jellyfin = JellyfinApiClient(transport: transport); openList = OpenListWebDavClient(transport: transport)
         cacheManager = OfflineCacheManager(database: database, client: openList, root: rootDirectory.appendingPathComponent("Cache"))
         subtitleSearch = SubtitleSearchService(openListClient: openList, transport: transport); aiClient = CustomAiServiceClient(transport: transport)
@@ -105,7 +128,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         ticker = Task { [weak self] in while !Task.isCancelled { try? await Task.sleep(nanoseconds: 1_000_000_000); guard !Task.isCancelled else { break }; await self?.tick() } }
         log("启动完成")
     }
-    public func shutdown() { ticker?.cancel(); searchTask?.cancel(); voiceEngine?.stopListening(); lanServer.stop(); playerEngine.stop() }
+    public func shutdown() { ticker?.cancel(); searchTask?.cancel(); suggestionSearchTask?.cancel(); catalogSearchTask?.cancel(); audiobookSearchTask?.cancel(); detailSearchTask?.cancel(); voiceEngine?.stopListening(); lanServer.stop(); playerEngine.stop() }
     public func refreshDatabase() async {
         let snapshot = await database.snapshot()
         servers = snapshot.mediaServers; cachedSongs = snapshot.cachedSongs; singerSongStats = snapshot.singerSongStats; personalPlaylists = snapshot.personalPlaylists
@@ -113,8 +136,8 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         queueEngine = KtvQueueEngine(items: snapshot.queueItems, singerStats: snapshot.singerSongStats, fairRoundRobinEnabled: settings.fairRoundRobinEnabled)
         queueItems = queueEngine.activeQueue; singers = queueEngine.singerSummaries; cacheSizeBytes = await cacheManager.storageSizeBytes()
     }
-    private func perform(_ body: @escaping @MainActor () async throws -> Void) { Task { do { try await body() } catch is CancellationError { } catch { report(error) } } }
-    private func report(_ error: Error) { errorMessage = error.localizedDescription; log(error.localizedDescription, level: "ERROR") }
+    internal func perform(_ body: @escaping @MainActor () async throws -> Void) { Task { do { try await body() } catch is CancellationError { } catch { report(error) } } }
+    internal func report(_ error: Error) { errorMessage = error.localizedDescription; log(error.localizedDescription, level: "ERROR") }
     public func log(_ message: String, level: String = "INFO") { diagnostics.append(DiagnosticsEntry(level: level, message: message)); if diagnostics.count > 500 { diagnostics.removeFirst(diagnostics.count - 500) } }
     public func clearDiagnostics() { diagnostics.removeAll() }
     public func exportDiagnostics() -> String { diagnostics.map { "\($0.date.ISO8601Format()) [\($0.level)] \($0.message)" }.joined(separator: "\n") }
@@ -146,9 +169,18 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public func saveServer(_ server: MediaServerEntity) { perform { _ = try await self.database.saveServer(server); await self.refreshDatabase() } }
     public func deleteServer(id: Int64) { perform { try await self.database.deleteServer(id: id); await self.refreshDatabase() } }
     public func selectServer(id: Int64) { perform { try await self.database.setActiveServer(id: id); await self.refreshDatabase(); self.browseDirectory() } }
-    public func testServer(_ server: MediaServerEntity) { isTestingServer = true; Task { let result = await openList.testConnection(server); serverTestMessage = result.message; isTestingServer = false } }
+    public func testServer(_ server: MediaServerEntity) {
+        isTestingServer = true
+        serverTestMessage = "正在测试连接..."
+        Task {
+            let result = await openList.testConnection(server)
+            serverTestMessage = result.message
+            isTestingServer = false
+        }
+    }
     public func testAiConfig(_ config: AiConfig) {
-        isTestingAi = true; aiTestMessage = nil
+        isTestingAi = true
+        aiTestMessage = "正在验证 AI 服务..."
         Task {
             defer { self.isTestingAi = false }
             do {
@@ -159,7 +191,38 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
             }
         }
     }
-    public func testJellyfin(_ config: JellyfinConfig) { music.isTesting = true; perform { defer { self.music.isTesting = false }; let result = try await self.jellyfin.authenticateAndTest(config); var next = self.settings; next.jellyfinConfig = result.resolvedConfig; try await self.updateSettings(next); self.music.testStatus = result.message; self.loadVideoHub(); self.loadMusicHub() } }
+    public func testJellyfin(_ config: JellyfinConfig) {
+        music.isTesting = true
+        music.testStatus = "正在连接 Jellyfin 服务器..."
+        Task {
+            defer { self.music.isTesting = false }
+            do {
+                let previousCfg = self.settings.jellyfinConfig
+                let result = try await self.jellyfin.authenticateAndTest(config)
+                let prevHost = previousCfg.serverUrl.trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+                let nextHost = result.resolvedConfig.serverUrl.trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/")).lowercased()
+                let switchedAccount = prevHost != nextHost || (!previousCfg.userId.trimmed.isEmpty && previousCfg.userId != result.resolvedConfig.userId)
+                var next = self.settings
+                next.jellyfinConfig = result.resolvedConfig
+                try await self.updateSettings(next)
+                if switchedAccount {
+                    self.music.selectedLibraryId = nil
+                    self.music.selectedAlbum = nil
+                    self.music.selectedArtist = nil
+                    self.music.selectedPlaylist = nil
+                    self.audiobookDetail = AudiobookDetailState()
+                    self.videoHub.selectedJellyfinLibraryId = nil
+                    self.videoHub.selectedSeries = nil
+                }
+                self.music.testStatus = result.message
+                self.loadVideoHub()
+                self.loadMusicHub()
+            } catch {
+                self.music.testStatus = "连接失败: \(error.localizedDescription)"
+                self.report(error)
+            }
+        }
+    }
     public func loadVideoHub() {
         guard settings.jellyfinConfig.isConfigured else { return }; videoHub.isLoadingJellyfin = true
         perform { defer { self.videoHub.isLoadingJellyfin = false }; let config = self.settings.jellyfinConfig; self.videoHub.jellyfinLibraries = try await self.jellyfin.fetchVideoLibraries(config); self.videoHub.jellyfinResumeItems = try await self.jellyfin.fetchResumeVideoItems(config); self.videoHub.jellyfinItems = try await self.jellyfin.fetchVideoItems(config, parentId: self.videoHub.selectedJellyfinLibraryId); self.videoHub.jellyfinError = nil }
@@ -375,6 +438,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public func clearMusicQueue() {
         music.queue.removeAll()
         music.currentIndex = -1
+        music.audiobookQueueWindow = nil
         music.currentLyrics = []
         playerEngine.stop()
     }
@@ -407,27 +471,162 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         await refreshDatabase()
     }
     public func adjustSubtitleOffset(_ deltaMs: Int64) { subtitleOffsetMs += deltaMs; if let id = activeCachedSong?.id { perform { try await self.database.transaction { state in if let i = state.cachedSongs.firstIndex(where: { $0.id == id }) { state.cachedSongs[i].subtitleOffsetMs = self.subtitleOffsetMs } } } } }
-    public func loadMusicHub() { guard settings.jellyfinConfig.isConfigured else { return }; music.isLoading = true; perform { defer { self.music.isLoading = false }; let c = self.settings.jellyfinConfig; self.music.libraries = try await self.jellyfin.fetchMediaLibraries(c); self.music.dailyPicks = try await self.jellyfin.fetchDailyRecommendations(c, parentId: self.music.selectedLibraryId); self.music.recentTracks = (try? await self.jellyfin.fetchResumeAndRecent(c, parentId: self.music.selectedLibraryId)) ?? []; self.music.favoriteTracks = (try? await self.jellyfin.fetchFavoriteTracks(c, parentId: self.music.selectedLibraryId)) ?? []; self.music.latestAlbums = (try? await self.jellyfin.fetchLatestAdditions(c, parentId: self.music.selectedLibraryId)) ?? []; self.music.playlists = (try? await self.jellyfin.fetchPlaylists(c)) ?? []; self.music.tracks = try await self.jellyfin.fetchTracks(c, parentId: self.music.selectedLibraryId); self.music.error = nil } }
-    public func selectMusicLibrary(id: String?) { music.selectedLibraryId = id; music.selectedAlbum = nil; music.selectedArtist = nil; music.selectedPlaylist = nil; loadMusicHub() }
-    public func refreshDailyPicks() { music.isRefreshingDaily = true; perform { defer { self.music.isRefreshingDaily = false }; self.music.dailyPicks = try await self.jellyfin.fetchDailyRecommendations(self.settings.jellyfinConfig, parentId: self.music.selectedLibraryId) } }
-    public func setMusicLibrarySection(_ section: MusicLibrarySection) { music.librarySection = section; perform { if section == .ARTISTS { self.music.artists = try await self.jellyfin.fetchArtists(self.settings.jellyfinConfig, parentId: self.music.selectedLibraryId) }; if section == .ALBUMS { self.music.albums = try await self.jellyfin.fetchAlbums(self.settings.jellyfinConfig, parentId: self.music.selectedLibraryId) } } }
+    public func loadMusicHub() {
+        guard settings.jellyfinConfig.isConfigured else { return }
+        music.isLoading = true
+        perform {
+            defer { self.music.isLoading = false }
+            let c = self.settings.jellyfinConfig
+            await self.hydrateLocalFavorites(config: c)
+            let libs = try await self.jellyfin.fetchMediaLibraries(c)
+            self.music.libraries = libs
+            if let sel = self.music.selectedLibraryId, !libs.contains(where: { $0.id == sel }) {
+                self.music.selectedLibraryId = nil
+            }
+            let libId = self.music.selectedLibraryId
+            let includeFolders = self.isCurrentLibraryAudiobookLike
+            async let dailyTask = self.jellyfin.fetchDailyRecommendations(c, parentId: libId)
+            async let recentTask = try? self.jellyfin.fetchResumeAndRecent(c, parentId: libId)
+            async let latestTask = try? self.jellyfin.fetchLatestAdditions(c, parentId: libId)
+            async let playlistTask = try? self.jellyfin.fetchPlaylists(c)
+            async let albumPageTask = try? self.jellyfin.fetchAlbumsPaged(c, parentId: libId, includeFolders: includeFolders, startIndex: 0, limit: 60)
+
+            self.music.dailyPicks = (try? await dailyTask) ?? []
+            self.music.recentTracks = (await recentTask) ?? []
+            self.music.latestAlbums = (await latestTask) ?? []
+            self.music.playlists = (await playlistTask) ?? []
+            if let albumPage = await albumPageTask {
+                self.music.albums = albumPage.items
+                self.music.albumsTotalCount = albumPage.totalCount
+                self.music.hasMoreAlbums = albumPage.hasMore
+            }
+            await self.syncAndMergeFavorites(config: c)
+            self.music.error = nil
+        }
+    }
+    public func selectMusicLibrary(id: String?) {
+        music.selectedLibraryId = id
+        music.selectedAlbum = nil
+        music.selectedArtist = nil
+        music.selectedPlaylist = nil
+        music.detailSearchQuery = ""
+        audiobookDetail = AudiobookDetailState()
+        loadMusicHub()
+    }
+    public func refreshDailyPicks() {
+        music.isRefreshingDaily = true
+        perform {
+            defer { self.music.isRefreshingDaily = false }
+            self.music.dailyPicks = try await self.jellyfin.fetchDailyRecommendations(self.settings.jellyfinConfig, parentId: self.music.selectedLibraryId)
+            self.reconcileFavoriteFlags()
+        }
+    }
+    public func setMusicLibrarySection(_ section: MusicLibrarySection) {
+        music.librarySection = section
+        perform {
+            let c = self.settings.jellyfinConfig
+            switch section {
+            case .ARTISTS:
+                let page = try await self.jellyfin.fetchArtistsPaged(c, parentId: self.music.selectedLibraryId, startIndex: 0, limit: 60)
+                self.music.artists = page.items
+                self.music.artistsTotalCount = page.totalCount
+                self.music.hasMoreArtists = page.hasMore
+            case .ALBUMS:
+                let page = try await self.jellyfin.fetchAlbumsPaged(c, parentId: self.music.selectedLibraryId, includeFolders: self.isCurrentLibraryAudiobookLike, startIndex: 0, limit: 60)
+                self.music.albums = page.items
+                self.music.albumsTotalCount = page.totalCount
+                self.music.hasMoreAlbums = page.hasMore
+            case .PLAYLISTS:
+                self.music.playlists = (try? await self.jellyfin.fetchPlaylists(c)) ?? self.music.playlists
+            case .FAVORITES:
+                await self.syncAndMergeFavorites(config: c)
+            }
+        }
+    }
     public func setMusicLayout(_ layout: MusicLibraryDisplayLayout) { music.libraryDisplayLayout = layout }
-    public func searchMusic(_ query: String) { music.searchQuery = query; perform { self.music.tracks = try await self.jellyfin.fetchTracks(self.settings.jellyfinConfig, parentId: self.music.selectedLibraryId, searchTerm: query) } }
-    public func openArtist(_ artist: JellyfinArtist) { music.selectedArtist = artist; perform { self.music.selectedArtistAlbums = try await self.jellyfin.fetchAlbums(self.settings.jellyfinConfig, artistId: artist.id); self.music.tracks = try await self.jellyfin.fetchTracks(self.settings.jellyfinConfig, artistId: artist.id) } }
-    public func openAlbum(_ album: JellyfinAlbum) { music.selectedArtist = nil; music.selectedPlaylist = nil; music.selectedAlbum = album; perform { self.music.tracks = try await self.jellyfin.fetchTracks(self.settings.jellyfinConfig, parentId: album.id) } }
-    public func openPlaylist(_ playlist: JellyfinPlaylist) { music.selectedPlaylist = playlist; perform { self.music.tracks = try await self.jellyfin.fetchPlaylistTracks(self.settings.jellyfinConfig, playlistId: playlist.id) } }
-    public func closeMusicDetail() { music.selectedArtist = nil; music.selectedAlbum = nil; music.selectedPlaylist = nil; loadMusicHub() }
+    public func searchMusic(_ query: String) {
+        music.searchQuery = query
+        perform {
+            let page = try await self.jellyfin.fetchTracksPaged(self.settings.jellyfinConfig, parentId: self.music.selectedLibraryId, searchTerm: query, startIndex: 0, limit: 150)
+            self.music.tracks = page.items
+            self.music.tracksTotalCount = page.totalCount
+            self.music.hasMoreTracks = page.hasMore
+            self.reconcileFavoriteFlags()
+        }
+    }
+    public func openArtist(_ artist: JellyfinArtist) {
+        music.selectedArtist = artist
+        music.selectedAlbum = nil
+        music.selectedPlaylist = nil
+        music.detailSearchQuery = ""
+        audiobookDetail = AudiobookDetailState()
+        perform {
+            self.music.selectedArtistAlbums = try await self.jellyfin.fetchAlbumsPaged(self.settings.jellyfinConfig, artistId: artist.id, startIndex: 0, limit: 60).items
+            let page = try await self.jellyfin.fetchTracksPaged(self.settings.jellyfinConfig, artistId: artist.id, startIndex: 0, limit: 150)
+            self.music.tracks = page.items
+            self.music.tracksTotalCount = page.totalCount
+            self.music.hasMoreTracks = page.hasMore
+            self.reconcileFavoriteFlags()
+        }
+    }
+    public func openAlbum(_ album: JellyfinAlbum) {
+        if isAudiobookAlbum(album) {
+            openAudiobookDetail(album)
+            return
+        }
+        music.selectedArtist = nil
+        music.selectedPlaylist = nil
+        music.selectedAlbum = album
+        music.detailSearchQuery = ""
+        audiobookDetail = AudiobookDetailState()
+        perform {
+            let page = try await self.jellyfin.fetchTracksPaged(self.settings.jellyfinConfig, albumId: album.id, startIndex: 0, limit: 150)
+            if page.totalCount > 80 || page.items.contains(where: \.isAudiobook) {
+                self.music.selectedAlbum = nil
+                self.openAudiobookDetail(album, initialTotal: page.totalCount)
+                return
+            }
+            self.music.tracks = page.items
+            self.music.tracksTotalCount = page.totalCount
+            self.music.hasMoreTracks = page.hasMore
+            self.reconcileFavoriteFlags()
+        }
+    }
+    public func openPlaylist(_ playlist: JellyfinPlaylist) {
+        music.selectedArtist = nil
+        music.selectedAlbum = nil
+        music.selectedPlaylist = playlist
+        music.detailSearchQuery = ""
+        audiobookDetail = AudiobookDetailState()
+        perform {
+            let items = try await self.jellyfin.fetchPlaylistTracks(self.settings.jellyfinConfig, playlistId: playlist.id)
+            self.music.tracks = items
+            self.music.tracksTotalCount = items.count
+            self.music.hasMoreTracks = false
+            self.reconcileFavoriteFlags()
+        }
+    }
+    public func closeMusicDetail() {
+        music.selectedArtist = nil
+        music.selectedAlbum = nil
+        music.selectedPlaylist = nil
+        music.detailSearchQuery = ""
+        audiobookDetail = AudiobookDetailState()
+    }
     public func createMusicPlaylist(name: String, tracks: [JellyfinTrack] = []) { perform { _ = try await self.jellyfin.createPlaylist(self.settings.jellyfinConfig, name: name, itemIds: tracks.map(\.id)); self.music.playlists = try await self.jellyfin.fetchPlaylists(self.settings.jellyfinConfig) } }
     public func addToMusicPlaylist(playlistId: String, tracks: [JellyfinTrack]) { perform { try await self.jellyfin.addTracksToPlaylist(self.settings.jellyfinConfig, playlistId: playlistId, itemIds: tracks.map(\.id)); self.toastMessage = "已添加到歌单" } }
-    public func removeFromMusicPlaylist(playlistId: String, track: JellyfinTrack) { guard let entry = track.playlistItemId else { return }; perform { try await self.jellyfin.removeTrackFromPlaylist(self.settings.jellyfinConfig, playlistId: playlistId, playlistItemId: entry); self.music.tracks = try await self.jellyfin.fetchPlaylistTracks(self.settings.jellyfinConfig, playlistId: playlistId) } }
+    public func removeFromMusicPlaylist(playlistId: String, track: JellyfinTrack) { guard let entry = track.playlistItemId else { return }; perform { try await self.jellyfin.removeTrackFromPlaylist(self.settings.jellyfinConfig, playlistId: playlistId, playlistItemId: entry); self.music.tracks = try await self.jellyfin.fetchPlaylistTracks(self.settings.jellyfinConfig, playlistId: playlistId); self.reconcileFavoriteFlags() } }
     public func deleteMusicPlaylist(id: String) { perform { try await self.jellyfin.deletePlaylist(self.settings.jellyfinConfig, playlistId: id); self.loadMusicHub() } }
-    public func toggleFavorite(_ track: JellyfinTrack) { perform { try await self.jellyfin.setItemFavorite(self.settings.jellyfinConfig, itemId: track.id, favorite: !track.isFavorite); self.loadMusicHub() } }
+    public func toggleFavorite(_ track: JellyfinTrack) {
+        perform { await self.performToggleFavorite(track) }
+    }
     public func instantMix(_ track: JellyfinTrack) { perform { let tracks = try await self.jellyfin.fetchInstantMix(self.settings.jellyfinConfig, itemId: track.id); if let first = tracks.first { self.playMusic(first, queue: tracks) } } }
     public func playMusic(_ track: JellyfinTrack, queue: [JellyfinTrack] = []) {
+        music.audiobookQueueWindow = nil
         music.queue = queue.isEmpty ? [track] : queue; music.currentIndex = music.queue.firstIndex { $0.id == track.id } ?? 0
         loadMusicTrack(track)
     }
-    private func loadMusicTrack(_ track: JellyfinTrack) {
+    internal func loadMusicTrack(_ track: JellyfinTrack) {
         music.currentLyrics = []
         perform { guard let url = URL(string: track.streamUrl) else { throw NeonError.invalid("歌曲地址无效") }; try await self.playerEngine.load(MediaPlaybackRequest(url: url, headers: track.authHeader.map { ["Authorization": $0] } ?? [:], title: track.title, artist: track.artist, artworkURL: track.imageUrl.flatMap(URL.init(string:)), audioOnly: true, startPositionMs: track.playbackPositionMs)); self.playerEngine.setSpeed(self.music.playbackSpeed); self.music.currentLyrics = (try? await self.jellyfin.fetchTrackLyrics(self.settings.jellyfinConfig, itemId: track.id)) ?? []; try? await self.jellyfin.reportPlaybackProgress(self.settings.jellyfinConfig, itemId: track.id, positionMs: track.playbackPositionMs, paused: false, event: "Start") }
     }
@@ -458,11 +657,15 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public func startPictureInPicture() { playerEngine.startPictureInPicture() }
     public func next() {
         if appMode == .MUSIC {
-            guard !music.queue.isEmpty else { return }; let i = music.playMode == .LOOP_ONE ? music.currentIndex : music.playMode == .SHUFFLE ? Int.random(in: music.queue.indices) : (music.currentIndex + 1) % music.queue.count; playMusicQueueIndex(max(0, i))
+            playNextMusicTrack()
         } else if videoSubMode == .KTV { perform { _ = self.queueEngine.advance(); try await self.persistQueue(); self.playQueueFirst() } }
         else if videoHub.activePlaylist.indices.contains(videoHub.activePlaylistIndex + 1) { let playlist = videoHub.activePlaylist; playVideo(playlist[videoHub.activePlaylistIndex + 1], playlist: playlist) }
     }
-    public func previous() { if appMode == .MUSIC && !music.queue.isEmpty { playMusicQueueIndex((music.currentIndex - 1 + music.queue.count) % music.queue.count) } else if videoHub.activePlaylist.indices.contains(videoHub.activePlaylistIndex - 1) { let playlist = videoHub.activePlaylist; playVideo(playlist[videoHub.activePlaylistIndex - 1], playlist: playlist) } else { replay() } }
+    public func previous() {
+        if appMode == .MUSIC && !music.queue.isEmpty {
+            playPreviousMusicTrack()
+        } else if videoHub.activePlaylist.indices.contains(videoHub.activePlaylistIndex - 1) { let playlist = videoHub.activePlaylist; playVideo(playlist[videoHub.activePlaylistIndex - 1], playlist: playlist) } else { replay() }
+    }
     public func startLAN() { do { try lanServer.start(port: settings.lanServerPort, passcode: settings.lanRoomPasscode) } catch { report(error) } }
     public func stopLAN() { lanServer.stop() }
     public func exportBackup(password: String) throws -> String { try EncryptedConfigBackup.encrypt(ConfigBackupBundle(settings: settings, servers: servers), password: password) }
@@ -484,7 +687,19 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public func importStylePack(_ raw: String, activate: Bool = true) throws { let pack = try StylePackManager.parseStylePackJson(raw); customStylePacks.removeAll { $0.id == pack.id }; customStylePacks.append(pack); let json = String(data: try JSONEncoder().encode(customStylePacks), encoding: .utf8)!; editSettings { $0.customStylePacksJson = json; if activate { $0.activeStylePackId = pack.id } } }
     public func deleteStylePack(id: String) { customStylePacks.removeAll { $0.id == id }; let json = String(data: (try? JSONEncoder().encode(customStylePacks)) ?? Data("[]".utf8), encoding: .utf8)!; editSettings { $0.customStylePacksJson = json; if $0.activeStylePackId == id { $0.activeStylePackId = StylePackManager.defaultPackId } } }
     public func exportStylePack(id: String) -> String? { availableStylePacks.first { $0.id == id }.map(StylePackManager.exportPackJson) }
-    public func checkForUpdates() { updateState = .checking; Task { do { let release = try await GitHubReleaseChecker().fetchLatestRelease(repoInput: settings.githubReleaseRepo); updateState = release.hasUpdate ? .updateAvailable(release) : .upToDate(release) } catch { updateState = .error(error.localizedDescription) } } }
+    public func checkForUpdates() {
+        updateState = .checking
+        let repo = settings.githubReleaseRepo.trimmed.isEmpty ? AppSettings.defaultGitHubReleaseRepo : settings.githubReleaseRepo
+        let version = appVersionName
+        Task {
+            do {
+                let release = try await GitHubReleaseChecker().fetchLatestRelease(repoInput: repo, currentVersionName: version)
+                updateState = release.hasUpdate ? .updateAvailable(release) : .upToDate(release)
+            } catch {
+                updateState = .error(error.localizedDescription)
+            }
+        }
+    }
     private func configureVoice() { voiceEngine?.onState = { [weak self] in self?.voiceState = $0; self?.playerEngine.setDucked($0.isSpeaking) }; voiceEngine?.onTranscript = { [weak self] text, final in guard let self else { return }; if self.settings.aiConfig.localFastPathEnabled, let command = LocalFastCommandMatcher.matchInstantPlaybackCommand(text, wakeWord: self.settings.aiConfig.wakeWord) { self.handleFastCommand(command); self.voiceEngine?.interrupt() } else if final { let guarded = self.settings.aiConfig.wakeWordGuardEnabled; if !guarded || LocalFastCommandMatcher.extractAfterWakeWord(text, wakeWord: self.settings.aiConfig.wakeWord) != nil { self.sendAiMessage(LocalFastCommandMatcher.extractAfterWakeWord(text, wakeWord: self.settings.aiConfig.wakeWord) ?? text) } } } }
     public func startVoice() { perform { guard let voice = self.voiceEngine else { throw NeonError.unavailable("语音服务不可用") }; try await voice.startListening() } }
     public func stopVoice() { voiceEngine?.stopListening() }

@@ -82,7 +82,7 @@ public final class SubtitleSearchService {
     }
     public func searchLrcLibOnline(query: String) async throws -> [SubtitleCandidate] {
         let url = try HTTPUtilities.url(base: "https://lrclib.net", path: "/api/search", query: ["q": query.trimmed])
-        var request = URLRequest(url: url); request.setValue("NeonAuraPlay/1.0", forHTTPHeaderField: "User-Agent")
+        var request = URLRequest(url: url); request.setValue("NeonAuraPlay/1.0.5", forHTTPHeaderField: "User-Agent")
         let response = try await http.send(request); try response.requireSuccess()
         let rows = try JSONSerialization.jsonObject(with: response.data) as? [[String: Any]] ?? []
         return rows.enumerated().compactMap { index, row in

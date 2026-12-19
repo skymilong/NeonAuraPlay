@@ -6,12 +6,12 @@ struct JellyfinMusicScreen: View {
     @Environment(\.neonTheme) private var theme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-    @State private var searchQuery = ""
     @State private var showingCreatePlaylist = false
     @State private var addToPlaylistTrack: JellyfinTrack? = nil
     @State private var deleteTargetPlaylist: JellyfinPlaylist? = nil
 
     private var isRegular: Bool { horizontalSizeClass == .regular }
+    private var isAudiobookLibrary: Bool { store.music.selectedLibrary?.isAudiobook == true }
 
     var body: some View {
         Group {
@@ -25,7 +25,7 @@ struct JellyfinMusicScreen: View {
                 mainLibraryView
             }
         }
-        .background(theme.background.ignoresSafeArea())
+        .background(Color.clear)
         .sheet(isPresented: $showingCreatePlaylist) {
             CreatePlaylistDialog()
         }
@@ -48,8 +48,7 @@ struct JellyfinMusicScreen: View {
             Text("将从 Jellyfin 服务器删除此歌单，不会删除原始音频文件。")
         }
         .onAppear {
-            searchQuery = store.music.searchQuery
-            if store.settings.jellyfinConfig.isConfigured && store.music.tracks.isEmpty {
+            if store.settings.jellyfinConfig.isConfigured && store.music.albums.isEmpty && store.music.latestAlbums.isEmpty {
                 store.loadMusicHub()
             }
         }
@@ -58,10 +57,10 @@ struct JellyfinMusicScreen: View {
     private var mainLibraryView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                // Header + Layout switch
-                HStack {
+                // Header + Search Entry + Layout Switch
+                HStack(spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Jellyfin 音乐库")
+                        Text(isAudiobookLibrary ? "有声书库" : "Jellyfin 音乐库")
                             .font(theme.headlineFont(20, weight: .bold))
                             .foregroundStyle(theme.textPrimary)
                         Text(store.music.selectedLibrary?.name ?? "全部音频媒体库")
@@ -69,6 +68,15 @@ struct JellyfinMusicScreen: View {
                             .foregroundStyle(theme.textSecondary)
                     }
                     Spacer()
+
+                    Button {
+                        store.openMediaSearch()
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                    }
+                    .buttonStyle(NeonSecondaryButtonStyle(compact: true))
+                    .accessibilityLabel("搜索音乐与有声书")
+
                     Button {
                         let next: MusicLibraryDisplayLayout = store.music.libraryDisplayLayout == .GRID ? .LIST : .GRID
                         store.setMusicLayout(next)
@@ -78,7 +86,7 @@ struct JellyfinMusicScreen: View {
                     .buttonStyle(NeonSecondaryButtonStyle(compact: true))
                     .accessibilityLabel("切换布局")
 
-                    if store.music.librarySection == .PLAYLISTS {
+                    if !isAudiobookLibrary && store.music.librarySection == .PLAYLISTS {
                         Button {
                             showingCreatePlaylist = true
                         } label: {
@@ -122,38 +130,29 @@ struct JellyfinMusicScreen: View {
                         }
                     }
 
-                    // Section tabs
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(MusicLibrarySection.allCases) { section in
-                                NeonPillChip(
-                                    title: section.displayLabel,
-                                    isSelected: store.music.librarySection == section
-                                ) {
-                                    store.setMusicLibrarySection(section)
+                    // 4-tab simplified navigation (ALBUMS / ARTISTS / PLAYLISTS / FAVORITES), hidden in Audiobook-only mode
+                    if !isAudiobookLibrary {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                ForEach(MusicLibrarySection.allCases) { section in
+                                    NeonPillChip(
+                                        title: section.displayLabel,
+                                        badge: section == .FAVORITES && !store.music.favoriteTracks.isEmpty ? "\(store.music.favoriteTracks.count)" : nil,
+                                        isSelected: store.music.librarySection == section
+                                    ) {
+                                        store.setMusicLibrarySection(section)
+                                    }
                                 }
                             }
                         }
-                    }
-
-                    // Search bar
-                    HStack(spacing: 8) {
-                        NeonSearchField(
-                            text: $searchQuery,
-                            placeholder: "搜索曲目、艺人、专辑...",
-                            onSubmit: { store.searchMusic(searchQuery) },
-                            onClear: { store.searchMusic("") }
-                        )
-                        Button("搜索") {
-                            store.searchMusic(searchQuery)
-                        }
-                        .buttonStyle(NeonPrimaryButtonStyle(compact: true))
                     }
 
                     if store.music.isLoading {
                         ProgressView("加载中...")
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 32)
+                    } else if isAudiobookLibrary {
+                        albumsView
                     } else {
                         sectionContent
                     }
@@ -168,32 +167,52 @@ struct JellyfinMusicScreen: View {
     @ViewBuilder
     private var sectionContent: some View {
         switch store.music.librarySection {
-        case .ALL_TRACKS:
-            tracksListView(store.music.tracks, emptyTitle: "暂无曲目")
-        case .FAVORITES:
-            tracksListView(store.music.favoriteTracks, emptyTitle: "还没有收藏歌曲")
         case .ALBUMS:
             albumsView
         case .ARTISTS:
             artistsView
         case .PLAYLISTS:
             playlistsView
+        case .FAVORITES:
+            favoritesView
         }
     }
 
     @ViewBuilder
-    private func tracksListView(_ tracks: [JellyfinTrack], emptyTitle: String) -> some View {
+    private var favoritesView: some View {
+        let tracks = store.music.favoriteTracks
         if tracks.isEmpty {
-            NeonEmptyStateView(icon: "music.note", title: emptyTitle, message: "尝试切换媒体库或清空搜索关键词。")
+            NeonEmptyStateView(icon: "heart", title: "还没有喜欢的歌曲", message: "点亮任意单曲红心即可本地即时收藏，并自动同步至 Jellyfin。")
         } else {
-            LazyVStack(spacing: 8) {
-                ForEach(tracks) { track in
-                    JellyfinTrackRow(
-                        track: track,
-                        isPlaying: store.music.currentTrack?.id == track.id,
-                        onPlay: { store.playMusic(track, queue: tracks) },
-                        onAddToPlaylist: { addToPlaylistTrack = track }
-                    )
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 8) {
+                    Button {
+                        if let first = tracks.first { store.playMusic(first, queue: tracks) }
+                    } label: {
+                        Label("播放全部 (\(tracks.count))", systemImage: "play.fill")
+                    }
+                    .buttonStyle(NeonPrimaryButtonStyle(compact: true))
+
+                    Button {
+                        store.setMusicPlayMode(.SHUFFLE)
+                        if let pick = tracks.randomElement() { store.playMusic(pick, queue: tracks) }
+                    } label: {
+                        Label("随机播放", systemImage: "shuffle")
+                    }
+                    .buttonStyle(NeonSecondaryButtonStyle(compact: true))
+                    Spacer()
+                }
+
+                LazyVStack(spacing: 8) {
+                    ForEach(Array(tracks.enumerated()), id: \.element.id) { idx, track in
+                        JellyfinTrackRow(
+                            track: track,
+                            isPlaying: store.music.currentTrack?.id == track.id,
+                            indexNumber: idx + 1,
+                            onPlay: { store.playMusic(track, queue: tracks) },
+                            onAddToPlaylist: { addToPlaylistTrack = track }
+                        )
+                    }
                 }
             }
         }
@@ -203,54 +222,93 @@ struct JellyfinMusicScreen: View {
     private var albumsView: some View {
         let list = store.music.albums.isEmpty ? store.music.latestAlbums : store.music.albums
         if list.isEmpty {
-            NeonEmptyStateView(icon: "opticaldisc", title: "暂无专辑", message: "正在加载或当前库无专辑条目。")
-        } else if store.music.libraryDisplayLayout == .GRID {
-            let minWidth: CGFloat = isRegular ? 168 : 144
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: minWidth), spacing: 12)], spacing: 14) {
-                ForEach(list) { album in
-                    Button {
-                        store.openAlbum(album)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 6) {
-                            AsyncArtworkImage(urlString: album.imageUrl, cornerRadius: theme.cardCorner - 2, placeholderIcon: "opticaldisc")
-                                .aspectRatio(1, contentMode: .fit)
-                            Text(album.name)
-                                .font(theme.bodyFont(13.5, weight: .semibold))
-                                .foregroundStyle(theme.textPrimary)
-                                .lineLimit(1)
-                            Text("\(album.artist)\(album.year.map { " · \($0)" } ?? "")")
-                                .font(theme.captionFont(11.5))
-                                .foregroundStyle(theme.textSecondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
+            NeonEmptyStateView(
+                icon: isAudiobookLibrary ? "book.closed" : "opticaldisc",
+                title: isAudiobookLibrary ? "暂无有声书" : "暂无专辑",
+                message: "正在加载或当前库无专辑条目。"
+            )
         } else {
-            LazyVStack(spacing: 8) {
-                ForEach(list) { album in
-                    Button {
-                        store.openAlbum(album)
-                    } label: {
-                        HStack(spacing: 12) {
-                            AsyncArtworkImage(urlString: album.imageUrl, cornerRadius: 10, placeholderIcon: "opticaldisc")
-                                .frame(width: 52, height: 52)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(album.name)
-                                    .font(theme.bodyFont(14, weight: .semibold))
-                                    .foregroundStyle(theme.textPrimary)
-                                    .lineLimit(1)
-                                Text("\(album.artist)\(album.year.map { " · \($0)" } ?? "")")
-                                    .font(theme.captionFont(12))
-                                    .foregroundStyle(theme.textSecondary)
+            VStack(alignment: .leading, spacing: 12) {
+                if store.music.libraryDisplayLayout == .GRID {
+                    let minWidth: CGFloat = isRegular ? 168 : 144
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: minWidth), spacing: 12)], spacing: 14) {
+                        ForEach(list) { album in
+                            Button {
+                                if isAudiobookLibrary {
+                                    store.openAudiobookDetail(album)
+                                } else {
+                                    store.openAlbum(album)
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    AsyncArtworkImage(
+                                        urlString: album.imageUrl,
+                                        cornerRadius: theme.cardCorner - 2,
+                                        placeholderIcon: isAudiobookLibrary ? "book.closed.fill" : "opticaldisc"
+                                    )
+                                    .aspectRatio(1, contentMode: .fit)
+                                    Text(album.name)
+                                        .font(theme.bodyFont(13.5, weight: .semibold))
+                                        .foregroundStyle(theme.textPrimary)
+                                        .lineLimit(1)
+                                    Text("\(album.artist)\(album.year.map { " · \($0)" } ?? "")")
+                                        .font(theme.captionFont(11.5))
+                                        .foregroundStyle(theme.textSecondary)
+                                        .lineLimit(1)
+                                }
                             }
-                            Spacer()
-                            Image(systemName: "chevron.right").foregroundStyle(theme.textMuted)
+                            .buttonStyle(.plain)
                         }
-                        .neonCard(padding: 10)
                     }
-                    .buttonStyle(.plain)
+                } else {
+                    LazyVStack(spacing: 8) {
+                        ForEach(list) { album in
+                            Button {
+                                if isAudiobookLibrary {
+                                    store.openAudiobookDetail(album)
+                                } else {
+                                    store.openAlbum(album)
+                                }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    AsyncArtworkImage(
+                                        urlString: album.imageUrl,
+                                        cornerRadius: 10,
+                                        placeholderIcon: isAudiobookLibrary ? "book.closed.fill" : "opticaldisc"
+                                    )
+                                    .frame(width: 52, height: 52)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(album.name)
+                                            .font(theme.bodyFont(14, weight: .semibold))
+                                            .foregroundStyle(theme.textPrimary)
+                                            .lineLimit(1)
+                                        Text("\(album.artist)\(album.year.map { " · \($0)" } ?? "")\(album.songCount > 0 ? " · \(album.songCount) \(isAudiobookLibrary ? "集" : "首")" : "")")
+                                            .font(theme.captionFont(12))
+                                            .foregroundStyle(theme.textSecondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right").foregroundStyle(theme.textMuted)
+                                }
+                                .neonCard(padding: 10)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                if store.music.hasMoreAlbums {
+                    Button {
+                        store.loadMoreAlbums()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if store.music.isLoadingMoreAlbums { ProgressView() }
+                            Text(store.music.isLoadingMoreAlbums ? "正在加载更多..." : "加载更多（已显示 \(list.count) / \(store.music.albumsTotalCount)）")
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NeonSecondaryButtonStyle())
+                    .disabled(store.music.isLoadingMoreAlbums)
                 }
             }
         }
@@ -259,26 +317,42 @@ struct JellyfinMusicScreen: View {
     @ViewBuilder
     private var artistsView: some View {
         if store.music.artists.isEmpty {
-            NeonEmptyStateView(icon: "person.2.fill", title: "暂无艺人", message: "切换媒体库或刷新加载艺人目录。")
+            NeonEmptyStateView(icon: "person.2.fill", title: "暂无歌手", message: "切换媒体库或刷新加载歌手目录。")
         } else {
-            let minWidth: CGFloat = isRegular ? 156 : 132
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: minWidth), spacing: 12)], spacing: 14) {
-                ForEach(store.music.artists) { artist in
-                    Button {
-                        store.openArtist(artist)
-                    } label: {
-                        VStack(spacing: 8) {
-                            AsyncArtworkImage(urlString: artist.imageUrl, cornerRadius: 999, placeholderIcon: "person.fill")
-                                .aspectRatio(1, contentMode: .fit)
-                                .clipShape(Circle())
-                            Text(artist.name)
-                                .font(theme.bodyFont(13.5, weight: .semibold))
-                                .foregroundStyle(theme.textPrimary)
-                                .lineLimit(1)
+            VStack(alignment: .leading, spacing: 12) {
+                let minWidth: CGFloat = isRegular ? 156 : 132
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: minWidth), spacing: 12)], spacing: 14) {
+                    ForEach(store.music.artists) { artist in
+                        Button {
+                            store.openArtist(artist)
+                        } label: {
+                            VStack(spacing: 8) {
+                                AsyncArtworkImage(urlString: artist.imageUrl, cornerRadius: 999, placeholderIcon: "person.fill")
+                                    .aspectRatio(1, contentMode: .fit)
+                                    .clipShape(Circle())
+                                Text(artist.name)
+                                    .font(theme.bodyFont(13.5, weight: .semibold))
+                                    .foregroundStyle(theme.textPrimary)
+                                    .lineLimit(1)
+                            }
+                            .neonCard(padding: 10)
                         }
-                        .neonCard(padding: 10)
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
+                }
+
+                if store.music.hasMoreArtists {
+                    Button {
+                        store.loadMoreArtists()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if store.music.isLoadingMoreArtists { ProgressView() }
+                            Text(store.music.isLoadingMoreArtists ? "正在加载更多..." : "加载更多歌手（\(store.music.artists.count) / \(store.music.artistsTotalCount)）")
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NeonSecondaryButtonStyle())
+                    .disabled(store.music.isLoadingMoreArtists)
                 }
             }
         }
@@ -353,7 +427,7 @@ struct JellyfinTrackRow: View {
                 Text("\(indexNumber)")
                     .font(theme.labelFont(12.5, weight: .semibold))
                     .foregroundStyle(isPlaying ? theme.accent : theme.textMuted)
-                    .frame(width: 24)
+                    .frame(width: 26, alignment: .trailing)
             } else {
                 AsyncArtworkImage(
                     urlString: track.imageUrl,

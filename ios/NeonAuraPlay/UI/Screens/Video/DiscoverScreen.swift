@@ -126,7 +126,7 @@ struct DiscoverScreen: View {
             .padding(.top, 10)
             .padding(.bottom, 120)
         }
-        .background(theme.background.ignoresSafeArea())
+        .background(Color.clear)
         .sheet(item: $orderingItem) { item in
             OrderSongDialog(item: item)
         }

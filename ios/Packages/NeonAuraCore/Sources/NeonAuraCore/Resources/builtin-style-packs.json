@@ -3,7 +3,7 @@
     "schemaVersion": 1,
     "id": "studio_default",
     "name": "极简雅致",
-    "author": "NeonKTV",
+    "author": "NeonAuraPlay",
     "description": "柔和炭黑夜间与纯净雅白日间，低噪中性分割线与克制珊瑚红主色。",
     "isBuiltIn": true,
     "light": {
@@ -50,7 +50,7 @@
     "schemaVersion": 1,
     "id": "modern_indigo",
     "name": "现代对话蓝",
-    "author": "NeonKTV",
+    "author": "NeonAuraPlay",
     "description": "现代 AI 工作台风格，清爽蓝灰层次与专注对话阅读感。",
     "isBuiltIn": true,
     "light": {
@@ -97,7 +97,7 @@
     "schemaVersion": 1,
     "id": "warm_atelier",
     "name": "暖调纸墨",
-    "author": "NeonKTV",
+    "author": "NeonAuraPlay",
     "description": "护眼暖白纸感日间与深咖夜间，适合长时间音乐与点歌浏览。",
     "isBuiltIn": true,
     "light": {

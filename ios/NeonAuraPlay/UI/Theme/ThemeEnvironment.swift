@@ -71,15 +71,27 @@ struct ResolvedNeonTheme: Equatable {
     let dialogCorner: CGFloat
     let borderWidth: CGFloat
 
+    let backgroundMode: BackgroundStyleMode
+    let backgroundGradientStart: Color
+    let backgroundGradientMid: Color
+    let backgroundGradientEnd: Color
+    let gradientDirection: GradientDirection
+    let gradientIntensity: Double
+    let surfaceOpacity: Double
+
     init(tokens: KtvThemeTokens, uiScale: Double = 1.0) {
         self.isDark = tokens.isDark
         self.packId = tokens.packId
         self.packName = tokens.packName
         self.uiScale = CGFloat(min(1.15, max(0.75, uiScale)))
 
+        let effectiveOpacity = min(1.0, max(0.76, tokens.surfaceOpacity))
+        let rawSurface = Color(hex: tokens.surface)
+        let rawElevated = Color(hex: tokens.surfaceElevated)
+
         self.background = Color(hex: tokens.background)
-        self.surface = Color(hex: tokens.surface)
-        self.surfaceElevated = Color(hex: tokens.surfaceElevated)
+        self.surface = effectiveOpacity < 0.995 ? rawSurface.opacity(effectiveOpacity) : rawSurface
+        self.surfaceElevated = effectiveOpacity < 0.995 ? rawElevated.opacity(min(1.0, effectiveOpacity + 0.04)) : rawElevated
         self.surfaceHighest = Color(hex: tokens.surfaceHighest)
         self.border = Color(hex: tokens.border)
         self.accent = Color(hex: tokens.accent)
@@ -103,7 +115,15 @@ struct ResolvedNeonTheme: Equatable {
         self.buttonCorner = CGFloat(tokens.buttonCorner)
         self.inputCorner = CGFloat(tokens.inputCorner)
         self.dialogCorner = CGFloat(tokens.dialogCorner)
-        self.borderWidth = CGFloat(max(0.5, tokens.borderWidth))
+        self.borderWidth = CGFloat(max(0.0, tokens.borderWidth))
+
+        self.backgroundMode = tokens.backgroundMode
+        self.backgroundGradientStart = Color(hex: tokens.backgroundGradientStart)
+        self.backgroundGradientMid = Color(hex: tokens.backgroundGradientMid)
+        self.backgroundGradientEnd = Color(hex: tokens.backgroundGradientEnd)
+        self.gradientDirection = tokens.gradientDirection
+        self.gradientIntensity = tokens.gradientIntensity
+        self.surfaceOpacity = effectiveOpacity
     }
 
     static let fallbackDark = ResolvedNeonTheme(
@@ -187,6 +207,77 @@ struct NeonCardModifier: ViewModifier {
 extension View {
     func neonCard(elevated: Bool = false, padding: CGFloat = 14, cornerRadius: CGFloat? = nil) -> some View {
         modifier(NeonCardModifier(elevated: elevated, padding: padding, cornerOverride: cornerRadius))
+    }
+
+    func neonAppBackground(ignoresSafeArea: Bool = true) -> some View {
+        background(NeonAppBackgroundHost(ignoresSafeArea: ignoresSafeArea))
+    }
+}
+
+struct NeonAppBackgroundHost: View {
+    @Environment(\.neonTheme) private var theme
+    var ignoresSafeArea: Bool = true
+
+    var body: some View {
+        if ignoresSafeArea {
+            NeonAppBackgroundView(theme: theme).ignoresSafeArea()
+        } else {
+            NeonAppBackgroundView(theme: theme)
+        }
+    }
+}
+
+struct NeonAppBackgroundView: View {
+    let theme: ResolvedNeonTheme
+
+    var body: some View {
+        GeometryReader { proxy in
+            let maxDim = max(1, max(proxy.size.width, proxy.size.height))
+            ZStack {
+                theme.background
+
+                switch theme.backgroundMode {
+                case .SOLID:
+                    EmptyView()
+                case .LINEAR_GRADIENT:
+                    let endpoints = linearEndpoints(for: theme.gradientDirection)
+                    LinearGradient(
+                        colors: [theme.backgroundGradientStart, theme.backgroundGradientMid, theme.backgroundGradientEnd],
+                        startPoint: endpoints.start,
+                        endPoint: endpoints.end
+                    )
+                case .RADIAL_GLOW:
+                    RadialGradient(
+                        colors: [theme.backgroundGradientStart, theme.backgroundGradientMid, theme.background.opacity(0)],
+                        center: UnitPoint(x: 0.5, y: 0.08),
+                        startRadius: 0,
+                        endRadius: maxDim * 0.92
+                    )
+                case .AURORA:
+                    RadialGradient(
+                        colors: [theme.backgroundGradientStart, theme.background.opacity(0)],
+                        center: UnitPoint(x: 0.14, y: 0.10),
+                        startRadius: 0,
+                        endRadius: maxDim * 0.85
+                    )
+                    RadialGradient(
+                        colors: [theme.backgroundGradientEnd, theme.background.opacity(0)],
+                        center: UnitPoint(x: 0.88, y: 0.86),
+                        startRadius: 0,
+                        endRadius: maxDim * 0.78
+                    )
+                }
+            }
+        }
+    }
+
+    private func linearEndpoints(for dir: GradientDirection) -> (start: UnitPoint, end: UnitPoint) {
+        switch dir {
+        case .TOP_TO_BOTTOM: return (.top, .bottom)
+        case .DIAGONAL_TL_BR: return (.topLeading, .bottomTrailing)
+        case .DIAGONAL_TR_BL: return (.topTrailing, .bottomLeading)
+        case .LEFT_TO_RIGHT: return (.leading, .trailing)
+        }
     }
 }
 
@@ -705,11 +796,21 @@ extension ThemeAppearanceMode {
 extension MusicLibrarySection {
     var displayLabel: String {
         switch self {
-        case .ALL_TRACKS: return "曲目"
         case .ALBUMS: return "专辑"
-        case .ARTISTS: return "艺人"
+        case .ARTISTS: return "歌手"
         case .PLAYLISTS: return "歌单"
-        case .FAVORITES: return "收藏"
+        case .FAVORITES: return "喜欢"
+        }
+    }
+}
+
+extension ServiceTestState {
+    func statusColor(in theme: ResolvedNeonTheme) -> Color {
+        switch self {
+        case .SUCCESS: return theme.success
+        case .TESTING: return theme.secondary
+        case .ERROR: return theme.error
+        case .IDLE: return theme.textSecondary
         }
     }
 }

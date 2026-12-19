@@ -46,7 +46,7 @@ struct VideoHubScreen: View {
                 .padding(.bottom, 120)
             }
         }
-        .background(theme.background.ignoresSafeArea())
+        .background(Color.clear)
         .sheet(isPresented: $showingVideoPicker) {
             LocalFilePicker(subtitlesOnly: false, foldersOnly: false) { urls in
                 showingVideoPicker = false
@@ -155,6 +155,15 @@ struct VideoHubScreen: View {
 
                 Spacer(minLength: 4)
 
+                Button {
+                    store.toggleVideoGridLayout()
+                } label: {
+                    Image(systemName: store.settings.videoGridLayout ? "list.bullet" : "square.grid.2x2")
+                        .font(.system(size: 13.5, weight: .semibold))
+                }
+                .buttonStyle(NeonSecondaryButtonStyle(compact: true))
+                .accessibilityLabel(store.settings.videoGridLayout ? "切换为列表视图" : "切换为网格视图")
+
                 if let onOpenHistory {
                     Button(action: onOpenHistory) {
                         Label("片单/历史", systemImage: "clock.arrow.circlepath")
@@ -259,11 +268,17 @@ struct VideoHubScreen: View {
                         .padding(.vertical, 36)
                 } else if store.videoHub.jellyfinItems.isEmpty {
                     NeonEmptyStateView(icon: "film", title: "暂无影视内容", message: "切换媒体库或清空搜索关键词后重试。")
-                } else {
+                } else if store.settings.videoGridLayout {
                     let minWidth: CGFloat = isRegular ? 168 : 138
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: minWidth), spacing: 12)], spacing: 14) {
                         ForEach(store.videoHub.jellyfinItems) { item in
                             posterCard(item)
+                        }
+                    }
+                } else {
+                    LazyVStack(spacing: 8) {
+                        ForEach(store.videoHub.jellyfinItems) { item in
+                            posterListRow(item)
                         }
                     }
                 }
@@ -367,6 +382,55 @@ struct VideoHubScreen: View {
                     .foregroundStyle(theme.textSecondary)
                     .lineLimit(1)
             }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func posterListRow(_ item: JellyfinVideoItem) -> some View {
+        Button {
+            store.playJellyfinVideo(item)
+            if !item.isSeries && !item.isSeason {
+                store.isFullscreen = true
+            }
+        } label: {
+            HStack(spacing: 12) {
+                AsyncArtworkImage(
+                    urlString: item.imageUrl ?? item.backdropUrl,
+                    authHeader: item.authHeader,
+                    cornerRadius: 8,
+                    placeholderIcon: item.isSeries ? "tv" : "film"
+                )
+                .frame(width: 52, height: 74)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(item.title)
+                            .font(theme.bodyFont(14.5, weight: .semibold))
+                            .foregroundStyle(theme.textPrimary)
+                            .lineLimit(1)
+                        if item.isSeries {
+                            NeonStatusBadge(text: "剧集", color: theme.secondary)
+                        } else if let rating = item.communityRating, rating > 0 {
+                            NeonStatusBadge(text: String(format: "★ %.1f", rating), color: theme.tertiary)
+                        }
+                    }
+                    Text(item.displaySubtitle.isEmpty ? item.itemType : item.displaySubtitle)
+                        .font(theme.captionFont(12))
+                        .foregroundStyle(theme.textSecondary)
+                        .lineLimit(1)
+                    if !item.overview.isEmpty {
+                        Text(item.overview)
+                            .font(theme.captionFont(11.5))
+                            .foregroundStyle(theme.textMuted)
+                            .lineLimit(2)
+                    }
+                }
+                Spacer(minLength: 4)
+                Image(systemName: item.isSeries ? "chevron.right" : "play.circle.fill")
+                    .font(.system(size: item.isSeries ? 13 : 24))
+                    .foregroundStyle(item.isSeries ? theme.textMuted : theme.accent)
+            }
+            .neonCard(padding: 10)
         }
         .buttonStyle(.plain)
     }
@@ -613,6 +677,13 @@ struct VideoHubScreen: View {
                     .padding(.vertical, 32)
             } else if store.discover.items.isEmpty {
                 NeonEmptyStateView(icon: "folder", title: "目录为空", message: "当前路径下暂无文件或未命中关键词。")
+            } else if store.settings.videoGridLayout {
+                let minW: CGFloat = isRegular ? 220 : 162
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: minW), spacing: 12)], spacing: 12) {
+                    ForEach(store.discover.items) { item in
+                        openListGridCard(item)
+                    }
+                }
             } else {
                 LazyVStack(spacing: 8) {
                     ForEach(store.discover.items) { item in
@@ -738,6 +809,48 @@ struct VideoHubScreen: View {
         }
     }
 
+    private func openListGridCard(_ item: RemoteMediaItem) -> some View {
+        let isCached = store.cachedSongs.contains {
+            $0.serverId == item.serverId && $0.remotePath == item.remotePath && $0.downloadStatus == "COMPLETED"
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            ZStack {
+                RoundedRectangle(cornerRadius: max(8, theme.cardCorner - 2), style: .continuous)
+                    .fill(item.isDirectory ? theme.tertiarySoft : theme.accentSoft)
+                Image(systemName: item.isDirectory ? "folder.fill" : (item.isVideo ? "play.rectangle.fill" : "doc.text"))
+                    .font(.system(size: 30, weight: .semibold))
+                    .foregroundStyle(item.isDirectory ? theme.tertiary : (item.isVideo ? theme.accent : theme.textMuted))
+            }
+            .aspectRatio(16.0 / 9.0, contentMode: .fit)
+            .overlay(alignment: .topTrailing) {
+                if isCached {
+                    NeonStatusBadge(text: "已缓存", color: theme.success)
+                        .padding(6)
+                }
+            }
+
+            Text(item.isDirectory ? item.name : item.title)
+                .font(theme.bodyFont(13.5, weight: .semibold))
+                .foregroundStyle(theme.textPrimary)
+                .lineLimit(1)
+
+            Text(item.isDirectory ? "文件夹" : "\(item.artist) · \(MediaFileParser.formatFileSize(item.sizeBytes))")
+                .font(theme.captionFont(11))
+                .foregroundStyle(theme.textSecondary)
+                .lineLimit(1)
+        }
+        .neonCard(padding: 9)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if item.isDirectory {
+                store.browseDirectory(item.remotePath)
+            } else if item.isVideo {
+                store.playRemoteVideo(item)
+                store.isFullscreen = true
+            }
+        }
+    }
+
     // MARK: - Local Videos
 
     @ViewBuilder
@@ -776,6 +889,42 @@ struct VideoHubScreen: View {
                 title: "还没有本地视频",
                 message: "点击上方「导入视频」或「导入文件夹」，从 iPhone / iPad「文件」App、外接 U 盘或 iCloud Drive 直接零拷贝加载播放。"
             )
+        } else if store.settings.videoGridLayout {
+            let minW: CGFloat = isRegular ? 220 : 162
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: minW), spacing: 12)], spacing: 12) {
+                ForEach(store.filteredLocalVideos) { video in
+                    VStack(alignment: .leading, spacing: 8) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: max(8, theme.cardCorner - 2), style: .continuous)
+                                .fill(theme.accentSoft)
+                            Image(systemName: "play.circle.fill")
+                                .font(.system(size: 32))
+                                .foregroundStyle(theme.accent)
+                        }
+                        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+
+                        Text(video.title)
+                            .font(theme.bodyFont(13.5, weight: .semibold))
+                            .foregroundStyle(theme.textPrimary)
+                            .lineLimit(1)
+
+                        Text("\(video.folderName)\(video.durationMs > 0 ? " · \(MediaFileParser.formatDurationMs(video.durationMs))" : "")")
+                            .font(theme.captionFont(11))
+                            .foregroundStyle(theme.textSecondary)
+                            .lineLimit(1)
+                    }
+                    .neonCard(padding: 9)
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        store.playLocalVideo(video)
+                        store.isFullscreen = true
+                    }
+                    .contextMenu {
+                        Button { subtitleTargetVideo = video } label: { Label("挂载外挂字幕", systemImage: "captions.bubble") }
+                        Button(role: .destructive) { deleteTargetVideo = video } label: { Label("从列表移除", systemImage: "trash") }
+                    }
+                }
+            }
         } else {
             LazyVStack(spacing: 10) {
                 ForEach(store.filteredLocalVideos) { video in

@@ -95,7 +95,7 @@ struct AiChatScreen: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 108)
         }
-        .background(theme.background.ignoresSafeArea())
+        .background(Color.clear)
         .sheet(isPresented: $showingAiConfigSheet) {
             AiConfigDialog()
         }

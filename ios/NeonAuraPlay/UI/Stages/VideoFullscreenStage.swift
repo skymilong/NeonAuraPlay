@@ -719,7 +719,16 @@ struct VideoFullscreenStage: View {
                 .padding(12)
             }
         }
-        .background(Color(hex: "#12151F").opacity(0.95))
+        .background(
+            ZStack {
+                Color.black.opacity(0.88)
+                theme.surfaceHighest.opacity(theme.isDark ? 0.55 : 0.18)
+                theme.accent.opacity(0.06)
+            }
+        )
+        .overlay(alignment: .leading) {
+            Rectangle().fill(theme.accent.opacity(0.28)).frame(width: 0.8)
+        }
     }
 
     // MARK: - Frosted Bottom Option Sheets
@@ -879,12 +888,18 @@ struct VideoFullscreenStage: View {
             .padding(20)
             .frame(maxWidth: 540)
             .background(
-                PartialRoundedRectangle(topLeading: 24, topTrailing: 24, bottomLeading: 0, bottomTrailing: 0)
-                    .fill(Color(hex: "#161925").opacity(0.96))
+                ZStack {
+                    PartialRoundedRectangle(topLeading: max(16, theme.dialogCorner), topTrailing: max(16, theme.dialogCorner), bottomLeading: 0, bottomTrailing: 0)
+                        .fill(Color.black.opacity(0.90))
+                    PartialRoundedRectangle(topLeading: max(16, theme.dialogCorner), topTrailing: max(16, theme.dialogCorner), bottomLeading: 0, bottomTrailing: 0)
+                        .fill(theme.surfaceHighest.opacity(theme.isDark ? 0.48 : 0.14))
+                    PartialRoundedRectangle(topLeading: max(16, theme.dialogCorner), topTrailing: max(16, theme.dialogCorner), bottomLeading: 0, bottomTrailing: 0)
+                        .fill(theme.accent.opacity(0.07))
+                }
             )
             .overlay(
-                PartialRoundedRectangle(topLeading: 24, topTrailing: 24, bottomLeading: 0, bottomTrailing: 0)
-                    .stroke(Color.white.opacity(0.18), lineWidth: 1)
+                PartialRoundedRectangle(topLeading: max(16, theme.dialogCorner), topTrailing: max(16, theme.dialogCorner), bottomLeading: 0, bottomTrailing: 0)
+                    .stroke(theme.accent.opacity(0.32), lineWidth: max(0.8, theme.borderWidth))
             )
         }
         .transition(.move(edge: .bottom).combined(with: .opacity))

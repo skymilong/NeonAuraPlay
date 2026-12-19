@@ -49,7 +49,7 @@ struct SettingsScreen: View {
             .padding(.top, 10)
             .padding(.bottom, 120)
         }
-        .background(theme.background.ignoresSafeArea())
+        .background(Color.clear)
         .onAppear {
             defaultUsernameDraft = store.settings.defaultUsername
         }
@@ -76,6 +76,22 @@ struct SettingsScreen: View {
         VStack(alignment: .leading, spacing: 12) {
             NeonSectionHeader(title: "媒体与智能服务", subtitle: "Jellyfin · AI · 局域网点歌", icon: "server.rack")
 
+            let jfState = store.music.isTesting ? .TESTING : ServiceTestState.classifyMessage(store.music.testStatus)
+            let jfBadge: String = {
+                if jfState == .TESTING { return "连接中" }
+                if jfState == .ERROR { return "连接异常" }
+                if store.settings.jellyfinConfig.isConfigured {
+                    let user = store.settings.jellyfinConfig.effectiveUserDisplayName
+                    return user.isEmpty ? "已配置" : user
+                }
+                return "待配置"
+            }()
+            let jfBadgeColor: Color = {
+                if jfState == .TESTING { return theme.secondary }
+                if jfState == .ERROR { return theme.error }
+                return store.settings.jellyfinConfig.isConfigured ? theme.success : theme.tertiary
+            }()
+
             serviceRow(
                 icon: "play.tv.fill",
                 tint: theme.accent,
@@ -83,11 +99,15 @@ struct SettingsScreen: View {
                 subtitle: store.settings.jellyfinConfig.isConfigured
                     ? "\(store.settings.jellyfinConfig.serverName) · \(store.settings.jellyfinConfig.serverUrl)"
                     : "未配置 · 点击设置服务器与账号",
-                badge: store.settings.jellyfinConfig.isConfigured ? "已配置" : "待配置",
-                badgeColor: store.settings.jellyfinConfig.isConfigured ? theme.success : theme.tertiary
+                badge: jfBadge,
+                badgeColor: jfBadgeColor
             ) {
                 showingJellyfinDialog = true
             }
+
+            let aiState = store.isTestingAi ? .TESTING : ServiceTestState.classifyMessage(store.aiTestMessage)
+            let aiBadge = aiState == .TESTING ? "验证中" : aiState == .ERROR ? "连接异常" : store.settings.aiConfig.apiKey.isEmpty ? "待配置" : "已就绪"
+            let aiBadgeColor = aiState == .TESTING ? theme.secondary : aiState == .ERROR ? theme.error : store.settings.aiConfig.apiKey.isEmpty ? theme.tertiary : theme.success
 
             serviceRow(
                 icon: "sparkles",
@@ -96,8 +116,8 @@ struct SettingsScreen: View {
                 subtitle: store.settings.aiConfig.apiKey.isEmpty
                     ? "未配置 API Key · 支持 OpenAI 兼容与 Gemini"
                     : "\(store.settings.aiConfig.protocol.displayLabel) · \(store.settings.aiConfig.model)",
-                badge: store.settings.aiConfig.apiKey.isEmpty ? "待配置" : "已就绪",
-                badgeColor: store.settings.aiConfig.apiKey.isEmpty ? theme.tertiary : theme.success
+                badge: aiBadge,
+                badgeColor: aiBadgeColor
             ) {
                 showingAiDialog = true
             }

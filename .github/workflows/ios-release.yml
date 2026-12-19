@@ -1,11 +1,22 @@
 name: iOS unsigned IPA
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'GitHub Actions macOS runner label (use macos-15-intel if arm64 runners are congested)'
+        required: false
+        default: 'macos-15'
+        type: choice
+        options:
+          - macos-15
+          - macos-14
+          - macos-15-intel
+          - macos-latest
   push:
     branches: [main, feat/ios-ipad]
-    paths: ['ios/**', '.github/workflows/ios-release.yml']
+    paths: ['ios/**', 'version.properties', '.github/workflows/ios-release.yml']
   pull_request:
-    paths: ['ios/**', '.github/workflows/ios-release.yml']
+    paths: ['ios/**', 'version.properties', '.github/workflows/ios-release.yml']
 permissions:
   contents: read
 concurrency:
@@ -13,7 +24,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.runner || 'macos-15' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -22,6 +33,26 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks
           swift --version
+      - name: Sync version from version.properties
+        run: |
+          VERSION_NAME="1.0.5"
+          VERSION_CODE="12"
+          if [ -f version.properties ]; then
+            PROP_NAME="$(grep -E '^VERSION_NAME=' version.properties | head -n 1 | cut -d'=' -f2- | tr -d '[:space:]')"
+            PROP_CODE="$(grep -E '^VERSION_CODE=' version.properties | head -n 1 | cut -d'=' -f2- | tr -d '[:space:]')"
+            [ -n "$PROP_NAME" ] && VERSION_NAME="$PROP_NAME"
+            [ -n "$PROP_CODE" ] && VERSION_CODE="$PROP_CODE"
+          fi
+          echo "Resolved iOS version: ${VERSION_NAME} (${VERSION_CODE})"
+          python3 - "$VERSION_NAME" "$VERSION_CODE" <<'PY'
+          import re, sys
+          ver, code = sys.argv[1], sys.argv[2]
+          path = "ios/project.yml"
+          text = open(path, "r", encoding="utf-8").read()
+          text = re.sub(r'(MARKETING_VERSION:\s*)"[^"]*"', rf'\1"{ver}"', text)
+          text = re.sub(r'(CURRENT_PROJECT_VERSION:\s*)"[^"]*"', rf'\1"{code}"', text)
+          open(path, "w", encoding="utf-8").write(text)
+          PY
       - name: Ensure Xcode platform components
         run: |
           if ! xcrun metal -v; then
@@ -37,7 +68,10 @@ jobs:
           swift test
           swift run NeonAuraCoreVerification
       - name: Install XcodeGen
-        run: brew install xcodegen
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
       - name: Generate universal iPhone and iPad project
         working-directory: ios
         run: xcodegen generate
@@ -49,12 +83,7 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild -project NeonAuraPlay.xcodeproj -scheme NeonAuraPlay -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build | tee simulator-build-output.log
-      - name: Build Device Release
-        working-directory: ios
-        run: |
-          set -o pipefail
-          xcodebuild -project NeonAuraPlay.xcodeproj -scheme NeonAuraPlay -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO build | tee device-build-output.log
-      - name: Archive without signing
+      - name: Archive Device Release without signing
         working-directory: ios
         run: |
           set -o pipefail
@@ -82,4 +111,3 @@ jobs:
           path: |
             ios/build-output.log
             ios/simulator-build-output.log
-            ios/device-build-output.log

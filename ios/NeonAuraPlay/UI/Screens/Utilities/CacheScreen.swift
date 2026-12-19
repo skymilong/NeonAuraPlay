@@ -105,7 +105,7 @@ struct CacheScreen: View {
             .padding(.top, 10)
             .padding(.bottom, 120)
         }
-        .background(theme.background.ignoresSafeArea())
+        .background(Color.clear)
         .alert("清空全部离线缓存", isPresented: $confirmClearAll) {
             Button("取消", role: .cancel) {}
             Button("确认清空", role: .destructive) {

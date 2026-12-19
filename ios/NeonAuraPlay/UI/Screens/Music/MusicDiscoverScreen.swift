@@ -71,22 +71,30 @@ struct MusicDiscoverScreen: View {
                             .neonCard(padding: 12)
                     }
 
-                    // 1. Daily Recommendations
-                    dailyPicksSection
+                    if store.music.selectedLibrary?.isAudiobook == true {
+                        // Audiobook Library: Albums-Only Mode (matching Android v1.0.4)
+                        if !store.music.recentTracks.isEmpty {
+                            recentAndAudiobooksSection
+                        }
+                        audiobookLibraryShowcaseSection
+                    } else {
+                        // 1. Daily Recommendations
+                        dailyPicksSection
 
-                    // 2. Resume & Recent (including Audiobooks!)
-                    if !store.music.recentTracks.isEmpty {
-                        recentAndAudiobooksSection
-                    }
+                        // 2. Resume & Recent (including Audiobooks!)
+                        if !store.music.recentTracks.isEmpty {
+                            recentAndAudiobooksSection
+                        }
 
-                    // 3. Latest Additions Albums
-                    if !store.music.latestAlbums.isEmpty {
-                        latestAlbumsSection
-                    }
+                        // 3. Latest Additions Albums
+                        if !store.music.latestAlbums.isEmpty {
+                            latestAlbumsSection
+                        }
 
-                    // 4. Favorites Showcase
-                    if !store.music.favoriteTracks.isEmpty {
-                        favoritesSection
+                        // 4. Favorites Showcase
+                        if !store.music.favoriteTracks.isEmpty {
+                            favoritesSection
+                        }
                     }
                 }
             }
@@ -94,7 +102,7 @@ struct MusicDiscoverScreen: View {
             .padding(.top, 10)
             .padding(.bottom, 120)
         }
-        .background(theme.background.ignoresSafeArea())
+        .background(Color.clear)
         .sheet(item: $addToPlaylistTrack) { track in
             AddToPlaylistDialog(track: track)
         }
@@ -285,6 +293,64 @@ struct MusicDiscoverScreen: View {
         }
     }
 
+    // MARK: - Audiobook Library Albums-Only Showcase (v1.0.4)
+
+    private var audiobookLibraryShowcaseSection: some View {
+        let books = store.music.albums.isEmpty ? store.music.latestAlbums : store.music.albums
+        return VStack(alignment: .leading, spacing: 12) {
+            NeonSectionHeader(
+                title: "有声书书架",
+                subtitle: "共 \(store.music.albumsTotalCount > 0 ? store.music.albumsTotalCount : books.count) 部有声书 · 点击进入章节选集",
+                icon: "books.vertical.fill"
+            )
+
+            if books.isEmpty {
+                NeonEmptyStateView(icon: "book.closed", title: "暂无有声书", message: "请确认该 Jellyfin 库已完成扫描或切换其他媒体库。")
+            } else {
+                let minW: CGFloat = isRegular ? 168 : 144
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: minW), spacing: 12)], spacing: 14) {
+                    ForEach(books) { book in
+                        Button {
+                            store.openAudiobookDetail(book)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                AsyncArtworkImage(
+                                    urlString: book.imageUrl,
+                                    cornerRadius: theme.cardCorner - 2,
+                                    placeholderIcon: "book.closed.fill"
+                                )
+                                .aspectRatio(1, contentMode: .fit)
+                                Text(book.name)
+                                    .font(theme.bodyFont(13.5, weight: .semibold))
+                                    .foregroundStyle(theme.textPrimary)
+                                    .lineLimit(1)
+                                Text(book.artist.isEmpty ? (book.songCount > 0 ? "\(book.songCount) 集" : "有声书") : book.artist)
+                                    .font(theme.captionFont(11.5))
+                                    .foregroundStyle(theme.textSecondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if store.music.hasMoreAlbums {
+                    Button {
+                        store.loadMoreAlbums()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if store.music.isLoadingMoreAlbums { ProgressView() }
+                            Text(store.music.isLoadingMoreAlbums ? "正在加载更多..." : "加载更多有声书")
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NeonSecondaryButtonStyle())
+                    .disabled(store.music.isLoadingMoreAlbums)
+                }
+            }
+        }
+    }
+
     // MARK: - Latest Albums
 
     private var latestAlbumsSection: some View {
@@ -296,7 +362,9 @@ struct MusicDiscoverScreen: View {
                         let width: CGFloat = isRegular ? 160 : 138
                         Button {
                             store.openAlbum(album)
-                            store.selectedTab = .MUSIC_LIBRARY
+                            if store.audiobookDetail.album == nil {
+                                store.selectedTab = .MUSIC_LIBRARY
+                            }
                         } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 AsyncArtworkImage(

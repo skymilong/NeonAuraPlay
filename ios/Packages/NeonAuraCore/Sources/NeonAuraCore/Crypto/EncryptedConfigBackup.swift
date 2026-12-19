@@ -50,6 +50,9 @@ public enum EncryptedConfigBackup {
         normalized.musicPlaybackSchedule.stopHour = min(23, max(0, settings.musicPlaybackSchedule.stopHour))
         normalized.musicPlaybackSchedule.startMinute = min(59, max(0, settings.musicPlaybackSchedule.startMinute))
         normalized.musicPlaybackSchedule.stopMinute = min(59, max(0, settings.musicPlaybackSchedule.stopMinute))
+        normalized.styleVisualTuningJson = StyleVisualTuning.fromJson(settings.styleVisualTuningJson).toJsonString()
+        let cleanRepo = settings.githubReleaseRepo.trimmed
+        normalized.githubReleaseRepo = cleanRepo.isEmpty ? AppSettings.defaultGitHubReleaseRepo : cleanRepo
         let servers = try (root["servers"] as? [[String: Any]] ?? []).filter { !($0["baseUrl"] as? String ?? "").trimmed.isEmpty }.map { object -> MediaServerEntity in
             var server = try JSONDecoder().decode(MediaServerEntity.self, from: JSONSerialization.data(withJSONObject: object))
             server.id = 0; server.protocolMode = ProtocolMode.fromStorage(server.protocolMode).rawValue

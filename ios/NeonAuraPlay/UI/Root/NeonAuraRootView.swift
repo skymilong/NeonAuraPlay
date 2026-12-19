@@ -7,12 +7,10 @@ struct NeonAuraRootView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
-    @State private var showingQuickSearch = false
     @State private var showingLanQr = false
     @State private var showingLibraryPicker = false
     @State private var showingTimerDialog = false
     @State private var showingCinemaHistory = false
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     private var theme: ResolvedNeonTheme {
         ResolvedNeonTheme(
@@ -37,10 +35,14 @@ struct NeonAuraRootView: View {
         store.cachedSongs.filter { ["QUEUED", "DOWNLOADING"].contains($0.downloadStatus) }.count
     }
 
+    private var isImmersiveSubscreenOpen: Bool {
+        store.mediaSearch.isOpen || store.audiobookDetail.album != nil
+    }
+
     var body: some View {
         Group {
             if horizontalSizeClass == .regular {
-                iPadSplitLayout
+                iPadAdaptiveLayout
             } else {
                 iPhoneTabLayout
             }
@@ -85,9 +87,6 @@ struct NeonAuraRootView: View {
                 }
             }
             .environment(\.neonTheme, theme)
-        }
-        .sheet(isPresented: $showingQuickSearch) {
-            QuickSearchDialog().environment(\.neonTheme, theme)
         }
         .sheet(isPresented: $showingLanQr) {
             LanQrDialog().environment(\.neonTheme, theme)
@@ -149,36 +148,47 @@ struct NeonAuraRootView: View {
 
     private var iPhoneTabLayout: some View {
         ZStack(alignment: .bottom) {
-            VStack(spacing: 0) {
-                compactTopBar
-                activeScreenView
+            if store.mediaSearch.isOpen {
+                MediaSearchScreen()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .background(theme.background.ignoresSafeArea())
-
-            VStack(spacing: 8) {
-                if !store.isFullscreen {
-                    DockedMiniPlayerBar(
-                        onOpenQueue: {
-                            if store.appMode == .VIDEO && store.videoSubMode == .KTV {
-                                store.selectedTab = .QUEUE
-                            } else {
-                                store.isQueueOverlayOpen = true
-                            }
-                        }
-                    )
-                    .padding(.horizontal, 12)
+                    .transition(.opacity)
+            } else if store.audiobookDetail.album != nil {
+                AudiobookDetailScreen()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.move(edge: .trailing))
+            } else {
+                VStack(spacing: 0) {
+                    compactTopBar
+                    activeScreenView
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .neonAppBackground()
 
-                compactBottomTabBar
+                VStack(spacing: 8) {
+                    if !store.isFullscreen {
+                        DockedMiniPlayerBar(
+                            onOpenQueue: {
+                                if store.appMode == .VIDEO && store.videoSubMode == .KTV {
+                                    store.selectedTab = .QUEUE
+                                } else {
+                                    store.isQueueOverlayOpen = true
+                                }
+                            }
+                        )
+                        .padding(.horizontal, 12)
+                    }
+
+                    compactBottomTabBar
+                }
             }
         }
+        .animation(.easeInOut(duration: 0.2), value: store.mediaSearch.isOpen)
+        .animation(.easeInOut(duration: 0.2), value: store.audiobookDetail.album?.id)
         .ignoresSafeArea(.keyboard, edges: .bottom)
     }
 
     private var compactTopBar: some View {
         HStack(spacing: 8) {
-            // App Mark + Mode Toggle
             HStack(spacing: 2) {
                 modeChip(mode: .VIDEO, title: "视频", icon: "film.fill")
                 modeChip(mode: .MUSIC, title: "音乐", icon: "music.note")
@@ -195,8 +205,8 @@ struct NeonAuraRootView: View {
                 }
             }
 
-            topBarIconButton(icon: "magnifyingglass", label: "快速搜索") {
-                showingQuickSearch = true
+            topBarIconButton(icon: "magnifyingglass", label: "全局搜索") {
+                store.openMediaSearch()
             }
 
             if store.appMode == .MUSIC {
@@ -219,7 +229,7 @@ struct NeonAuraRootView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(theme.surface.opacity(0.95))
+        .background(theme.surface.opacity(0.92))
         .overlay(alignment: .bottom) {
             Rectangle().fill(theme.border.opacity(0.5)).frame(height: 0.6)
         }
@@ -270,22 +280,40 @@ struct NeonAuraRootView: View {
         }
     }
 
-    // MARK: - iPad Regular Adaptive Split Layout
+    // MARK: - iPad Regular Adaptive Layout with SidebarDisplayMode (EXPANDED / COMPACT / HIDDEN)
 
-    private var iPadSplitLayout: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            iPadSidebar
-                .navigationSplitViewColumnWidth(min: 230, ideal: 256, max: 290)
-        } detail: {
+    private var sidebarMode: SidebarDisplayMode { store.settings.sidebarDisplayMode }
+
+    private var iPadAdaptiveLayout: some View {
+        HStack(spacing: 0) {
+            if sidebarMode == .EXPANDED {
+                iPadExpandedSidebar
+                    .frame(width: 252)
+                    .transition(.move(edge: .leading))
+                Rectangle().fill(theme.border.opacity(0.5)).frame(width: 0.6)
+            } else if sidebarMode == .COMPACT {
+                iPadCompactRail
+                    .frame(width: 72)
+                    .transition(.move(edge: .leading))
+                Rectangle().fill(theme.border.opacity(0.5)).frame(width: 0.6)
+            }
+
             ZStack(alignment: .bottom) {
-                VStack(spacing: 0) {
-                    iPadDetailHeader
-                    activeScreenView
+                if store.mediaSearch.isOpen {
+                    MediaSearchScreen()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if store.audiobookDetail.album != nil {
+                    AudiobookDetailScreen()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    VStack(spacing: 0) {
+                        iPadDetailHeader
+                        activeScreenView
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
-                .background(theme.background.ignoresSafeArea())
 
-                if !store.isFullscreen {
+                if !store.isFullscreen && !isImmersiveSubscreenOpen {
                     DockedMiniPlayerBar(
                         onOpenQueue: {
                             if store.appMode == .VIDEO && store.videoSubMode == .KTV {
@@ -300,31 +328,62 @@ struct NeonAuraRootView: View {
                     .padding(.bottom, 14)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .topLeading) {
+                if sidebarMode == .HIDDEN && !isImmersiveSubscreenOpen {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            store.cycleSidebarDisplayMode()
+                        }
+                    } label: {
+                        Image(systemName: "sidebar.left")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(theme.textPrimary)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(theme.surfaceElevated))
+                            .overlay(Circle().stroke(theme.border, lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.leading, 14)
+                    .padding(.top, 10)
+                    .accessibilityLabel("展开侧边栏")
+                }
+            }
         }
-        .navigationSplitViewStyle(.balanced)
+        .neonAppBackground()
+        .animation(.easeInOut(duration: 0.22), value: sidebarMode)
     }
 
-    private var iPadSidebar: some View {
+    private var iPadExpandedSidebar: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // Brand Header
             HStack(spacing: 10) {
                 BundledResourceImage(name: "launcher", ext: "jpg", fallbackSystemName: "sparkles.tv.fill", contentMode: .fit)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 36, height: 36)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 VStack(alignment: .leading, spacing: 1) {
                     Text("NeonAuraPlay")
-                        .font(theme.headlineFont(17, weight: .bold))
+                        .font(theme.headlineFont(16.5, weight: .bold))
                         .foregroundStyle(theme.textPrimary)
                     Text("星幕影音 · iPad")
                         .font(theme.captionFont(11))
                         .foregroundStyle(theme.textSecondary)
                 }
                 Spacer()
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { store.cycleSidebarDisplayMode() }
+                } label: {
+                    Image(systemName: "sidebar.leading")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(theme.textSecondary)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(theme.surfaceElevated))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("切换精简侧边栏")
             }
             .padding(.horizontal, 14)
             .padding(.top, 14)
 
-            // Primary Mode Switcher
             VStack(spacing: 8) {
                 HStack(spacing: 4) {
                     modeChip(mode: .VIDEO, title: "视频", icon: "film.fill", fullWidth: true)
@@ -340,7 +399,6 @@ struct NeonAuraRootView: View {
             }
             .padding(.horizontal, 12)
 
-            // Tab Navigation List
             ScrollView {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("导航")
@@ -350,9 +408,11 @@ struct NeonAuraRootView: View {
                         .padding(.bottom, 2)
 
                     ForEach(store.availableTabs) { tab in
-                        let selected = activeTab == tab
+                        let selected = activeTab == tab && !isImmersiveSubscreenOpen
                         let badge = badgeCount(for: tab)
                         Button {
+                            store.closeMediaSearch()
+                            store.closeAudiobookDetail()
                             store.selectedTab = tab
                         } label: {
                             HStack(spacing: 10) {
@@ -376,7 +436,7 @@ struct NeonAuraRootView: View {
                             .padding(.horizontal, 12)
                             .padding(.vertical, 10)
                             .background(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                RoundedRectangle(cornerRadius: theme.buttonCorner, style: .continuous)
                                     .fill(selected ? theme.accent : Color.clear)
                             )
                         }
@@ -393,8 +453,8 @@ struct NeonAuraRootView: View {
                         .padding(.horizontal, 14)
                         .padding(.bottom, 2)
 
-                    sidebarToolRow(icon: "magnifyingglass", title: "快速搜索", badge: "⌘K") {
-                        showingQuickSearch = true
+                    sidebarToolRow(icon: "magnifyingglass", title: "全局搜索", badge: "⌘K") {
+                        store.openMediaSearch()
                     }
                     if store.settings.jellyfinConfig.isConfigured {
                         sidebarToolRow(icon: "books.vertical.fill", title: "切换媒体库") {
@@ -422,7 +482,6 @@ struct NeonAuraRootView: View {
                 .padding(.horizontal, 10)
             }
 
-            // Bottom LAN / Server Status Pill
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Circle()
@@ -444,7 +503,89 @@ struct NeonAuraRootView: View {
             .padding(.bottom, 12)
             .onTapGesture { showingLanQr = true }
         }
-        .background(theme.surface.ignoresSafeArea())
+        .background(theme.surface.opacity(0.92).ignoresSafeArea())
+    }
+
+    private var iPadCompactRail: some View {
+        VStack(spacing: 12) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { store.cycleSidebarDisplayMode() }
+            } label: {
+                Image(systemName: "sidebar.left")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+                    .frame(width: 42, height: 42)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(theme.surfaceElevated))
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 12)
+            .accessibilityLabel("隐藏侧边栏")
+
+            Button {
+                store.switchAppMode(store.appMode == .MUSIC ? .VIDEO : .MUSIC)
+            } label: {
+                Image(systemName: store.appMode == .MUSIC ? "music.note" : "film.fill")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundStyle(theme.onAccent)
+                    .frame(width: 42, height: 42)
+                    .background(Circle().fill(theme.accent))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("切换视频与音乐模式")
+
+            Divider().background(theme.border.opacity(0.5)).padding(.horizontal, 14)
+
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 8) {
+                    ForEach(store.availableTabs) { tab in
+                        let selected = activeTab == tab && !isImmersiveSubscreenOpen
+                        let badge = badgeCount(for: tab)
+                        Button {
+                            store.closeMediaSearch()
+                            store.closeAudiobookDetail()
+                            store.selectedTab = tab
+                        } label: {
+                            ZStack(alignment: .topTrailing) {
+                                Image(systemName: tab.systemIcon(appMode: store.appMode, videoSubMode: store.videoSubMode))
+                                    .font(.system(size: 17, weight: selected ? .bold : .medium))
+                                    .foregroundStyle(selected ? theme.onAccent : theme.textSecondary)
+                                    .frame(width: 44, height: 44)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                            .fill(selected ? theme.accent : Color.clear)
+                                    )
+                                if badge > 0 {
+                                    Text("\(min(badge, 99))")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(theme.onAccent)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(Capsule().fill(theme.secondary))
+                                        .offset(x: 4, y: -2)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(tab.displayTitle(appMode: store.appMode, videoSubMode: store.videoSubMode))
+                    }
+                }
+            }
+
+            Spacer()
+
+            Button {
+                store.openMediaSearch()
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(theme.secondary)
+                    .frame(width: 42, height: 42)
+                    .background(Circle().fill(theme.surfaceElevated))
+            }
+            .buttonStyle(.plain)
+            .padding(.bottom, 14)
+        }
+        .background(theme.surface.opacity(0.92).ignoresSafeArea())
     }
 
     private func sidebarToolRow(
@@ -478,6 +619,10 @@ struct NeonAuraRootView: View {
 
     private var iPadDetailHeader: some View {
         HStack(spacing: 12) {
+            if sidebarMode == .HIDDEN {
+                Spacer().frame(width: 38)
+            }
+
             Text(activeTab.displayTitle(appMode: store.appMode, videoSubMode: store.videoSubMode))
                 .font(theme.headlineFont(19, weight: .bold))
                 .foregroundStyle(theme.textPrimary)
@@ -487,8 +632,8 @@ struct NeonAuraRootView: View {
             AirPlayButton(tint: theme.isDark ? .white : .darkGray)
                 .frame(width: 34, height: 34)
 
-            topBarIconButton(icon: "magnifyingglass", label: "快速搜索") {
-                showingQuickSearch = true
+            topBarIconButton(icon: "magnifyingglass", label: "全局搜索") {
+                store.openMediaSearch()
             }
 
             if store.appMode == .MUSIC {
@@ -511,7 +656,7 @@ struct NeonAuraRootView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
-        .background(theme.surface.opacity(0.92))
+        .background(theme.surface.opacity(0.88))
         .overlay(alignment: .bottom) {
             Rectangle().fill(theme.border.opacity(0.5)).frame(height: 0.6)
         }
@@ -524,7 +669,10 @@ struct NeonAuraRootView: View {
         switch activeTab {
         case .DISCOVER:
             if store.appMode == .MUSIC {
-                MusicDiscoverScreen(onOpenTimerDialog: { showingTimerDialog = true })
+                MusicDiscoverScreen(
+                    onOpenLibraryPicker: { showingLibraryPicker = true },
+                    onOpenTimerDialog: { showingTimerDialog = true }
+                )
             } else if store.videoSubMode == .KTV {
                 DiscoverScreen()
             } else {
@@ -596,7 +744,6 @@ struct NeonAuraRootView: View {
         }
     }
 
-    // External Keyboard Shortcuts (iPad Magic Keyboard & hardware keyboards)
     private var keyboardShortcutHooks: some View {
         Group {
             Button("") { store.togglePlayPause() }
@@ -611,7 +758,7 @@ struct NeonAuraRootView: View {
                 .keyboardShortcut("1", modifiers: .command)
             Button("") { store.switchAppMode(.MUSIC) }
                 .keyboardShortcut("2", modifiers: .command)
-            Button("") { showingQuickSearch = true }
+            Button("") { store.openMediaSearch() }
                 .keyboardShortcut("k", modifiers: .command)
         }
         .frame(width: 0, height: 0)

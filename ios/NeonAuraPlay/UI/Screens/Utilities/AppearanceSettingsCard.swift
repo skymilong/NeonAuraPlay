@@ -79,6 +79,9 @@ struct AppearanceSettingsCard: View {
                     }
                 }
             }
+
+            // Personalized Visual Tuning (v1.0.5)
+            StyleVisualCustomizerSection()
         }
         .neonCard()
         .sheet(isPresented: $showingImportSheet) {

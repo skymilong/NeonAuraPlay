@@ -24,7 +24,7 @@ public final class GitHubReleaseChecker {
         let a = parts(candidate), b = parts(current)
         for i in 0..<max(a.count, b.count) { let x = i < a.count ? a[i] : 0, y = i < b.count ? b[i] : 0; if x != y { return x > y ? 1 : -1 } }; return 0
     }
-    public func fetchLatestRelease(repoInput: String, currentVersionName: String = "1.0") async throws -> GitHubReleaseInfo {
+    public func fetchLatestRelease(repoInput: String, currentVersionName: String = AppSettings.defaultAppVersion) async throws -> GitHubReleaseInfo {
         guard let slug = Self.normalizeRepoSlug(repoInput) else { throw NeonError.invalid("仓库格式无效，请填写 owner/repo") }
         let response = try await transport.send(HTTPUtilities.request(url: HTTPUtilities.url(base: "https://api.github.com", path: "/repos/\(slug)/releases/latest"), headers: ["Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "NeonAuraPlay-iOS/\(currentVersionName)"]))
         try response.requireSuccess(); let json = try response.json()

@@ -11,9 +11,18 @@ struct VersionManagementCard: View {
     @State private var shareDiagnosticsText: String? = nil
 
     private var appVersion: String {
-        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "1"
+        let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? AppSettings.defaultAppVersion
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "12"
         return "v\(short) (\(build))"
+    }
+
+    private var effectiveRepo: String {
+        let clean = repoInput.trimmed
+        return clean.isEmpty ? AppSettings.defaultGitHubReleaseRepo : clean
+    }
+
+    private var isUsingDefaultRepo: Bool {
+        effectiveRepo.caseInsensitiveCompare(AppSettings.defaultGitHubReleaseRepo) == .orderedSame
     }
 
     var body: some View {
@@ -35,29 +44,51 @@ struct VersionManagementCard: View {
             }
 
             // GitHub Release Repo + Check Button
-            HStack(spacing: 8) {
-                TextField("GitHub 仓库（owner/repo）", text: $repoInput)
-                    .font(theme.bodyFont(13.5))
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(theme.surfaceElevated))
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.border.opacity(0.7), lineWidth: 0.8))
-
-                Button {
-                    let trimmed = repoInput.trimmed
-                    store.editSettings { $0.githubReleaseRepo = trimmed }
-                    store.checkForUpdates()
-                } label: {
-                    if case .checking = store.updateState {
-                        ProgressView().tint(theme.onAccent)
-                    } else {
-                        Text("检查更新")
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Text("GitHub 更新源")
+                        .font(theme.captionFont(12, weight: .semibold))
+                        .foregroundStyle(theme.textSecondary)
+                    if isUsingDefaultRepo {
+                        NeonStatusBadge(text: "内置默认", color: theme.success)
+                    }
+                    Spacer()
+                    if !isUsingDefaultRepo {
+                        Button("恢复默认") {
+                            repoInput = AppSettings.defaultGitHubReleaseRepo
+                            store.editSettings { $0.githubReleaseRepo = AppSettings.defaultGitHubReleaseRepo }
+                            store.toastMessage = "已恢复默认更新源"
+                        }
+                        .font(theme.captionFont(11.5, weight: .semibold))
+                        .foregroundStyle(theme.accent)
+                        .buttonStyle(.plain)
                     }
                 }
-                .buttonStyle(NeonPrimaryButtonStyle(compact: true))
-                .disabled(repoInput.trimmed.isEmpty)
+
+                HStack(spacing: 8) {
+                    TextField(AppSettings.defaultGitHubReleaseRepo, text: $repoInput)
+                        .font(theme.bodyFont(13.5))
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(theme.surfaceElevated))
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.border.opacity(0.7), lineWidth: 0.8))
+
+                    Button {
+                        let target = effectiveRepo
+                        repoInput = target
+                        store.editSettings { $0.githubReleaseRepo = target }
+                        store.checkForUpdates()
+                    } label: {
+                        if case .checking = store.updateState {
+                            ProgressView().tint(theme.onAccent)
+                        } else {
+                            Text("检查新版本")
+                        }
+                    }
+                    .buttonStyle(NeonPrimaryButtonStyle(compact: true))
+                }
             }
 
             updateStatusView

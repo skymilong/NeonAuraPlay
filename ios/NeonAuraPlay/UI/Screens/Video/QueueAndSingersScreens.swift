@@ -133,7 +133,7 @@ struct QueueScreen: View {
             .padding(.top, 10)
             .padding(.bottom, 120)
         }
-        .background(theme.background.ignoresSafeArea())
+        .background(Color.clear)
         .alert("清空点歌队列", isPresented: $confirmClearQueue) {
             Button("取消", role: .cancel) {}
             Button("确认清空", role: .destructive) {
@@ -320,7 +320,7 @@ struct CinemaQueueAndHistoryScreen: View {
             .padding(.top, 10)
             .padding(.bottom, 120)
         }
-        .background(theme.background.ignoresSafeArea())
+        .background(Color.clear)
         .alert("清空观影历史", isPresented: $confirmClearHistory) {
             Button("取消", role: .cancel) {}
             Button("确认清空", role: .destructive) {
@@ -442,7 +442,7 @@ struct SingersScreen: View {
             .padding(.top, 10)
             .padding(.bottom, 120)
         }
-        .background(theme.background.ignoresSafeArea())
+        .background(Color.clear)
         .sheet(isPresented: $showingAddPlaylist) {
             PersonalPlaylistEditorDialog()
         }

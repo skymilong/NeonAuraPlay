@@ -1,6 +1,67 @@
 import SwiftUI
 import NeonAuraCore
 
+// MARK: - Shared Unified Collection Detail Scaffold (Artist / Album / Playlist — v1.0.4)
+
+private struct CollectionDetailTopBar: View {
+    @Environment(\.neonTheme) private var theme
+    let backTitle: String
+    @Binding var showInlineSearch: Bool
+    @Binding var searchQuery: String
+    var onBack: () -> Void
+    var trailingDelete: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Button(action: onBack) {
+                    Label(backTitle, systemImage: "chevron.left")
+                }
+                .buttonStyle(NeonSecondaryButtonStyle(compact: true))
+
+                Spacer()
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        showInlineSearch.toggle()
+                        if !showInlineSearch { searchQuery = "" }
+                    }
+                } label: {
+                    Image(systemName: showInlineSearch ? "xmark" : "magnifyingglass")
+                }
+                .buttonStyle(NeonSecondaryButtonStyle(compact: true, tint: showInlineSearch ? theme.accent : theme.textSecondary))
+                .accessibilityLabel("筛选当前列表")
+
+                if let trailingDelete {
+                    Button(action: trailingDelete) {
+                        Label("删除歌单", systemImage: "trash")
+                    }
+                    .buttonStyle(NeonSecondaryButtonStyle(compact: true, tint: theme.error))
+                }
+            }
+
+            if showInlineSearch {
+                NeonSearchField(
+                    text: $searchQuery,
+                    placeholder: "在当前合集内快速筛选曲目...",
+                    onSubmit: {},
+                    onClear: { searchQuery = "" }
+                )
+            }
+        }
+    }
+}
+
+private func filterTracks(_ tracks: [JellyfinTrack], query: String) -> [JellyfinTrack] {
+    let q = query.trimmed.lowercased()
+    guard !q.isEmpty else { return tracks }
+    return tracks.filter {
+        $0.title.lowercased().contains(q)
+            || $0.artist.lowercased().contains(q)
+            || $0.album.lowercased().contains(q)
+    }
+}
+
 // MARK: - Artist Detail View
 
 struct JellyfinArtistDetailView: View {
@@ -9,72 +70,88 @@ struct JellyfinArtistDetailView: View {
 
     let artist: JellyfinArtist
     @State private var addToPlaylistTrack: JellyfinTrack? = nil
+    @State private var showSearch = false
+    @State private var inlineQuery = ""
+    @State private var overviewExpanded = false
+
+    private var visibleTracks: [JellyfinTrack] { filterTracks(store.music.tracks, query: inlineQuery) }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Button {
-                    store.closeMusicDetail()
-                } label: {
-                    Label("返回音乐库", systemImage: "chevron.left")
-                }
-                .buttonStyle(NeonSecondaryButtonStyle(compact: true))
+                CollectionDetailTopBar(
+                    backTitle: "返回歌手",
+                    showInlineSearch: $showSearch,
+                    searchQuery: $inlineQuery,
+                    onBack: { store.closeMusicDetail() }
+                )
 
-                HStack(spacing: 16) {
-                    AsyncArtworkImage(urlString: artist.imageUrl, cornerRadius: 999, placeholderIcon: "person.fill")
-                        .frame(width: 88, height: 88)
-                        .clipShape(Circle())
+                // Unified Hero Card (circular 100pt artist avatar)
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 16) {
+                        AsyncArtworkImage(urlString: artist.imageUrl, cornerRadius: 999, placeholderIcon: "person.fill")
+                            .frame(width: 100, height: 100)
+                            .clipShape(Circle())
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(artist.name)
-                            .font(theme.headlineFont(22, weight: .bold))
-                            .foregroundStyle(theme.textPrimary)
-                        HStack(spacing: 8) {
-                            if artist.albumCount > 0 {
-                                NeonStatusBadge(text: "\(artist.albumCount) 张专辑", color: theme.secondary)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(artist.name)
+                                .font(theme.headlineFont(22, weight: .bold))
+                                .foregroundStyle(theme.textPrimary)
+                                .lineLimit(2)
+                            HStack(spacing: 8) {
+                                if artist.albumCount > 0 {
+                                    NeonStatusBadge(text: "\(artist.albumCount) 张专辑", color: theme.secondary)
+                                }
+                                if artist.songCount > 0 {
+                                    NeonStatusBadge(text: "\(artist.songCount) 首歌曲", color: theme.accent)
+                                }
                             }
-                            if artist.songCount > 0 {
-                                NeonStatusBadge(text: "\(artist.songCount) 首歌曲", color: theme.accent)
+                            if !visibleTracks.isEmpty {
+                                HStack(spacing: 8) {
+                                    Button {
+                                        if let first = visibleTracks.first {
+                                            store.playMusic(first, queue: visibleTracks)
+                                        }
+                                    } label: {
+                                        Label("全部播放", systemImage: "play.fill")
+                                    }
+                                    .buttonStyle(NeonPrimaryButtonStyle(compact: true))
+
+                                    Button {
+                                        store.setMusicPlayMode(.SHUFFLE)
+                                        if let pick = visibleTracks.randomElement() {
+                                            store.playMusic(pick, queue: visibleTracks)
+                                        }
+                                    } label: {
+                                        Label("随机", systemImage: "shuffle")
+                                    }
+                                    .buttonStyle(NeonSecondaryButtonStyle(compact: true))
+                                }
+                                .padding(.top, 2)
                             }
                         }
-                        if !store.music.tracks.isEmpty {
-                            HStack(spacing: 8) {
-                                Button {
-                                    if let first = store.music.tracks.first {
-                                        store.playMusic(first, queue: store.music.tracks)
-                                    }
-                                } label: {
-                                    Label("全部播放", systemImage: "play.fill")
-                                }
-                                .buttonStyle(NeonPrimaryButtonStyle(compact: true))
+                        Spacer(minLength: 0)
+                    }
 
-                                Button {
-                                    store.setMusicPlayMode(.SHUFFLE)
-                                    if let pick = store.music.tracks.randomElement() {
-                                        store.playMusic(pick, queue: store.music.tracks)
-                                    }
-                                } label: {
-                                    Label("随机", systemImage: "shuffle")
-                                }
-                                .buttonStyle(NeonSecondaryButtonStyle(compact: true))
+                    if !artist.overview.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(artist.overview)
+                                .font(theme.bodyFont(13))
+                                .foregroundStyle(theme.textSecondary)
+                                .lineLimit(overviewExpanded ? nil : 3)
+                            Button(overviewExpanded ? "收起简介" : "展开简介") {
+                                withAnimation { overviewExpanded.toggle() }
                             }
-                            .padding(.top, 2)
+                            .font(theme.captionFont(11.5, weight: .semibold))
+                            .foregroundStyle(theme.accent)
+                            .buttonStyle(.plain)
                         }
                     }
-                    Spacer()
                 }
                 .neonCard()
 
-                if !artist.overview.isEmpty {
-                    Text(artist.overview)
-                        .font(theme.bodyFont(13))
-                        .foregroundStyle(theme.textSecondary)
-                        .lineLimit(5)
-                        .neonCard(padding: 12)
-                }
-
                 // Artist Albums
-                if !store.music.selectedArtistAlbums.isEmpty {
+                if !store.music.selectedArtistAlbums.isEmpty && inlineQuery.trimmed.isEmpty {
                     NeonSectionHeader(title: "专辑作品", subtitle: "\(store.music.selectedArtistAlbums.count) 张", icon: "opticaldisc.fill")
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 12) {
@@ -103,18 +180,32 @@ struct JellyfinArtistDetailView: View {
                     }
                 }
 
-                // Top Tracks
-                NeonSectionHeader(title: "热门曲目", subtitle: "\(store.music.tracks.count) 首", icon: "music.note")
+                // Tracks + Pagination
+                NeonSectionHeader(title: "热门曲目", subtitle: "\(visibleTracks.count) 首", icon: "music.note")
                 LazyVStack(spacing: 8) {
-                    ForEach(Array(store.music.tracks.enumerated()), id: \.element.id) { idx, track in
+                    ForEach(Array(visibleTracks.enumerated()), id: \.element.id) { idx, track in
                         JellyfinTrackRow(
                             track: track,
                             isPlaying: store.music.currentTrack?.id == track.id,
                             indexNumber: idx + 1,
-                            onPlay: { store.playMusic(track, queue: store.music.tracks) },
+                            onPlay: { store.playMusic(track, queue: visibleTracks) },
                             onAddToPlaylist: { addToPlaylistTrack = track }
                         )
                     }
+                }
+
+                if store.music.hasMoreTracks && inlineQuery.trimmed.isEmpty {
+                    Button {
+                        store.loadMoreDetailTracks()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if store.music.isLoadingMoreTracks { ProgressView() }
+                            Text(store.music.isLoadingMoreTracks ? "正在加载更多..." : "加载更多曲目（\(store.music.tracks.count) / \(store.music.tracksTotalCount)）")
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NeonSecondaryButtonStyle())
+                    .disabled(store.music.isLoadingMoreTracks)
                 }
             }
             .padding(.horizontal, 16)
@@ -135,74 +226,112 @@ struct JellyfinAlbumDetailView: View {
 
     let album: JellyfinAlbum
     @State private var addToPlaylistTrack: JellyfinTrack? = nil
+    @State private var showSearch = false
+    @State private var inlineQuery = ""
+    @State private var overviewExpanded = false
+
+    private var visibleTracks: [JellyfinTrack] { filterTracks(store.music.tracks, query: inlineQuery) }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Button {
-                    store.closeMusicDetail()
-                } label: {
-                    Label("返回音乐库", systemImage: "chevron.left")
-                }
-                .buttonStyle(NeonSecondaryButtonStyle(compact: true))
+                CollectionDetailTopBar(
+                    backTitle: "返回专辑",
+                    showInlineSearch: $showSearch,
+                    searchQuery: $inlineQuery,
+                    onBack: { store.closeMusicDetail() }
+                )
 
-                HStack(alignment: .top, spacing: 16) {
-                    AsyncArtworkImage(urlString: album.imageUrl, cornerRadius: 16, placeholderIcon: "opticaldisc")
-                        .frame(width: 118, height: 118)
+                // Unified Hero Card (rounded 112pt album artwork)
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(alignment: .top, spacing: 16) {
+                        AsyncArtworkImage(urlString: album.imageUrl, cornerRadius: theme.cardCorner, placeholderIcon: "opticaldisc")
+                            .frame(width: 112, height: 112)
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(album.name)
-                            .font(theme.headlineFont(20, weight: .bold))
-                            .foregroundStyle(theme.textPrimary)
-                            .lineLimit(2)
-                        Text(album.artist)
-                            .font(theme.bodyFont(14, weight: .medium))
-                            .foregroundStyle(theme.secondary)
-                        HStack(spacing: 6) {
-                            if let year = album.year {
-                                Text("\(year)")
-                            }
-                            Text("· \(store.music.tracks.count) 首曲目")
-                        }
-                        .font(theme.captionFont(12))
-                        .foregroundStyle(theme.textSecondary)
-
-                        HStack(spacing: 8) {
-                            Button {
-                                if let first = store.music.tracks.first {
-                                    store.playMusic(first, queue: store.music.tracks)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(album.name)
+                                .font(theme.headlineFont(20, weight: .bold))
+                                .foregroundStyle(theme.textPrimary)
+                                .lineLimit(2)
+                            Text(album.artist)
+                                .font(theme.bodyFont(14, weight: .medium))
+                                .foregroundStyle(theme.secondary)
+                            HStack(spacing: 6) {
+                                if let year = album.year {
+                                    Text("\(year)")
                                 }
-                            } label: {
-                                Label("全部播放", systemImage: "play.fill")
+                                let total = store.music.tracksTotalCount > 0 ? store.music.tracksTotalCount : store.music.tracks.count
+                                Text("· \(total) 首曲目")
                             }
-                            .buttonStyle(NeonPrimaryButtonStyle(compact: true))
+                            .font(theme.captionFont(12))
+                            .foregroundStyle(theme.textSecondary)
 
-                            Button {
-                                store.setMusicPlayMode(.SHUFFLE)
-                                if let pick = store.music.tracks.randomElement() {
-                                    store.playMusic(pick, queue: store.music.tracks)
+                            HStack(spacing: 8) {
+                                Button {
+                                    if let first = visibleTracks.first {
+                                        store.playMusic(first, queue: visibleTracks)
+                                    }
+                                } label: {
+                                    Label("全部播放", systemImage: "play.fill")
                                 }
-                            } label: {
-                                Label("随机", systemImage: "shuffle")
+                                .buttonStyle(NeonPrimaryButtonStyle(compact: true))
+
+                                Button {
+                                    store.setMusicPlayMode(.SHUFFLE)
+                                    if let pick = visibleTracks.randomElement() {
+                                        store.playMusic(pick, queue: visibleTracks)
+                                    }
+                                } label: {
+                                    Label("随机", systemImage: "shuffle")
+                                }
+                                .buttonStyle(NeonSecondaryButtonStyle(compact: true))
                             }
-                            .buttonStyle(NeonSecondaryButtonStyle(compact: true))
+                            .padding(.top, 4)
                         }
-                        .padding(.top, 4)
+                        Spacer(minLength: 0)
                     }
-                    Spacer()
+
+                    if !album.overview.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(album.overview)
+                                .font(theme.bodyFont(13))
+                                .foregroundStyle(theme.textSecondary)
+                                .lineLimit(overviewExpanded ? nil : 3)
+                            Button(overviewExpanded ? "收起简介" : "展开简介") {
+                                withAnimation { overviewExpanded.toggle() }
+                            }
+                            .font(theme.captionFont(11.5, weight: .semibold))
+                            .foregroundStyle(theme.accent)
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
                 .neonCard()
 
                 LazyVStack(spacing: 8) {
-                    ForEach(Array(store.music.tracks.enumerated()), id: \.element.id) { idx, track in
+                    ForEach(Array(visibleTracks.enumerated()), id: \.element.id) { idx, track in
                         JellyfinTrackRow(
                             track: track,
                             isPlaying: store.music.currentTrack?.id == track.id,
-                            indexNumber: idx + 1,
-                            onPlay: { store.playMusic(track, queue: store.music.tracks) },
+                            indexNumber: track.indexNumber ?? (idx + 1),
+                            onPlay: { store.playMusic(track, queue: visibleTracks) },
                             onAddToPlaylist: { addToPlaylistTrack = track }
                         )
                     }
+                }
+
+                if store.music.hasMoreTracks && inlineQuery.trimmed.isEmpty {
+                    Button {
+                        store.loadMoreDetailTracks()
+                    } label: {
+                        HStack(spacing: 8) {
+                            if store.music.isLoadingMoreTracks { ProgressView() }
+                            Text(store.music.isLoadingMoreTracks ? "正在加载更多..." : "加载更多曲目（\(store.music.tracks.count) / \(store.music.tracksTotalCount)）")
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(NeonSecondaryButtonStyle())
+                    .disabled(store.music.isLoadingMoreTracks)
                 }
             }
             .padding(.horizontal, 16)
@@ -224,74 +353,88 @@ struct JellyfinPlaylistDetailView: View {
     let playlist: JellyfinPlaylist
     @State private var addToPlaylistTrack: JellyfinTrack? = nil
     @State private var confirmDelete = false
+    @State private var showSearch = false
+    @State private var inlineQuery = ""
+    @State private var overviewExpanded = false
+
+    private var visibleTracks: [JellyfinTrack] { filterTracks(store.music.tracks, query: inlineQuery) }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Button {
-                        store.closeMusicDetail()
-                    } label: {
-                        Label("返回歌单", systemImage: "chevron.left")
-                    }
-                    .buttonStyle(NeonSecondaryButtonStyle(compact: true))
+                CollectionDetailTopBar(
+                    backTitle: "返回歌单",
+                    showInlineSearch: $showSearch,
+                    searchQuery: $inlineQuery,
+                    onBack: { store.closeMusicDetail() },
+                    trailingDelete: { confirmDelete = true }
+                )
 
-                    Spacer()
+                // Unified Hero Card (rounded 112pt playlist artwork)
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 16) {
+                        AsyncArtworkImage(urlString: playlist.imageUrl, cornerRadius: theme.cardCorner, placeholderIcon: "music.note.list")
+                            .frame(width: 112, height: 112)
 
-                    Button {
-                        confirmDelete = true
-                    } label: {
-                        Label("删除歌单", systemImage: "trash")
-                    }
-                    .buttonStyle(NeonSecondaryButtonStyle(compact: true, tint: theme.error))
-                }
-
-                HStack(spacing: 16) {
-                    AsyncArtworkImage(urlString: playlist.imageUrl, cornerRadius: 16, placeholderIcon: "music.note.list")
-                        .frame(width: 96, height: 96)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(playlist.name)
-                            .font(theme.headlineFont(20, weight: .bold))
-                            .foregroundStyle(theme.textPrimary)
-                        Text("\(store.music.tracks.count) 首歌曲")
-                            .font(theme.captionFont(12.5))
-                            .foregroundStyle(theme.textSecondary)
-                        HStack(spacing: 8) {
-                            Button {
-                                if let first = store.music.tracks.first {
-                                    store.playMusic(first, queue: store.music.tracks)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(playlist.name)
+                                .font(theme.headlineFont(20, weight: .bold))
+                                .foregroundStyle(theme.textPrimary)
+                                .lineLimit(2)
+                            Text("\(store.music.tracks.count) 首歌曲")
+                                .font(theme.captionFont(12.5))
+                                .foregroundStyle(theme.textSecondary)
+                            HStack(spacing: 8) {
+                                Button {
+                                    if let first = visibleTracks.first {
+                                        store.playMusic(first, queue: visibleTracks)
+                                    }
+                                } label: {
+                                    Label("全部播放", systemImage: "play.fill")
                                 }
-                            } label: {
-                                Label("全部播放", systemImage: "play.fill")
-                            }
-                            .buttonStyle(NeonPrimaryButtonStyle(compact: true))
+                                .buttonStyle(NeonPrimaryButtonStyle(compact: true))
 
-                            Button {
-                                store.setMusicPlayMode(.SHUFFLE)
-                                if let pick = store.music.tracks.randomElement() {
-                                    store.playMusic(pick, queue: store.music.tracks)
+                                Button {
+                                    store.setMusicPlayMode(.SHUFFLE)
+                                    if let pick = visibleTracks.randomElement() {
+                                        store.playMusic(pick, queue: visibleTracks)
+                                    }
+                                } label: {
+                                    Label("随机", systemImage: "shuffle")
                                 }
-                            } label: {
-                                Label("随机", systemImage: "shuffle")
+                                .buttonStyle(NeonSecondaryButtonStyle(compact: true))
                             }
-                            .buttonStyle(NeonSecondaryButtonStyle(compact: true))
+                        }
+                        Spacer(minLength: 0)
+                    }
+
+                    if !playlist.overview.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(playlist.overview)
+                                .font(theme.bodyFont(13))
+                                .foregroundStyle(theme.textSecondary)
+                                .lineLimit(overviewExpanded ? nil : 3)
+                            Button(overviewExpanded ? "收起简介" : "展开简介") {
+                                withAnimation { overviewExpanded.toggle() }
+                            }
+                            .font(theme.captionFont(11.5, weight: .semibold))
+                            .foregroundStyle(theme.accent)
+                            .buttonStyle(.plain)
                         }
                     }
-                    Spacer()
                 }
                 .neonCard()
 
-                if store.music.tracks.isEmpty {
-                    NeonEmptyStateView(icon: "music.note", title: "歌单暂无曲目", message: "在曲目菜单中选择「添加到歌单」即可充实此歌单。")
+                if visibleTracks.isEmpty {
+                    NeonEmptyStateView(icon: "music.note", title: inlineQuery.trimmed.isEmpty ? "歌单暂无曲目" : "未筛选到匹配歌曲", message: "在曲目菜单中选择「添加到歌单」即可充实此歌单。")
                 } else {
                     LazyVStack(spacing: 8) {
-                        ForEach(Array(store.music.tracks.enumerated()), id: \.element.id) { idx, track in
+                        ForEach(Array(visibleTracks.enumerated()), id: \.element.id) { idx, track in
                             JellyfinTrackRow(
                                 track: track,
                                 isPlaying: store.music.currentTrack?.id == track.id,
                                 indexNumber: idx + 1,
-                                onPlay: { store.playMusic(track, queue: store.music.tracks) },
+                                onPlay: { store.playMusic(track, queue: visibleTracks) },
                                 onAddToPlaylist: { addToPlaylistTrack = track },
                                 onRemoveFromPlaylist: {
                                     store.removeFromMusicPlaylist(playlistId: playlist.id, track: track)
