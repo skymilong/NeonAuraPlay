@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -57,10 +58,14 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -120,6 +125,10 @@ fun JellyfinMusicScreen(
     onAddToPlaylist: (JellyfinTrack) -> Unit = {},
     onRemoveFromPlaylist: (JellyfinPlaylist, JellyfinTrack) -> Unit = { _, _ -> },
     onDeletePlaylist: (JellyfinPlaylist) -> Unit = {},
+    onLoadMoreTracks: () -> Unit = {},
+    onLoadMoreAlbums: () -> Unit = {},
+    onLoadMoreArtists: () -> Unit = {},
+    onDrillDownSearchChange: (String) -> Unit = {},
     onGoToSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -178,10 +187,36 @@ fun JellyfinMusicScreen(
             return
         }
 
-        // Scrollable Page Header Block (no fixed top Library/Search bars — those live in popups beside Settings!)
+        // Dedicated Unified Detail View for Album, Playlist, and Artist (Top Artwork + Info Header -> Songs List)
+        if (hasDrillDown) {
+            MediaCollectionDetailView(
+                musicState = musicState,
+                onBack = {
+                    when {
+                        musicState.selectedAlbum != null -> onSelectAlbum(null)
+                        musicState.selectedPlaylist != null -> onSelectPlaylist(null)
+                        musicState.selectedArtist != null -> onSelectArtist(null)
+                    }
+                },
+                onSelectAlbum = { album -> onSelectAlbum(album) },
+                onPlayTrack = onPlayTrack,
+                onAddToQueue = onAddToQueue,
+                onToggleFavorite = onToggleFavorite,
+                onAddToPlaylist = onAddToPlaylist,
+                onRemoveFromPlaylist = onRemoveFromPlaylist,
+                onRequestDeletePlaylist = { pendingDeletePlaylist = it },
+                onDrillDownSearchChange = onDrillDownSearchChange,
+                onLoadMoreTracks = onLoadMoreTracks,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            val isAudiobookLib = musicState.selectedLibrary?.let { lib ->
+                lib.isAudiobook || lib.name.contains("书") || lib.name.contains("听")
+            } == true
+
+        // Scrollable Page Header Block (Active Search Filter + 4-Section Switcher for Music, Albums-only for Audiobooks)
         val topHeaderBlock: @Composable () -> Unit = {
             Column(modifier = Modifier.fillMaxWidth()) {
-                // Active search filter pill (ONLY rendered when user has an active search query)
                 if (musicState.searchQuery.isNotBlank()) {
                     Row(
                         modifier = Modifier
@@ -216,86 +251,8 @@ fun JellyfinMusicScreen(
                     }
                 }
 
-                // Artist / Album / Playlist Drill-down Header OR 5-Section Switcher
-                if (hasDrillDown) {
-                    val headerTitle = when {
-                        musicState.selectedAlbum != null -> musicState.selectedAlbum.name
-                        musicState.selectedPlaylist != null -> musicState.selectedPlaylist.name
-                        else -> musicState.selectedArtist?.name.orEmpty()
-                    }
-                    val headerSub = when {
-                        musicState.selectedAlbum != null ->
-                            "${musicState.selectedAlbum.artist}${musicState.selectedAlbum.year?.let { y -> " · $y" }.orEmpty()} · ${musicState.tracks.size} 首"
-                        musicState.selectedPlaylist != null -> "${musicState.tracks.size} 首曲目"
-                        musicState.selectedArtist != null -> {
-                            val albCnt = musicState.selectedArtistAlbums.size.takeIf { it > 0 } ?: musicState.selectedArtist.albumCount
-                            if (albCnt > 0) "$albCnt 张专辑 · ${musicState.tracks.size} 首曲目" else "${musicState.tracks.size} 首曲目"
-                        }
-                        else -> ""
-                    }
-                    val headerImg = when {
-                        musicState.selectedAlbum != null -> musicState.selectedAlbum.imageUrl
-                        musicState.selectedPlaylist != null -> musicState.selectedPlaylist.imageUrl
-                        else -> musicState.selectedArtist?.imageUrl
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(tokens.surface)
-                            .border(tokens.borderWidth, tokens.border, RoundedCornerShape(14.dp))
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = {
-                                when {
-                                    musicState.selectedAlbum != null -> onSelectAlbum(null)
-                                    musicState.selectedPlaylist != null -> onSelectPlaylist(null)
-                                    musicState.selectedArtist != null -> onSelectArtist(null)
-                                }
-                            },
-                            modifier = Modifier.testTag("music_drilldown_back_btn")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = tokens.textPrimary)
-                        }
-                        AlbumArtThumb(imageUrl = headerImg, sizeDp = 46, cornerDp = 8)
-                        Spacer(Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(headerTitle, style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(headerSub, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary, maxLines = 1)
-                        }
-                        if (musicState.selectedPlaylist != null) {
-                            IconButton(
-                                onClick = { pendingDeletePlaylist = musicState.selectedPlaylist },
-                                modifier = Modifier.testTag("music_delete_current_playlist_btn")
-                            ) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = "删除歌单", tint = ErrorCrimson)
-                            }
-                        }
-                        if (musicState.tracks.isNotEmpty()) {
-                            Button(
-                                onClick = { onPlayTrack(musicState.tracks.first(), musicState.tracks) },
-                                shape = RoundedCornerShape(999.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = tokens.accent, contentColor = tokens.onAccent),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(3.dp))
-                                Text("播放全部", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    if (musicState.selectedArtist != null && musicState.selectedAlbum == null && musicState.selectedArtistAlbums.isNotEmpty()) {
-                        ArtistAlbumsStrip(
-                            albums = musicState.selectedArtistAlbums,
-                            onSelectAlbum = onSelectAlbum
-                        )
-                    }
-                } else {
-                    // Sub-section pills: 曲目 | 歌手 | 专辑 | 歌单 | 喜欢
+                if (!isAudiobookLib) {
+                    // 4-Section Switcher: 专辑 | 歌手 | 歌单 | 喜欢 (No "全部曲目" tab)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -332,18 +289,17 @@ fun JellyfinMusicScreen(
             }
         }
 
-        // Content List based on active sub-section (100% unified scrollable viewport!)
-        val activeSection = if (hasDrillDown) {
-            MusicLibrarySection.ALL_TRACKS
-        } else {
-            musicState.librarySection
-        }
+        val activeSection = if (isAudiobookLib) MusicLibrarySection.ALBUMS else musicState.librarySection
 
         when (activeSection) {
             MusicLibrarySection.ARTISTS -> {
                 JellyfinArtistsBrowser(
                     artists = musicState.artists,
+                    totalCount = musicState.artistsTotalCount,
                     isLoading = musicState.isLoading,
+                    isLoadingMore = musicState.isLoadingMoreArtists,
+                    hasMore = musicState.hasMoreArtists,
+                    onLoadMore = onLoadMoreArtists,
                     searchQuery = musicState.searchQuery,
                     layout = musicState.libraryDisplayLayout,
                     onToggleLayout = onToggleDisplayLayout,
@@ -355,7 +311,11 @@ fun JellyfinMusicScreen(
             MusicLibrarySection.ALBUMS -> {
                 JellyfinAlbumsBrowser(
                     albums = musicState.albums,
+                    totalCount = musicState.albumsTotalCount,
                     isLoading = musicState.isLoading,
+                    isLoadingMore = musicState.isLoadingMoreAlbums,
+                    hasMore = musicState.hasMoreAlbums,
+                    onLoadMore = onLoadMoreAlbums,
                     searchQuery = musicState.searchQuery,
                     layout = musicState.libraryDisplayLayout,
                     onToggleLayout = onToggleDisplayLayout,
@@ -450,24 +410,21 @@ fun JellyfinMusicScreen(
                 }
             }
 
-            MusicLibrarySection.FAVORITES,
-            MusicLibrarySection.ALL_TRACKS -> {
-                val displayTracks = remember(activeSection, musicState.favoriteTracks, musicState.tracks, musicState.searchQuery) {
-                    if (activeSection == MusicLibrarySection.FAVORITES) {
-                        val q = musicState.searchQuery.trim()
-                        if (q.isEmpty()) musicState.favoriteTracks
-                        else musicState.favoriteTracks.filter {
-                            it.title.contains(q, ignoreCase = true) ||
-                                it.artist.contains(q, ignoreCase = true) ||
-                                it.album.contains(q, ignoreCase = true)
-                        }
-                    } else {
-                        musicState.tracks
+            MusicLibrarySection.FAVORITES -> {
+                val displayTracks = remember(musicState.favoriteTracks, musicState.searchQuery) {
+                    val q = musicState.searchQuery.trim()
+                    if (q.isEmpty()) musicState.favoriteTracks
+                    else musicState.favoriteTracks.filter {
+                        it.title.contains(q, ignoreCase = true) ||
+                            it.artist.contains(q, ignoreCase = true) ||
+                            it.album.contains(q, ignoreCase = true)
                     }
                 }
 
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("music_tracks_list"),
                     contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
                     item(key = "page_top_header") { topHeaderBlock() }
@@ -482,19 +439,15 @@ fun JellyfinMusicScreen(
                         item(key = "tracks_empty") {
                             Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
                                 Text(
-                                    text = if (activeSection == MusicLibrarySection.FAVORITES) {
-                                        if (musicState.searchQuery.isNotBlank()) "未在喜欢的曲目中找到「${musicState.searchQuery}」"
-                                        else "还没有红心喜欢的曲目，点击歌曲右侧爱心即可收藏"
-                                    } else {
-                                        musicState.error ?: "当前媒体库暂无曲目，可点击顶部媒体库图标切换或刷新"
-                                    },
+                                    text = if (musicState.searchQuery.isNotBlank()) "未在喜欢的曲目中找到「${musicState.searchQuery}」"
+                                    else "还没有红心喜欢的曲目，点击歌曲右侧爱心即可收藏",
                                     color = tokens.textSecondary,
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                             }
                         }
                     } else {
-                        items(displayTracks, key = { "${activeSection.name}_${it.id}" }) { track ->
+                        items(displayTracks, key = { "FAVORITES_${it.id}" }) { track ->
                             val isPlayingTrack = musicState.currentTrack?.id == track.id
                             val hasResume = track.playbackPositionMs > 3_000L
                             Row(
@@ -577,21 +530,11 @@ fun JellyfinMusicScreen(
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
-                                val currentPl = musicState.selectedPlaylist
-                                if (currentPl != null) {
-                                    IconButton(
-                                        onClick = { onRemoveFromPlaylist(currentPl, track) },
-                                        modifier = Modifier.testTag("music_remove_from_playlist_btn")
-                                    ) {
-                                        Icon(Icons.Default.RemoveCircleOutline, contentDescription = "从歌单移除", tint = ErrorCrimson, modifier = Modifier.size(19.dp))
-                                    }
-                                } else {
-                                    IconButton(
-                                        onClick = { onAddToPlaylist(track) },
-                                        modifier = Modifier.testTag("music_add_playlist_btn")
-                                    ) {
-                                        Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "加入歌单", tint = TextSecondary, modifier = Modifier.size(20.dp))
-                                    }
+                                IconButton(
+                                    onClick = { onAddToPlaylist(track) },
+                                    modifier = Modifier.testTag("music_add_playlist_btn")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "加入歌单", tint = TextSecondary, modifier = Modifier.size(20.dp))
                                 }
                                 IconButton(onClick = { onAddToQueue(track) }, modifier = Modifier.testTag("music_add_queue_btn")) {
                                     Icon(Icons.Default.Add, contentDescription = "加入播放列表", tint = TextSecondary, modifier = Modifier.size(20.dp))
@@ -602,6 +545,7 @@ fun JellyfinMusicScreen(
                     }
                 }
             }
+        }
         }
     }
 

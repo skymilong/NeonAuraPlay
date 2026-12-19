@@ -23,7 +23,9 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ViewList
@@ -37,6 +39,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -112,9 +118,75 @@ internal fun LibraryLayoutHeaderRow(
 }
 
 @Composable
+internal fun PaginationFooter(
+    loadedCount: Int,
+    totalCount: Int,
+    isLoadingMore: Boolean,
+    hasMore: Boolean,
+    unitLabel: String = "项",
+    onLoadMore: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = KtvTheme.tokens
+    val safeTotal = maxOf(loadedCount, totalCount)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 14.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            isLoadingMore -> {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = tokens.accent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "正在加载更多（已加载 $loadedCount / $safeTotal $unitLabel）...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textSecondary
+                    )
+                }
+            }
+            hasMore -> {
+                OutlinedButton(
+                    onClick = onLoadMore,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(tokens.borderWidth, tokens.accent.copy(alpha = 0.5f)),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+                    modifier = Modifier.testTag("pagination_load_more_btn")
+                ) {
+                    Text(
+                        text = "加载更多（已加载 $loadedCount / $safeTotal $unitLabel）",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = tokens.accent
+                    )
+                }
+            }
+            loadedCount > 0 -> {
+                Text(
+                    text = "已加载全部 $safeTotal $unitLabel",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.textMuted
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun JellyfinArtistsBrowser(
     artists: List<JellyfinArtist>,
+    totalCount: Int = artists.size,
     isLoading: Boolean,
+    isLoadingMore: Boolean = false,
+    hasMore: Boolean = false,
+    onLoadMore: () -> Unit = {},
     searchQuery: String,
     layout: MusicLibraryDisplayLayout,
     onToggleLayout: () -> Unit,
@@ -123,7 +195,9 @@ internal fun JellyfinArtistsBrowser(
     modifier: Modifier = Modifier
 ) {
     val tokens = KtvTheme.tokens
-    val headerTitle = if (searchQuery.isBlank()) "全部歌手 (${artists.size})" else "歌手搜索结果 (${artists.size})"
+    val safeTotal = maxOf(artists.size, totalCount)
+    val countLabel = if (hasMore && safeTotal > artists.size) "${artists.size} / $safeTotal" else "$safeTotal"
+    val headerTitle = if (searchQuery.isBlank()) "全部歌手 ($countLabel)" else "歌手搜索结果 ($countLabel)"
 
     when {
         isLoading && artists.isEmpty() -> {
@@ -165,7 +239,21 @@ internal fun JellyfinArtistsBrowser(
             }
         }
         layout == MusicLibraryDisplayLayout.GRID -> {
+            val gridState = rememberLazyGridState()
+            if (hasMore && !isLoadingMore) {
+                LaunchedEffect(gridState, artists.size, hasMore, isLoadingMore) {
+                    snapshotFlow {
+                        val info = gridState.layoutInfo
+                        val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                        last to info.totalItemsCount
+                    }
+                        .distinctUntilChanged()
+                        .filter { (last, total) -> total > 0 && last >= total - 8 }
+                        .collect { onLoadMore() }
+                }
+            }
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(minSize = 140.dp),
                 modifier = modifier
                     .fillMaxSize()
@@ -188,10 +276,34 @@ internal fun JellyfinArtistsBrowser(
                         onClick = { onSelectArtist(artist) }
                     )
                 }
+                item(key = "artists_footer", span = { GridItemSpan(maxLineSpan) }) {
+                    PaginationFooter(
+                        loadedCount = artists.size,
+                        totalCount = safeTotal,
+                        isLoadingMore = isLoadingMore,
+                        hasMore = hasMore,
+                        unitLabel = "位歌手",
+                        onLoadMore = onLoadMore
+                    )
+                }
             }
         }
         else -> {
+            val listState = rememberLazyListState()
+            if (hasMore && !isLoadingMore) {
+                LaunchedEffect(listState, artists.size, hasMore, isLoadingMore) {
+                    snapshotFlow {
+                        val info = listState.layoutInfo
+                        val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                        last to info.totalItemsCount
+                    }
+                        .distinctUntilChanged()
+                        .filter { (last, total) -> total > 0 && last >= total - 8 }
+                        .collect { onLoadMore() }
+                }
+            }
             LazyColumn(
+                state = listState,
                 modifier = modifier
                     .fillMaxSize()
                     .testTag("music_artists_list"),
@@ -208,6 +320,16 @@ internal fun JellyfinArtistsBrowser(
                         onClick = { onSelectArtist(artist) }
                     )
                 }
+                item(key = "artists_footer") {
+                    PaginationFooter(
+                        loadedCount = artists.size,
+                        totalCount = safeTotal,
+                        isLoadingMore = isLoadingMore,
+                        hasMore = hasMore,
+                        unitLabel = "位歌手",
+                        onLoadMore = onLoadMore
+                    )
+                }
             }
         }
     }
@@ -216,7 +338,11 @@ internal fun JellyfinArtistsBrowser(
 @Composable
 internal fun JellyfinAlbumsBrowser(
     albums: List<JellyfinAlbum>,
+    totalCount: Int = albums.size,
     isLoading: Boolean,
+    isLoadingMore: Boolean = false,
+    hasMore: Boolean = false,
+    onLoadMore: () -> Unit = {},
     searchQuery: String,
     layout: MusicLibraryDisplayLayout,
     onToggleLayout: () -> Unit,
@@ -225,7 +351,9 @@ internal fun JellyfinAlbumsBrowser(
     modifier: Modifier = Modifier
 ) {
     val tokens = KtvTheme.tokens
-    val headerTitle = if (searchQuery.isBlank()) "全部专辑 (${albums.size})" else "专辑搜索结果 (${albums.size})"
+    val safeTotal = maxOf(albums.size, totalCount)
+    val countLabel = if (hasMore && safeTotal > albums.size) "${albums.size} / $safeTotal" else "$safeTotal"
+    val headerTitle = if (searchQuery.isBlank()) "全部专辑 ($countLabel)" else "专辑搜索结果 ($countLabel)"
 
     when {
         isLoading && albums.isEmpty() -> {
@@ -267,7 +395,21 @@ internal fun JellyfinAlbumsBrowser(
             }
         }
         layout == MusicLibraryDisplayLayout.GRID -> {
+            val gridState = rememberLazyGridState()
+            if (hasMore && !isLoadingMore) {
+                LaunchedEffect(gridState, albums.size, hasMore, isLoadingMore) {
+                    snapshotFlow {
+                        val info = gridState.layoutInfo
+                        val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                        last to info.totalItemsCount
+                    }
+                        .distinctUntilChanged()
+                        .filter { (last, total) -> total > 0 && last >= total - 8 }
+                        .collect { onLoadMore() }
+                }
+            }
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(minSize = 140.dp),
                 modifier = modifier
                     .fillMaxSize()
@@ -290,10 +432,34 @@ internal fun JellyfinAlbumsBrowser(
                         onClick = { onSelectAlbum(album) }
                     )
                 }
+                item(key = "albums_footer", span = { GridItemSpan(maxLineSpan) }) {
+                    PaginationFooter(
+                        loadedCount = albums.size,
+                        totalCount = safeTotal,
+                        isLoadingMore = isLoadingMore,
+                        hasMore = hasMore,
+                        unitLabel = "张专辑",
+                        onLoadMore = onLoadMore
+                    )
+                }
             }
         }
         else -> {
+            val listState = rememberLazyListState()
+            if (hasMore && !isLoadingMore) {
+                LaunchedEffect(listState, albums.size, hasMore, isLoadingMore) {
+                    snapshotFlow {
+                        val info = listState.layoutInfo
+                        val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                        last to info.totalItemsCount
+                    }
+                        .distinctUntilChanged()
+                        .filter { (last, total) -> total > 0 && last >= total - 8 }
+                        .collect { onLoadMore() }
+                }
+            }
             LazyColumn(
+                state = listState,
                 modifier = modifier
                     .fillMaxSize()
                     .testTag("music_albums_list"),
@@ -305,39 +471,49 @@ internal fun JellyfinAlbumsBrowser(
                     LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
                 }
                 items(albums, key = { it.id }) { album ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(tokens.surface)
-                                .border(tokens.borderWidth, tokens.border, RoundedCornerShape(12.dp))
-                                .clickable { onSelectAlbum(album) }
-                                .padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AlbumArtThumb(imageUrl = album.imageUrl, sizeDp = 56, cornerDp = 10)
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = album.name,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = tokens.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = listOfNotNull(album.artist.takeIf { it.isNotBlank() }, album.year?.toString())
-                                        .joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = tokens.textSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (album.songCount > 0) {
-                                Text("${album.songCount} 首", style = MaterialTheme.typography.labelSmall, color = tokens.textMuted)
-                            }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(tokens.surface)
+                            .border(tokens.borderWidth, tokens.border, RoundedCornerShape(12.dp))
+                            .clickable { onSelectAlbum(album) }
+                            .padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AlbumArtThumb(imageUrl = album.imageUrl, sizeDp = 56, cornerDp = 10)
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = album.name,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = tokens.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = listOfNotNull(album.artist.takeIf { it.isNotBlank() }, album.year?.toString())
+                                    .joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (album.songCount > 0) {
+                            Text("${album.songCount} 首", style = MaterialTheme.typography.labelSmall, color = tokens.textMuted)
+                        }
                     }
+                }
+                item(key = "albums_footer") {
+                    PaginationFooter(
+                        loadedCount = albums.size,
+                        totalCount = safeTotal,
+                        isLoadingMore = isLoadingMore,
+                        hasMore = hasMore,
+                        unitLabel = "张专辑",
+                        onLoadMore = onLoadMore
+                    )
                 }
             }
         }

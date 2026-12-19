@@ -121,6 +121,7 @@ import com.example.ui.components.SubtitleMountDialog
 import com.example.ui.components.VideoFullscreenStage
 import com.example.ui.components.VideoSubModeTogglePill
 import com.example.ui.screens.AiChatScreen
+import com.example.ui.screens.AudiobookDetailScreen
 import com.example.ui.screens.CacheScreen
 import com.example.ui.screens.CinemaQueueAndHistoryScreen
 import com.example.ui.screens.DiscoverScreen
@@ -319,6 +320,8 @@ private fun NeonKtvAppContent(
     val indexStatus by viewModel.indexStatus.collectAsStateWithLifecycle()
     val discoverState by viewModel.discoverState.collectAsStateWithLifecycle()
     val musicState by viewModel.musicState.collectAsStateWithLifecycle()
+    val musicSearchState by viewModel.musicSearchState.collectAsStateWithLifecycle()
+    val audiobookDetailState by viewModel.audiobookDetailState.collectAsStateWithLifecycle()
     val videoHubState by viewModel.videoHubState.collectAsStateWithLifecycle()
     val localVideos by viewModel.localVideos.collectAsStateWithLifecycle()
     val videoWatchHistory by viewModel.videoWatchHistory.collectAsStateWithLifecycle()
@@ -659,40 +662,70 @@ private fun NeonKtvAppContent(
                                             viewModel.selectMusicLibrarySection(MusicLibrarySection.FAVORITES)
                                             viewModel.selectTab(AppTab.MUSIC_LIBRARY)
                                         },
+                                        onToggleDisplayLayout = { viewModel.toggleMusicLibraryDisplayLayout() },
+                                        onLoadMoreAlbums = { viewModel.loadMoreMusicAlbums() },
                                         onGoToSettings = { viewModel.selectTab(AppTab.SETTINGS) },
                                         modifier = contentMod
                                     )
                                 }
                             }
 
-                            AppTab.MUSIC_LIBRARY -> JellyfinMusicScreen(
-                                musicState = musicState,
-                                jellyfinConfig = settings.jellyfinConfig,
-                                onSelectLibrary = { viewModel.selectJellyfinLibrary(it) },
-                                onSelectSection = { viewModel.selectMusicLibrarySection(it) },
-                                onToggleDisplayLayout = { viewModel.toggleMusicLibraryDisplayLayout() },
-                                onSearchQueryChange = { viewModel.updateMusicSearchQuery(it) },
-                                onOpenSearchPopup = { showSearchScreen = true },
-                                onRefreshLibrary = { viewModel.loadJellyfinLibrary() },
-                                onSelectArtist = { viewModel.selectJellyfinArtist(it) },
-                                onSelectAlbum = { viewModel.selectJellyfinAlbum(it) },
-                                onSelectPlaylist = { viewModel.selectJellyfinPlaylist(it) },
-                                onPlayTrack = { track, list ->
-                                    if (musicState.currentTrack?.id == track.id) {
-                                        viewModel.setStageFullscreen(true)
-                                    } else {
-                                        viewModel.playJellyfinTrack(track, list)
-                                    }
-                                },
-                                onAddToQueue = { viewModel.addTrackToMusicQueue(it) },
-                                onToggleFavorite = { viewModel.toggleTrackFavorite(it) },
-                                onCreatePlaylist = { showCreatePlaylistDialog = true },
-                                onAddToPlaylist = { addToPlaylistTargetTrack = it },
-                                onRemoveFromPlaylist = { pl, track -> viewModel.removeTrackFromJellyfinPlaylist(pl, track) },
-                                onDeletePlaylist = { viewModel.deleteJellyfinPlaylist(it) },
-                                onGoToSettings = { viewModel.selectTab(AppTab.SETTINGS) },
-                                modifier = contentMod
-                            )
+                            AppTab.MUSIC_LIBRARY -> {
+                                if (audiobookDetailState.album != null) {
+                                    AudiobookDetailScreen(
+                                        state = audiobookDetailState,
+                                        currentPlayingTrackId = musicState.currentTrack?.id,
+                                        onBack = { viewModel.closeAudiobookDetail() },
+                                        onToggleSortOrder = { viewModel.toggleAudiobookSortOrder() },
+                                        onToggleRangePanel = { viewModel.setAudiobookRangePanelExpanded(it) },
+                                        onSelectSegment = { viewModel.selectAudiobookSegment(it) },
+                                        onOpenInBookSearch = { viewModel.setAudiobookInBookSearchActive(true) },
+                                        onCloseInBookSearch = { viewModel.setAudiobookInBookSearchActive(false) },
+                                        onInBookSearchQueryChange = { viewModel.updateAudiobookInBookSearchQuery(it) },
+                                        onPlayEpisode = { track, ascIdx ->
+                                            viewModel.playAudiobookEpisode(
+                                                track = track,
+                                                knownAscendingIndex = ascIdx,
+                                                openFullscreen = true
+                                            )
+                                        },
+                                        modifier = contentMod
+                                    )
+                                } else {
+                                    JellyfinMusicScreen(
+                                        musicState = musicState,
+                                        jellyfinConfig = settings.jellyfinConfig,
+                                        onSelectLibrary = { viewModel.selectJellyfinLibrary(it) },
+                                        onSelectSection = { viewModel.selectMusicLibrarySection(it) },
+                                        onToggleDisplayLayout = { viewModel.toggleMusicLibraryDisplayLayout() },
+                                        onSearchQueryChange = { viewModel.updateMusicSearchQuery(it) },
+                                        onOpenSearchPopup = { showSearchScreen = true },
+                                        onRefreshLibrary = { viewModel.loadJellyfinLibrary() },
+                                        onSelectArtist = { viewModel.selectJellyfinArtist(it) },
+                                        onSelectAlbum = { viewModel.selectJellyfinAlbum(it) },
+                                        onSelectPlaylist = { viewModel.selectJellyfinPlaylist(it) },
+                                        onPlayTrack = { track, list ->
+                                            if (musicState.currentTrack?.id == track.id) {
+                                                viewModel.setStageFullscreen(true)
+                                            } else {
+                                                viewModel.playJellyfinTrack(track, list)
+                                            }
+                                        },
+                                        onAddToQueue = { viewModel.addTrackToMusicQueue(it) },
+                                        onToggleFavorite = { viewModel.toggleTrackFavorite(it) },
+                                        onCreatePlaylist = { showCreatePlaylistDialog = true },
+                                        onAddToPlaylist = { addToPlaylistTargetTrack = it },
+                                        onRemoveFromPlaylist = { pl, track -> viewModel.removeTrackFromJellyfinPlaylist(pl, track) },
+                                        onDeletePlaylist = { viewModel.deleteJellyfinPlaylist(it) },
+                                        onLoadMoreTracks = { viewModel.loadMoreMusicTracks() },
+                                        onLoadMoreAlbums = { viewModel.loadMoreMusicAlbums() },
+                                        onLoadMoreArtists = { viewModel.loadMoreMusicArtists() },
+                                        onDrillDownSearchChange = { viewModel.updateDrillDownSearchQuery(it) },
+                                        onGoToSettings = { viewModel.selectTab(AppTab.SETTINGS) },
+                                        modifier = contentMod
+                                    )
+                                }
+                            }
 
                             AppTab.QUEUE -> {
                                 when {
@@ -875,7 +908,15 @@ private fun NeonKtvAppContent(
                     }
 
                     val isSettingsOpen = selectedTab == AppTab.SETTINGS
-                    val showMiniPlayerBar = selectedTab != AppTab.AI_AGENT && !isSettingsOpen
+                    val isAudiobookDetailOpen = appMode == AppMode.MUSIC &&
+                        selectedTab == AppTab.MUSIC_LIBRARY &&
+                        audiobookDetailState.album != null
+                    val isMusicCollectionDetailOpen = appMode == AppMode.MUSIC &&
+                        selectedTab == AppTab.MUSIC_LIBRARY &&
+                        (musicState.selectedAlbum != null || musicState.selectedPlaylist != null || musicState.selectedArtist != null)
+                    val showMiniPlayerBar = selectedTab != AppTab.AI_AGENT &&
+                        !isSettingsOpen &&
+                        !isAudiobookDetailOpen
 
                     val isCompactHeight = maxHeight < 480.dp
                     val showLibraryPickerAction = when {
@@ -904,7 +945,7 @@ private fun NeonKtvAppContent(
                         contentWindowInsets = WindowInsets(0, 0, 0, 0),
                         snackbarHost = { SnackbarHost(snackbarHostState) },
                         bottomBar = {
-                            if (!isWideLayout && !isSettingsOpen) {
+                            if (!isWideLayout && !isSettingsOpen && !isAudiobookDetailOpen) {
                                 Column(modifier = Modifier.navigationBarsPadding()) {
                                     if (showMiniPlayerBar) {
                                         dockedMiniPlayer()
@@ -1001,7 +1042,7 @@ private fun NeonKtvAppContent(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .statusBarsPadding()
-                                    .then(if (isSettingsOpen) Modifier.navigationBarsPadding() else Modifier)
+                                    .then(if (isSettingsOpen || isAudiobookDetailOpen) Modifier.navigationBarsPadding() else Modifier)
                                     .padding(innerPadding)
                             ) {
                                 if (isSettingsOpen) {
@@ -1010,7 +1051,7 @@ private fun NeonKtvAppContent(
                                         videoSubMode = videoSubMode,
                                         onBack = { viewModel.selectTab(AppTab.DISCOVER) }
                                     )
-                                } else {
+                                } else if (!isAudiobookDetailOpen && !isMusicCollectionDetailOpen) {
                                     PlanBCompactTopBar(
                                         brandTitle = brandTitle,
                                         appMode = appMode,
@@ -1165,7 +1206,7 @@ private fun NeonKtvAppContent(
 
             if (showSearchScreen) {
                 val initialSearchText = when {
-                    appMode == AppMode.MUSIC -> musicState.searchQuery
+                    appMode == AppMode.MUSIC -> musicSearchState.query.ifBlank { musicState.searchQuery }
                     isVideoCinema -> when (videoHubState.activeSource) {
                         VideoSourceTab.JELLYFIN -> videoHubState.jellyfinSearchQuery
                         VideoSourceTab.OPENLIST -> discoverState.searchQuery
@@ -1184,6 +1225,7 @@ private fun NeonKtvAppContent(
                     initialQuery = initialSearchText,
                     searchHistory = searchHistory,
                     musicState = musicState,
+                    musicSearchState = musicSearchState,
                     videoHubState = videoHubState,
                     discoverState = discoverState,
                     localVideos = localVideos,
@@ -1192,17 +1234,30 @@ private fun NeonKtvAppContent(
                         if (appMode == AppMode.MUSIC) viewModel.toggleMusicLibraryDisplayLayout()
                         else viewModel.toggleVideoGridLayout()
                     },
+                    onMusicLiveSearch = { q ->
+                        viewModel.updateMusicSearchInput(q)
+                    },
+                    onSwitchMusicLibrary = { libId ->
+                        viewModel.switchSearchLibrary(libId)
+                    },
+                    onToggleMusicSearchScope = { all ->
+                        viewModel.setMusicSearchScopeAllLibraries(all)
+                    },
+                    onLoadMoreMusicSearchTracks = {
+                        viewModel.loadMoreMusicSearchTracks()
+                    },
                     onSubmitQuery = { q ->
-                        viewModel.addSearchHistory(q)
                         when {
-                            appMode == AppMode.MUSIC -> viewModel.updateMusicSearchQuery(q)
+                            appMode == AppMode.MUSIC -> viewModel.confirmMusicSearch(q)
                             isVideoCinema -> {
+                                viewModel.addSearchHistory(q)
                                 viewModel.updateJellyfinVideoSearchQuery(q)
                                 viewModel.updateSearchQuery(q)
                                 viewModel.searchOpenList()
                                 viewModel.updateLocalVideoSearchQuery(q)
                             }
                             else -> {
+                                viewModel.addSearchHistory(q)
                                 viewModel.updateSearchQuery(q)
                                 viewModel.searchOpenList()
                             }
@@ -1212,7 +1267,17 @@ private fun NeonKtvAppContent(
                     onClearHistory = { viewModel.clearSearchHistory() },
                     onPlayMusicTrack = { track, list ->
                         viewModel.playJellyfinTrack(track, list)
+                        viewModel.setStageFullscreen(true)
                     },
+                    onPlayAudiobookEpisode = { track ->
+                        viewModel.playAudiobookEpisode(
+                            track = track,
+                            openFullscreen = true
+                        )
+                    },
+                    onToggleMusicFavorite = { viewModel.toggleTrackFavorite(it) },
+                    onAddMusicToQueue = { viewModel.addTrackToMusicQueue(it) },
+                    onAddMusicToPlaylist = { addToPlaylistTargetTrack = it },
                     onOpenMusicArtist = { artist ->
                         viewModel.selectJellyfinArtist(artist)
                         viewModel.selectTab(AppTab.MUSIC_LIBRARY)

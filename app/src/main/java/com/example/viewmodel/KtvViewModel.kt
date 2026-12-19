@@ -40,8 +40,11 @@ import com.example.data.model.JellyfinTrack
 import com.example.data.model.LanServerStatus
 import com.example.data.model.LibraryIndexStatus
 import com.example.data.model.MediaFileParser
+import com.example.data.model.AudiobookEpisodeSegment
+import com.example.data.model.AudiobookPagination
 import com.example.data.model.MusicPlayMode
 import com.example.data.model.MusicPlaybackSchedule
+import com.example.data.model.MusicSearchSuggestion
 import com.example.data.model.ProtocolMode
 import com.example.data.model.RemoteMediaItem
 import com.example.data.model.SearchHistoryCodec
@@ -103,9 +106,8 @@ data class DiscoverUiState(
 )
 
 enum class MusicLibrarySection(val label: String) {
-    ALL_TRACKS("曲目"),
-    ARTISTS("歌手"),
     ALBUMS("专辑"),
+    ARTISTS("歌手"),
     PLAYLISTS("歌单"),
     FAVORITES("喜欢")
 }
@@ -119,7 +121,7 @@ data class MusicUiState(
     val searchQuery: String = "",
     val libraries: List<JellyfinLibraryView> = emptyList(),
     val selectedLibraryId: String? = null,
-    val librarySection: MusicLibrarySection = MusicLibrarySection.ALL_TRACKS,
+    val librarySection: MusicLibrarySection = MusicLibrarySection.ALBUMS,
     val libraryDisplayLayout: MusicLibraryDisplayLayout = MusicLibraryDisplayLayout.GRID,
     val playlists: List<JellyfinPlaylist> = emptyList(),
     val selectedPlaylist: JellyfinPlaylist? = null,
@@ -128,11 +130,18 @@ data class MusicUiState(
     val favoriteTracks: List<JellyfinTrack> = emptyList(),
     val latestAlbums: List<JellyfinAlbum> = emptyList(),
     val artists: List<JellyfinArtist> = emptyList(),
+    val artistsTotalCount: Int = 0,
+    val isLoadingMoreArtists: Boolean = false,
     val selectedArtist: JellyfinArtist? = null,
     val selectedArtistAlbums: List<JellyfinAlbum> = emptyList(),
     val albums: List<JellyfinAlbum> = emptyList(),
+    val albumsTotalCount: Int = 0,
+    val isLoadingMoreAlbums: Boolean = false,
     val selectedAlbum: JellyfinAlbum? = null,
     val tracks: List<JellyfinTrack> = emptyList(),
+    val tracksTotalCount: Int = 0,
+    val isLoadingMoreTracks: Boolean = false,
+    val drillDownSearchQuery: String = "",
     val isLoading: Boolean = false,
     val isRefreshingDaily: Boolean = false,
     val error: String? = null,
@@ -151,7 +160,74 @@ data class MusicUiState(
 
     val selectedLibrary: JellyfinLibraryView?
         get() = selectedLibraryId?.let { id -> libraries.firstOrNull { it.id == id } }
+
+    val hasMoreTracks: Boolean
+        get() = tracks.isNotEmpty() && tracks.size < tracksTotalCount
+
+    val hasMoreAlbums: Boolean
+        get() = albums.isNotEmpty() && albums.size < albumsTotalCount
+
+    val hasMoreArtists: Boolean
+        get() = artists.isNotEmpty() && artists.size < artistsTotalCount
 }
+
+enum class MusicSearchPhase {
+    IDLE,
+    SUGGESTING,
+    RESULTS
+}
+
+data class MusicSearchUiState(
+    val query: String = "",
+    val phase: MusicSearchPhase = MusicSearchPhase.IDLE,
+    val suggestions: List<MusicSearchSuggestion> = emptyList(),
+    val isLoadingSuggestions: Boolean = false,
+    val scopeAllLibraries: Boolean = false,
+    val isSearching: Boolean = false,
+    val isLoadingMoreTracks: Boolean = false,
+    val tracks: List<JellyfinTrack> = emptyList(),
+    val tracksTotalCount: Int = 0,
+    val artists: List<JellyfinArtist> = emptyList(),
+    val artistsTotalCount: Int = 0,
+    val albums: List<JellyfinAlbum> = emptyList(),
+    val albumsTotalCount: Int = 0,
+    val playlists: List<JellyfinPlaylist> = emptyList(),
+    val error: String? = null
+) {
+    val hasMoreTracks: Boolean
+        get() = tracks.isNotEmpty() && tracks.size < tracksTotalCount
+}
+
+data class AudiobookDetailState(
+    val album: JellyfinAlbum? = null,
+    val totalEpisodes: Int = 0,
+    val selectedSegmentIndex: Int = 0,
+    val sortAscending: Boolean = true,
+    val isRangePanelExpanded: Boolean = false,
+    val episodes: List<JellyfinTrack> = emptyList(),
+    val isLoadingSegment: Boolean = false,
+    val isInBookSearchActive: Boolean = false,
+    val inBookSearchQuery: String = "",
+    val inBookSearchResults: List<JellyfinTrack> = emptyList(),
+    val isSearchingInBook: Boolean = false,
+    val error: String? = null
+) {
+    val segments: List<AudiobookEpisodeSegment>
+        get() = AudiobookPagination.buildSegments(totalEpisodes)
+
+    val activeSegment: AudiobookEpisodeSegment?
+        get() = segments.getOrNull(selectedSegmentIndex) ?: segments.firstOrNull()
+}
+
+private data class AudiobookQueueWindow(
+    val albumId: String,
+    val albumName: String,
+    val totalEpisodes: Int,
+    val windowStartIndex: Int,
+    val windowEndIndex: Int,
+    val isLoadingNext: Boolean = false,
+    val isLoadingPrev: Boolean = false
+)
 
 data class SubtitleSheetState(
     val isOpen: Boolean = false,
@@ -329,6 +405,19 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _musicState = MutableStateFlow(MusicUiState())
     val musicState: StateFlow<MusicUiState> = _musicState.asStateFlow()
+
+    private val _musicSearchState = MutableStateFlow(MusicSearchUiState())
+    val musicSearchState: StateFlow<MusicSearchUiState> = _musicSearchState.asStateFlow()
+    private var globalMusicSearchJob: Job? = null
+    private var searchSuggestionJob: Job? = null
+    private var drillDownSearchJob: Job? = null
+
+    private val _audiobookDetailState = MutableStateFlow(AudiobookDetailState())
+    val audiobookDetailState: StateFlow<AudiobookDetailState> = _audiobookDetailState.asStateFlow()
+    private var audiobookSegmentJob: Job? = null
+    private var audiobookSearchJob: Job? = null
+    private var audiobookQueueBuildJob: Job? = null
+    private var activeAudiobookQueueWindow: AudiobookQueueWindow? = null
 
     private val _subtitleSheet = MutableStateFlow(SubtitleSheetState())
     val subtitleSheet: StateFlow<SubtitleSheetState> = _subtitleSheet.asStateFlow()
@@ -1004,44 +1093,67 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 resolvedViews.isNotEmpty() -> resolvedViews.firstOrNull { it.collectionType == "music" }?.id ?: resolvedViews.first().id
                 else -> null
             }
+            val activeLib = resolvedViews.firstOrNull { it.id == activeLibId }
+            val isActiveAudiobook = activeLib?.let { lib ->
+                lib.isAudiobook || lib.name.contains("书") || lib.name.contains("听")
+            } == true
+            val effectiveSection = if (isActiveAudiobook) MusicLibrarySection.ALBUMS else _musicState.value.librarySection
             _musicState.value = _musicState.value.copy(
                 libraries = resolvedViews,
-                selectedLibraryId = activeLibId
+                selectedLibraryId = activeLibId,
+                librarySection = effectiveSection
             )
 
             val queryTerm = _musicState.value.searchQuery.takeIf { it.isNotBlank() }
-            val currentSection = _musicState.value.librarySection
+            val currentSection = effectiveSection
+
+            val includeFolders = activeLibId.isNullOrBlank() || activeLib?.let { lib ->
+                val col = lib.collectionType.lowercase()
+                col == "books" || col == "audiobooks" || col == "mixed" || lib.name.contains("书") || lib.name.contains("听")
+            } == true
 
             coroutineScope {
-                val playlistsDeferred = async { jellyfinClient.fetchPlaylists(cfg, limit = 50) }
+                val playlistsDeferred = async { jellyfinClient.fetchPlaylists(cfg, limit = 80) }
                 val dailyDeferred = async { jellyfinClient.fetchDailyRecommendations(cfg, parentId = activeLibId, limit = 20) }
                 val recentDeferred = async { jellyfinClient.fetchResumeAndRecent(cfg, parentId = activeLibId, limit = 16) }
                 val latestDeferred = async { jellyfinClient.fetchLatestAdditions(cfg, parentId = activeLibId, limit = 16) }
                 // Replay pending local toggles, fetch server favorites globally, and merge durably
                 val favDeferred = async { syncAndMergeFavorites(cfg) }
                 val artistsDeferred = async {
-                    jellyfinClient.fetchArtists(
-                        config = cfg,
-                        parentId = activeLibId,
-                        searchTerm = if (currentSection == MusicLibrarySection.ARTISTS) queryTerm else null,
-                        limit = 120
-                    )
+                    if (isActiveAudiobook) {
+                        Result.success(com.example.data.network.JellyfinPage<JellyfinArtist>(emptyList(), 0, 0))
+                    } else {
+                        jellyfinClient.fetchArtistsPaged(
+                            config = cfg,
+                            parentId = activeLibId,
+                            searchTerm = if (currentSection == MusicLibrarySection.ARTISTS) queryTerm else null,
+                            startIndex = 0,
+                            limit = 120
+                        )
+                    }
                 }
                 val albumsDeferred = async {
-                    jellyfinClient.fetchAlbums(
+                    jellyfinClient.fetchAlbumsPaged(
                         config = cfg,
                         parentId = activeLibId,
                         searchTerm = if (currentSection == MusicLibrarySection.ALBUMS) queryTerm else null,
-                        limit = 80
+                        includeFolders = includeFolders,
+                        startIndex = 0,
+                        limit = 100
                     )
                 }
                 val tracksDeferred = async {
-                    jellyfinClient.fetchTracks(
-                        config = cfg,
-                        parentId = activeLibId,
-                        searchTerm = if (currentSection == MusicLibrarySection.ALL_TRACKS) queryTerm else null,
-                        limit = 150
-                    )
+                    if (isActiveAudiobook) {
+                        Result.success(com.example.data.network.JellyfinPage<JellyfinTrack>(emptyList(), 0, 0))
+                    } else {
+                        jellyfinClient.fetchTracksPaged(
+                            config = cfg,
+                            parentId = activeLibId,
+                            searchTerm = null,
+                            startIndex = 0,
+                            limit = 80
+                        )
+                    }
                 }
 
                 val playlistsRes = playlistsDeferred.await()
@@ -1054,6 +1166,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 val tracksRes = tracksDeferred.await()
 
                 val favIds = mergedFavorites.map { it.id }.toSet()
+                val artistsPage = artistsRes.getOrNull()
+                val albumsPage = albumsRes.getOrNull()
+                val tracksPage = tracksRes.getOrNull()
                 val st = _musicState.value
                 val loadError = tracksRes.exceptionOrNull()?.message ?: viewsRes.exceptionOrNull()?.message
                 if (loadError != null) {
@@ -1061,11 +1176,15 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     KtvDiagnosticsLog.info(
                         DiagCategory.NETWORK,
-                        "已加载 Jellyfin 媒体库(${resolvedViews.firstOrNull { it.id == activeLibId }?.name ?: "默认"})：视图=${resolvedViews.size}，歌手=${artistsRes.getOrNull()?.size ?: 0}，专辑=${albumsRes.getOrNull()?.size ?: 0}，曲目=${tracksRes.getOrNull()?.size ?: 0}，收藏=${mergedFavorites.size}"
+                        "已加载 Jellyfin 媒体库(${resolvedViews.firstOrNull { it.id == activeLibId }?.name ?: "默认"})：视图=${resolvedViews.size}，歌手=${artistsPage?.items?.size ?: 0}/${artistsPage?.totalCount ?: 0}，专辑=${albumsPage?.items?.size ?: 0}/${albumsPage?.totalCount ?: 0}，曲目=${tracksPage?.items?.size ?: 0}/${tracksPage?.totalCount ?: 0}，收藏=${mergedFavorites.size}"
                     )
                 }
                 _musicState.value = st.copy(
                     isLoading = false,
+                    isLoadingMoreTracks = false,
+                    isLoadingMoreAlbums = false,
+                    isLoadingMoreArtists = false,
+                    drillDownSearchQuery = "",
                     libraries = resolvedViews,
                     selectedLibraryId = activeLibId,
                     playlists = playlistsRes.getOrDefault(st.playlists),
@@ -1073,9 +1192,12 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     recentTracks = reconcileFavoriteFlags(recentRes.getOrDefault(emptyList()), favIds),
                     latestAlbums = latestRes.getOrDefault(emptyList()),
                     favoriteTracks = mergedFavorites,
-                    artists = artistsRes.getOrDefault(emptyList()),
-                    albums = albumsRes.getOrDefault(emptyList()),
-                    tracks = reconcileFavoriteFlags(tracksRes.getOrDefault(emptyList()), favIds),
+                    artists = artistsPage?.items ?: emptyList(),
+                    artistsTotalCount = artistsPage?.totalCount ?: 0,
+                    albums = albumsPage?.items ?: emptyList(),
+                    albumsTotalCount = albumsPage?.totalCount ?: 0,
+                    tracks = reconcileFavoriteFlags(tracksPage?.items ?: emptyList(), favIds),
+                    tracksTotalCount = tracksPage?.totalCount ?: 0,
                     queue = reconcileFavoriteFlags(st.queue, favIds),
                     error = loadError
                 )
@@ -1093,44 +1215,78 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun isCurrentLibraryAudiobookLike(libId: String? = _musicState.value.selectedLibraryId): Boolean {
+        if (libId.isNullOrBlank()) return true
+        val lib = _musicState.value.libraries.firstOrNull { it.id == libId } ?: return false
+        return lib.isAudiobook || lib.collectionType.equals("mixed", ignoreCase = true) ||
+            lib.name.contains("书") || lib.name.contains("听")
+    }
+
+    private fun isSelectedLibrarySpecificallyAudiobook(libId: String? = _musicState.value.selectedLibraryId): Boolean {
+        if (libId.isNullOrBlank()) return false
+        val lib = _musicState.value.libraries.firstOrNull { it.id == libId } ?: return false
+        return lib.isAudiobook || lib.name.contains("书") || lib.name.contains("听")
+    }
+
+    private fun isAudiobookAlbum(album: JellyfinAlbum): Boolean {
+        if (isSelectedLibrarySpecificallyAudiobook()) return true
+        if (album.itemType.equals("Book", ignoreCase = true) || album.itemType.equals("Folder", ignoreCase = true)) {
+            return true
+        }
+        return album.songCount > 80
+    }
+
     fun selectJellyfinLibrary(libraryId: String?) {
-        val libName = libraryId?.let { id -> _musicState.value.libraries.firstOrNull { it.id == id }?.name } ?: "全部音频库"
+        val targetLib = libraryId?.let { id -> _musicState.value.libraries.firstOrNull { it.id == id } }
+        val libName = targetLib?.name ?: "全部音频库"
+        val isTargetAudiobook = targetLib?.isAudiobook == true ||
+            (targetLib?.name?.contains("书") == true) ||
+            (targetLib?.name?.contains("听") == true)
         KtvDiagnosticsLog.info(DiagCategory.NETWORK, "切换 Jellyfin 媒体库：$libName")
+        audiobookSegmentJob?.cancel()
+        audiobookSearchJob?.cancel()
+        _audiobookDetailState.value = AudiobookDetailState()
         _musicState.value = _musicState.value.copy(
             selectedLibraryId = libraryId,
+            librarySection = if (isTargetAudiobook) MusicLibrarySection.ALBUMS else _musicState.value.librarySection,
             selectedArtist = null,
             selectedArtistAlbums = emptyList(),
             selectedAlbum = null,
             selectedPlaylist = null,
-            searchQuery = ""
+            searchQuery = "",
+            drillDownSearchQuery = ""
         )
         loadJellyfinLibrary(libraryIdOverride = libraryId)
     }
 
     fun selectMusicLibrarySection(section: MusicLibrarySection) {
+        val targetSection = if (isSelectedLibrarySpecificallyAudiobook()) MusicLibrarySection.ALBUMS else section
         val prevQuery = _musicState.value.searchQuery
         _musicState.value = _musicState.value.copy(
-            librarySection = section,
+            librarySection = targetSection,
             selectedArtist = null,
             selectedArtistAlbums = emptyList(),
             selectedAlbum = null,
-            selectedPlaylist = null
+            selectedPlaylist = null,
+            drillDownSearchQuery = ""
         )
         if (prevQuery.isNotBlank()) {
             updateMusicSearchQuery(prevQuery)
-        } else if (section == MusicLibrarySection.ARTISTS && _musicState.value.artists.isEmpty()) {
+        } else if (targetSection == MusicLibrarySection.ARTISTS && _musicState.value.artists.isEmpty()) {
             val cfg = settings.value.jellyfinConfig
             if (cfg.isConfigured) {
                 viewModelScope.launch {
                     _musicState.value = _musicState.value.copy(isLoading = true)
-                    val res = jellyfinClient.fetchArtists(cfg, parentId = _musicState.value.selectedLibraryId, limit = 120)
+                    val res = jellyfinClient.fetchArtistsPaged(cfg, parentId = _musicState.value.selectedLibraryId, startIndex = 0, limit = 120)
+                    val page = res.getOrNull()
                     _musicState.value = _musicState.value.copy(
                         isLoading = false,
-                        artists = res.getOrDefault(_musicState.value.artists)
+                        artists = page?.items ?: _musicState.value.artists,
+                        artistsTotalCount = page?.totalCount ?: _musicState.value.artistsTotalCount
                     )
                 }
             }
-        } else if (section == MusicLibrarySection.FAVORITES) {
+        } else if (targetSection == MusicLibrarySection.FAVORITES) {
             val cfg = settings.value.jellyfinConfig
             if (cfg.isConfigured) {
                 viewModelScope.launch {
@@ -1169,6 +1325,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             _musicState.value = _musicState.value.copy(
                 selectedArtist = null,
                 selectedArtistAlbums = emptyList(),
+                drillDownSearchQuery = "",
                 librarySection = MusicLibrarySection.ARTISTS
             )
             return
@@ -1180,24 +1337,28 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 selectedArtistAlbums = emptyList(),
                 selectedAlbum = null,
                 selectedPlaylist = null,
+                drillDownSearchQuery = "",
                 librarySection = MusicLibrarySection.ARTISTS,
                 isLoading = true,
+                isLoadingMoreTracks = false,
                 error = null
             )
             coroutineScope {
                 val tracksDeferred = async {
-                    jellyfinClient.fetchTracks(cfg, artistId = artist.id, searchTerm = null, limit = 150)
+                    jellyfinClient.fetchTracksPaged(cfg, artistId = artist.id, searchTerm = null, startIndex = 0, limit = 150)
                 }
                 val albumsDeferred = async {
-                    jellyfinClient.fetchAlbums(cfg, artistId = artist.id, searchTerm = null, limit = 40)
+                    jellyfinClient.fetchAlbumsPaged(cfg, artistId = artist.id, searchTerm = null, startIndex = 0, limit = 80)
                 }
                 val tracksRes = tracksDeferred.await()
                 val albumsRes = albumsDeferred.await()
                 val favIds = currentFavoriteIdSet()
+                val tracksPage = tracksRes.getOrNull()
                 _musicState.value = _musicState.value.copy(
                     isLoading = false,
-                    tracks = reconcileFavoriteFlags(tracksRes.getOrDefault(emptyList()), favIds),
-                    selectedArtistAlbums = albumsRes.getOrDefault(emptyList()),
+                    tracks = reconcileFavoriteFlags(tracksPage?.items ?: emptyList(), favIds),
+                    tracksTotalCount = tracksPage?.totalCount ?: 0,
+                    selectedArtistAlbums = albumsRes.getOrNull()?.items ?: emptyList(),
                     error = tracksRes.exceptionOrNull()?.message
                 )
             }
@@ -1230,36 +1391,272 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         val cfg = settings.value.jellyfinConfig
         if (!cfg.isConfigured) return
         if (album == null) {
+            closeAudiobookDetail()
             val prevArtist = _musicState.value.selectedArtist
             if (prevArtist != null) {
                 selectJellyfinArtist(prevArtist)
             } else {
                 _musicState.value = _musicState.value.copy(
                     selectedAlbum = null,
+                    drillDownSearchQuery = "",
                     librarySection = MusicLibrarySection.ALBUMS
                 )
             }
             return
         }
+        if (isAudiobookAlbum(album)) {
+            openAudiobookDetail(album)
+            return
+        }
         viewModelScope.launch {
+            _audiobookDetailState.value = AudiobookDetailState()
             _selectedTab.value = AppTab.MUSIC_LIBRARY
             _musicState.value = _musicState.value.copy(
                 selectedAlbum = album,
                 selectedPlaylist = null,
+                drillDownSearchQuery = "",
                 isLoading = true,
+                isLoadingMoreTracks = false,
                 error = null
             )
-            val res = jellyfinClient.fetchTracks(cfg, albumId = album.id, searchTerm = null, limit = 150)
+            val res = jellyfinClient.fetchTracksPaged(cfg, albumId = album.id, searchTerm = null, startIndex = 0, limit = 150)
             res.fold(
-                onSuccess = { list ->
+                onSuccess = { page ->
+                    // Auto-promote to Minimalist Audiobook Detail if server reveals AudioBook items or > 80 episodes
+                    if (page.totalCount > 80 || page.items.any { it.isAudiobook }) {
+                        val favIds = currentFavoriteIdSet()
+                        val pageSize = AudiobookPagination.segmentSizeForTotal(page.totalCount)
+                        _musicState.value = _musicState.value.copy(
+                            isLoading = false,
+                            selectedAlbum = null,
+                            tracks = reconcileFavoriteFlags(page.items, favIds),
+                            tracksTotalCount = page.totalCount
+                        )
+                        _audiobookDetailState.value = AudiobookDetailState(
+                            album = album.copy(songCount = page.totalCount),
+                            totalEpisodes = page.totalCount,
+                            selectedSegmentIndex = 0,
+                            sortAscending = true,
+                            isRangePanelExpanded = false,
+                            episodes = reconcileFavoriteFlags(page.items.take(pageSize), favIds),
+                            isLoadingSegment = false
+                        )
+                        return@fold
+                    }
                     val favIds = currentFavoriteIdSet()
                     _musicState.value = _musicState.value.copy(
                         isLoading = false,
-                        tracks = reconcileFavoriteFlags(list, favIds)
+                        tracks = reconcileFavoriteFlags(page.items, favIds),
+                        tracksTotalCount = page.totalCount
                     )
                 },
                 onFailure = { err ->
                     _musicState.value = _musicState.value.copy(isLoading = false, error = err.message)
+                }
+            )
+        }
+    }
+
+    // ==================== Minimalist Audiobook Detail Page (50/100 Segmented Pagination & In-Book Search) ====================
+
+    fun openAudiobookDetail(album: JellyfinAlbum) {
+        val cfg = settings.value.jellyfinConfig
+        if (!cfg.isConfigured) return
+        audiobookSegmentJob?.cancel()
+        audiobookSearchJob?.cancel()
+        _selectedTab.value = AppTab.MUSIC_LIBRARY
+        _musicState.value = _musicState.value.copy(
+            selectedAlbum = null,
+            selectedPlaylist = null,
+            selectedArtist = null,
+            drillDownSearchQuery = ""
+        )
+        _audiobookDetailState.value = AudiobookDetailState(
+            album = album,
+            totalEpisodes = album.songCount.coerceAtLeast(0),
+            selectedSegmentIndex = 0,
+            sortAscending = true,
+            isRangePanelExpanded = false,
+            episodes = emptyList(),
+            isLoadingSegment = true
+        )
+        loadAudiobookSegment(albumId = album.id, segmentIndex = 0, sortAscending = true)
+    }
+
+    fun closeAudiobookDetail() {
+        audiobookSegmentJob?.cancel()
+        audiobookSearchJob?.cancel()
+        _audiobookDetailState.value = AudiobookDetailState()
+    }
+
+    fun setAudiobookRangePanelExpanded(expanded: Boolean) {
+        _audiobookDetailState.value = _audiobookDetailState.value.copy(isRangePanelExpanded = expanded)
+    }
+
+    fun selectAudiobookSegment(segmentIndex: Int) {
+        val cur = _audiobookDetailState.value
+        val album = cur.album ?: return
+        val segments = cur.segments
+        val safeIdx = if (segments.isEmpty()) 0 else segmentIndex.coerceIn(0, segments.lastIndex)
+        _audiobookDetailState.value = cur.copy(
+            selectedSegmentIndex = safeIdx,
+            isRangePanelExpanded = false,
+            isLoadingSegment = true,
+            error = null
+        )
+        loadAudiobookSegment(albumId = album.id, segmentIndex = safeIdx, sortAscending = cur.sortAscending)
+    }
+
+    fun toggleAudiobookSortOrder() {
+        val cur = _audiobookDetailState.value
+        val album = cur.album ?: return
+        val nextAsc = !cur.sortAscending
+        _audiobookDetailState.value = cur.copy(
+            sortAscending = nextAsc,
+            selectedSegmentIndex = 0,
+            isRangePanelExpanded = false,
+            isLoadingSegment = true,
+            error = null
+        )
+        loadAudiobookSegment(albumId = album.id, segmentIndex = 0, sortAscending = nextAsc)
+    }
+
+    fun setAudiobookInBookSearchActive(active: Boolean) {
+        val cur = _audiobookDetailState.value
+        if (!active) {
+            audiobookSearchJob?.cancel()
+            _audiobookDetailState.value = cur.copy(
+                isInBookSearchActive = false,
+                inBookSearchQuery = "",
+                inBookSearchResults = emptyList(),
+                isSearchingInBook = false
+            )
+        } else {
+            _audiobookDetailState.value = cur.copy(
+                isInBookSearchActive = true,
+                isRangePanelExpanded = false
+            )
+        }
+    }
+
+    fun updateAudiobookInBookSearchQuery(query: String) {
+        val cur = _audiobookDetailState.value
+        val album = cur.album ?: return
+        val clean = query.trim()
+        audiobookSearchJob?.cancel()
+        if (clean.isEmpty()) {
+            _audiobookDetailState.value = cur.copy(
+                inBookSearchQuery = query,
+                inBookSearchResults = emptyList(),
+                isSearchingInBook = false
+            )
+            return
+        }
+        _audiobookDetailState.value = cur.copy(
+            inBookSearchQuery = query,
+            isSearchingInBook = true
+        )
+        audiobookSearchJob = viewModelScope.launch {
+            delay(220L)
+            val cfg = settings.value.jellyfinConfig
+            if (!cfg.isConfigured) return@launch
+            val textRes = jellyfinClient.fetchTracksPaged(
+                config = cfg,
+                albumId = album.id,
+                searchTerm = clean,
+                startIndex = 0,
+                limit = 80,
+                sortOrder = "Ascending"
+            )
+            val favIds = currentFavoriteIdSet()
+            var items = reconcileFavoriteFlags(textRes.getOrNull()?.items.orEmpty(), favIds)
+            // Smart episode-number fallback: e.g. typing "258" or "第258集" when filenames don't match Jellyfin SearchTerm
+            val epNum = AudiobookPagination.extractEpisodeNumberHint(clean)
+            if (items.isEmpty() && epNum != null) {
+                val safeTotal = _audiobookDetailState.value.totalEpisodes.coerceAtLeast(epNum)
+                val targetStart = (epNum - 1).coerceIn(0, (safeTotal - 1).coerceAtLeast(0))
+                val numRes = jellyfinClient.fetchTracksPaged(
+                    config = cfg,
+                    albumId = album.id,
+                    startIndex = targetStart,
+                    limit = 5,
+                    sortOrder = "Ascending"
+                )
+                items = reconcileFavoriteFlags(numRes.getOrNull()?.items.orEmpty(), favIds)
+            }
+            if (_audiobookDetailState.value.album?.id == album.id &&
+                _audiobookDetailState.value.inBookSearchQuery.trim() == clean
+            ) {
+                _audiobookDetailState.value = _audiobookDetailState.value.copy(
+                    inBookSearchResults = items,
+                    isSearchingInBook = false
+                )
+            }
+        }
+    }
+
+    private fun loadAudiobookSegment(albumId: String, segmentIndex: Int, sortAscending: Boolean) {
+        val cfg = settings.value.jellyfinConfig
+        if (!cfg.isConfigured) return
+        audiobookSegmentJob?.cancel()
+        audiobookSegmentJob = viewModelScope.launch {
+            val curTotal = _audiobookDetailState.value.totalEpisodes
+            val initialSize = AudiobookPagination.segmentSizeForTotal(curTotal)
+            val requestedStart = (segmentIndex * initialSize).coerceAtLeast(0)
+            val sortOrder = if (sortAscending) "Ascending" else "Descending"
+            val res = jellyfinClient.fetchTracksPaged(
+                config = cfg,
+                albumId = albumId,
+                startIndex = requestedStart,
+                limit = initialSize,
+                sortOrder = sortOrder
+            )
+            res.fold(
+                onSuccess = { page ->
+                    val latest = _audiobookDetailState.value
+                    if (latest.album?.id != albumId) return@fold
+                    val realTotal = page.totalCount.coerceAtLeast(page.items.size)
+                    val idealSize = AudiobookPagination.segmentSizeForTotal(realTotal)
+                    // If server reports > 1000 episodes while we initially guessed 50 (e.g. album.songCount was 0), fetch full 100-item segment!
+                    if (segmentIndex == 0 && idealSize > initialSize && page.items.size < idealSize && realTotal > page.items.size) {
+                        val fullRes = jellyfinClient.fetchTracksPaged(
+                            config = cfg,
+                            albumId = albumId,
+                            startIndex = 0,
+                            limit = idealSize,
+                            sortOrder = sortOrder
+                        )
+                        val fullPage = fullRes.getOrNull()
+                        if (fullPage != null) {
+                            val favIds = currentFavoriteIdSet()
+                            _audiobookDetailState.value = _audiobookDetailState.value.copy(
+                                album = latest.album.copy(songCount = realTotal),
+                                totalEpisodes = fullPage.totalCount.coerceAtLeast(realTotal),
+                                selectedSegmentIndex = 0,
+                                episodes = reconcileFavoriteFlags(fullPage.items, favIds),
+                                isLoadingSegment = false,
+                                error = null
+                            )
+                            return@fold
+                        }
+                    }
+                    val favIds = currentFavoriteIdSet()
+                    _audiobookDetailState.value = latest.copy(
+                        album = latest.album.copy(songCount = realTotal),
+                        totalEpisodes = realTotal,
+                        selectedSegmentIndex = segmentIndex,
+                        episodes = reconcileFavoriteFlags(page.items, favIds),
+                        isLoadingSegment = false,
+                        error = null
+                    )
+                },
+                onFailure = { err ->
+                    if (_audiobookDetailState.value.album?.id == albumId) {
+                        _audiobookDetailState.value = _audiobookDetailState.value.copy(
+                            isLoadingSegment = false,
+                            error = err.message ?: "加载有声书分集失败"
+                        )
+                    }
                 }
             )
         }
@@ -1271,6 +1668,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         if (playlist == null) {
             _musicState.value = _musicState.value.copy(
                 selectedPlaylist = null,
+                drillDownSearchQuery = "",
                 librarySection = MusicLibrarySection.PLAYLISTS
             )
             return
@@ -1282,16 +1680,233 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 selectedArtist = null,
                 selectedArtistAlbums = emptyList(),
                 selectedAlbum = null,
+                drillDownSearchQuery = "",
                 isLoading = true,
+                isLoadingMoreTracks = false,
                 error = null
             )
-            val res = jellyfinClient.fetchPlaylistTracks(cfg, playlist.id)
+            val res = jellyfinClient.fetchPlaylistTracksPaged(cfg, playlist.id, startIndex = 0, limit = 150)
             res.fold(
-                onSuccess = { list ->
+                onSuccess = { page ->
                     val favIds = currentFavoriteIdSet()
                     _musicState.value = _musicState.value.copy(
                         isLoading = false,
-                        tracks = reconcileFavoriteFlags(list, favIds)
+                        tracks = reconcileFavoriteFlags(page.items, favIds),
+                        tracksTotalCount = page.totalCount
+                    )
+                },
+                onFailure = { err ->
+                    _musicState.value = _musicState.value.copy(isLoading = false, error = err.message)
+                }
+            )
+        }
+    }
+
+    /**
+     * Loads the next page (150 items) of tracks/audiobook episodes for whichever context is active
+     * (All Tracks, Album/Audiobook drill-down, Artist drill-down, or Playlist).
+     */
+    fun loadMoreMusicTracks() {
+        val cfg = settings.value.jellyfinConfig
+        if (!cfg.isConfigured) return
+        val cur = _musicState.value
+        if (cur.isLoading || cur.isLoadingMoreTracks || !cur.hasMoreTracks) return
+
+        val nextStart = cur.tracks.size
+        val activePlaylist = cur.selectedPlaylist
+        val activeAlbum = cur.selectedAlbum
+        val activeArtist = cur.selectedArtist
+        val activeLibId = cur.selectedLibraryId
+        val activeDrillQuery = cur.drillDownSearchQuery.trim().takeIf { it.isNotEmpty() }
+        val activeLibQuery = cur.searchQuery.trim().takeIf { it.isNotEmpty() }
+
+        _musicState.value = cur.copy(isLoadingMoreTracks = true)
+        viewModelScope.launch {
+            val res = when {
+                activePlaylist != null -> jellyfinClient.fetchPlaylistTracksPaged(
+                    config = cfg,
+                    playlistId = activePlaylist.id,
+                    startIndex = nextStart,
+                    limit = 150
+                )
+                activeAlbum != null -> jellyfinClient.fetchTracksPaged(
+                    config = cfg,
+                    albumId = activeAlbum.id,
+                    searchTerm = activeDrillQuery,
+                    startIndex = nextStart,
+                    limit = 150
+                )
+                activeArtist != null -> jellyfinClient.fetchTracksPaged(
+                    config = cfg,
+                    artistId = activeArtist.id,
+                    searchTerm = activeDrillQuery,
+                    startIndex = nextStart,
+                    limit = 150
+                )
+                else -> jellyfinClient.fetchTracksPaged(
+                    config = cfg,
+                    parentId = activeLibId,
+                    searchTerm = activeLibQuery,
+                    startIndex = nextStart,
+                    limit = 150
+                )
+            }
+            res.fold(
+                onSuccess = { page ->
+                    val latest = _musicState.value
+                    // Discard if user switched drill-down/library/query while page was in flight
+                    val contextUnchanged = latest.selectedPlaylist?.id == activePlaylist?.id &&
+                        latest.selectedAlbum?.id == activeAlbum?.id &&
+                        latest.selectedArtist?.id == activeArtist?.id &&
+                        latest.selectedLibraryId == activeLibId &&
+                        latest.drillDownSearchQuery.trim().takeIf { it.isNotEmpty() } == activeDrillQuery &&
+                        latest.searchQuery.trim().takeIf { it.isNotEmpty() } == activeLibQuery
+                    if (!contextUnchanged) {
+                        _musicState.value = latest.copy(isLoadingMoreTracks = false)
+                        return@fold
+                    }
+                    val favIds = currentFavoriteIdSet()
+                    val existingIds = latest.tracks.mapTo(HashSet()) { it.id }
+                    val fresh = reconcileFavoriteFlags(page.items, favIds).filterNot { it.id in existingIds }
+                    val merged = latest.tracks + fresh
+                    val effectiveTotal = if (fresh.isEmpty()) merged.size else page.totalCount.coerceAtLeast(merged.size)
+                    _musicState.value = latest.copy(
+                        isLoadingMoreTracks = false,
+                        tracks = merged,
+                        tracksTotalCount = effectiveTotal
+                    )
+                },
+                onFailure = { err ->
+                    KtvDiagnosticsLog.warn(DiagCategory.NETWORK, "加载更多曲目/章节失败：${err.message}")
+                    _musicState.value = _musicState.value.copy(isLoadingMoreTracks = false)
+                }
+            )
+        }
+    }
+
+    fun loadMoreMusicAlbums() {
+        val cfg = settings.value.jellyfinConfig
+        if (!cfg.isConfigured) return
+        val cur = _musicState.value
+        if (cur.isLoading || cur.isLoadingMoreAlbums || !cur.hasMoreAlbums) return
+
+        val nextStart = cur.albums.size
+        val activeLibId = cur.selectedLibraryId
+        val activeQuery = cur.searchQuery.trim().takeIf { it.isNotEmpty() }
+        val includeFolders = isCurrentLibraryAudiobookLike(activeLibId)
+
+        _musicState.value = cur.copy(isLoadingMoreAlbums = true)
+        viewModelScope.launch {
+            val res = jellyfinClient.fetchAlbumsPaged(
+                config = cfg,
+                parentId = activeLibId,
+                searchTerm = activeQuery,
+                includeFolders = includeFolders,
+                startIndex = nextStart,
+                limit = 100
+            )
+            res.fold(
+                onSuccess = { page ->
+                    val latest = _musicState.value
+                    if (latest.selectedLibraryId != activeLibId || latest.searchQuery.trim().takeIf { it.isNotEmpty() } != activeQuery) {
+                        _musicState.value = latest.copy(isLoadingMoreAlbums = false)
+                        return@fold
+                    }
+                    val existingIds = latest.albums.mapTo(HashSet()) { it.id }
+                    val fresh = page.items.filterNot { it.id in existingIds }
+                    val merged = latest.albums + fresh
+                    val effectiveTotal = if (fresh.isEmpty()) merged.size else page.totalCount.coerceAtLeast(merged.size)
+                    _musicState.value = latest.copy(
+                        isLoadingMoreAlbums = false,
+                        albums = merged,
+                        albumsTotalCount = effectiveTotal
+                    )
+                },
+                onFailure = {
+                    _musicState.value = _musicState.value.copy(isLoadingMoreAlbums = false)
+                }
+            )
+        }
+    }
+
+    fun loadMoreMusicArtists() {
+        val cfg = settings.value.jellyfinConfig
+        if (!cfg.isConfigured) return
+        val cur = _musicState.value
+        if (cur.isLoading || cur.isLoadingMoreArtists || !cur.hasMoreArtists) return
+
+        val nextStart = cur.artists.size
+        val activeLibId = cur.selectedLibraryId
+        val activeQuery = cur.searchQuery.trim().takeIf { it.isNotEmpty() }
+
+        _musicState.value = cur.copy(isLoadingMoreArtists = true)
+        viewModelScope.launch {
+            val res = jellyfinClient.fetchArtistsPaged(
+                config = cfg,
+                parentId = activeLibId,
+                searchTerm = activeQuery,
+                startIndex = nextStart,
+                limit = 120
+            )
+            res.fold(
+                onSuccess = { page ->
+                    val latest = _musicState.value
+                    if (latest.selectedLibraryId != activeLibId || latest.searchQuery.trim().takeIf { it.isNotEmpty() } != activeQuery) {
+                        _musicState.value = latest.copy(isLoadingMoreArtists = false)
+                        return@fold
+                    }
+                    val existingIds = latest.artists.mapTo(HashSet()) { it.id }
+                    val fresh = page.items.filterNot { it.id in existingIds }
+                    val merged = latest.artists + fresh
+                    val effectiveTotal = if (fresh.isEmpty()) merged.size else page.totalCount.coerceAtLeast(merged.size)
+                    _musicState.value = latest.copy(
+                        isLoadingMoreArtists = false,
+                        artists = merged,
+                        artistsTotalCount = effectiveTotal
+                    )
+                },
+                onFailure = {
+                    _musicState.value = _musicState.value.copy(isLoadingMoreArtists = false)
+                }
+            )
+        }
+    }
+
+    /**
+     * Server-side search scoped inside the currently opened Album / Audiobook or Artist
+     * (essential for jumping directly to episode 3500 in a 4,000-episode audiobook).
+     */
+    fun updateDrillDownSearchQuery(q: String) {
+        val cur = _musicState.value
+        val activeAlbum = cur.selectedAlbum
+        val activeArtist = cur.selectedArtist
+        _musicState.value = cur.copy(drillDownSearchQuery = q)
+        if (activeAlbum == null && activeArtist == null) return
+
+        drillDownSearchJob?.cancel()
+        drillDownSearchJob = viewModelScope.launch {
+            delay(280L)
+            val cfg = settings.value.jellyfinConfig
+            if (!cfg.isConfigured) return@launch
+            val term = q.trim().takeIf { it.isNotEmpty() }
+            _musicState.value = _musicState.value.copy(isLoading = true, isLoadingMoreTracks = false, error = null)
+            val res = if (activeAlbum != null) {
+                jellyfinClient.fetchTracksPaged(cfg, albumId = activeAlbum.id, searchTerm = term, startIndex = 0, limit = 150)
+            } else {
+                jellyfinClient.fetchTracksPaged(cfg, artistId = activeArtist!!.id, searchTerm = term, startIndex = 0, limit = 150)
+            }
+            res.fold(
+                onSuccess = { page ->
+                    val latest = _musicState.value
+                    if (latest.selectedAlbum?.id != activeAlbum?.id || latest.selectedArtist?.id != activeArtist?.id) {
+                        _musicState.value = latest.copy(isLoading = false)
+                        return@fold
+                    }
+                    val favIds = currentFavoriteIdSet()
+                    _musicState.value = latest.copy(
+                        isLoading = false,
+                        tracks = reconcileFavoriteFlags(page.items, favIds),
+                        tracksTotalCount = page.totalCount
                     )
                 },
                 onFailure = { err ->
@@ -1724,7 +2339,8 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             selectedArtist = null,
             selectedArtistAlbums = emptyList(),
             selectedAlbum = null,
-            selectedPlaylist = null
+            selectedPlaylist = null,
+            drillDownSearchQuery = ""
         )
         musicSearchDebounceJob?.cancel()
         if (currentSection == MusicLibrarySection.PLAYLISTS || currentSection == MusicLibrarySection.FAVORITES) {
@@ -1739,15 +2355,20 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             _musicState.value = _musicState.value.copy(isLoading = true, error = null)
             when (currentSection) {
                 MusicLibrarySection.ARTISTS -> {
-                    val res = jellyfinClient.fetchArtists(
+                    val res = jellyfinClient.fetchArtistsPaged(
                         config = cfg,
                         parentId = libId,
                         searchTerm = term,
+                        startIndex = 0,
                         limit = 120
                     )
                     res.fold(
-                        onSuccess = { list ->
-                            _musicState.value = _musicState.value.copy(isLoading = false, artists = list)
+                        onSuccess = { page ->
+                            _musicState.value = _musicState.value.copy(
+                                isLoading = false,
+                                artists = page.items,
+                                artistsTotalCount = page.totalCount
+                            )
                         },
                         onFailure = { err ->
                             _musicState.value = _musicState.value.copy(isLoading = false, error = err.message)
@@ -1755,15 +2376,21 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 MusicLibrarySection.ALBUMS -> {
-                    val res = jellyfinClient.fetchAlbums(
+                    val res = jellyfinClient.fetchAlbumsPaged(
                         config = cfg,
                         parentId = libId,
                         searchTerm = term,
-                        limit = 80
+                        includeFolders = isCurrentLibraryAudiobookLike(libId),
+                        startIndex = 0,
+                        limit = 100
                     )
                     res.fold(
-                        onSuccess = { list ->
-                            _musicState.value = _musicState.value.copy(isLoading = false, albums = list)
+                        onSuccess = { page ->
+                            _musicState.value = _musicState.value.copy(
+                                isLoading = false,
+                                albums = page.items,
+                                albumsTotalCount = page.totalCount
+                            )
                         },
                         onFailure = { err ->
                             _musicState.value = _musicState.value.copy(isLoading = false, error = err.message)
@@ -1771,18 +2398,20 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 else -> {
-                    val res = jellyfinClient.fetchTracks(
+                    val res = jellyfinClient.fetchTracksPaged(
                         config = cfg,
                         parentId = libId,
                         searchTerm = term,
+                        startIndex = 0,
                         limit = 150
                     )
                     res.fold(
-                        onSuccess = { list ->
+                        onSuccess = { page ->
                             val favIds = currentFavoriteIdSet()
                             _musicState.value = _musicState.value.copy(
                                 isLoading = false,
-                                tracks = reconcileFavoriteFlags(list, favIds)
+                                tracks = reconcileFavoriteFlags(page.items, favIds),
+                                tracksTotalCount = page.totalCount
                             )
                         },
                         onFailure = { err ->
@@ -1794,11 +2423,387 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Step-1 Search Transit: updates input and fetches lightweight autocomplete suggestions
+     * scoped to the active Jellyfin media library without recording search history.
+     */
+    fun updateMusicSearchInput(query: String) {
+        val clean = query.trim()
+        searchSuggestionJob?.cancel()
+        globalMusicSearchJob?.cancel()
+        if (clean.isEmpty()) {
+            _musicSearchState.value = MusicSearchUiState(
+                query = "",
+                phase = MusicSearchPhase.IDLE,
+                scopeAllLibraries = _musicState.value.selectedLibraryId == null
+            )
+            return
+        }
+        val cfg = settings.value.jellyfinConfig
+        if (!cfg.isConfigured) {
+            _musicSearchState.value = _musicSearchState.value.copy(
+                query = query,
+                phase = MusicSearchPhase.SUGGESTING,
+                suggestions = emptyList(),
+                isLoadingSuggestions = false,
+                error = "尚未配置 Jellyfin 媒体服务器"
+            )
+            return
+        }
+        _musicSearchState.value = _musicSearchState.value.copy(
+            query = query,
+            phase = MusicSearchPhase.SUGGESTING,
+            isLoadingSuggestions = true,
+            error = null
+        )
+        searchSuggestionJob = viewModelScope.launch {
+            delay(200L)
+            val activeLibId = _musicState.value.selectedLibraryId
+            val isAudiobookLib = isSelectedLibrarySpecificallyAudiobook(activeLibId)
+            val res = jellyfinClient.fetchSearchSuggestions(
+                config = cfg,
+                query = clean,
+                parentId = activeLibId,
+                isAudiobookLibrary = isAudiobookLib,
+                limit = 12
+            )
+            if (_musicSearchState.value.query.trim() == clean &&
+                _musicSearchState.value.phase == MusicSearchPhase.SUGGESTING
+            ) {
+                _musicSearchState.value = _musicSearchState.value.copy(
+                    suggestions = res.getOrDefault(emptyList()),
+                    isLoadingSuggestions = false
+                )
+            }
+        }
+    }
+
+    /**
+     * Step-2 Search Confirm: records search history and queries full categorized results
+     * strictly inside the active Jellyfin library (Music vs Audiobook).
+     */
+    fun confirmMusicSearch(query: String) {
+        val clean = query.trim()
+        if (clean.isEmpty()) return
+        addSearchHistory(clean)
+        searchSuggestionJob?.cancel()
+        searchMusicCatalog(
+            query = clean,
+            immediate = true,
+            scopeAllLibraries = _musicState.value.selectedLibraryId == null
+        )
+    }
+
+    /**
+     * Switches the active Jellyfin media library (e.g. Music <-> Audiobook) directly from Search
+     * and refreshes the current search phase (SUGGESTING or RESULTS).
+     */
+    fun switchSearchLibrary(libraryId: String?) {
+        selectJellyfinLibrary(libraryId)
+        val cur = _musicSearchState.value
+        val scopeAll = libraryId == null
+        _musicSearchState.value = cur.copy(scopeAllLibraries = scopeAll)
+        if (cur.query.isNotBlank()) {
+            when (cur.phase) {
+                MusicSearchPhase.SUGGESTING -> updateMusicSearchInput(cur.query)
+                MusicSearchPhase.RESULTS -> searchMusicCatalog(cur.query, immediate = true, scopeAllLibraries = scopeAll)
+                MusicSearchPhase.IDLE -> Unit
+            }
+        }
+    }
+
+    /**
+     * Full multi-category server-side search for the dedicated MediaSearchScreen (Step-2 RESULTS).
+     */
+    fun searchMusicCatalog(
+        query: String,
+        immediate: Boolean = false,
+        scopeAllLibraries: Boolean = _musicState.value.selectedLibraryId == null
+    ) {
+        val clean = query.trim()
+        globalMusicSearchJob?.cancel()
+        searchSuggestionJob?.cancel()
+        if (clean.isEmpty()) {
+            _musicSearchState.value = MusicSearchUiState(
+                query = "",
+                phase = MusicSearchPhase.IDLE,
+                scopeAllLibraries = scopeAllLibraries
+            )
+            return
+        }
+        val cfg = settings.value.jellyfinConfig
+        if (!cfg.isConfigured) {
+            _musicSearchState.value = MusicSearchUiState(
+                query = clean,
+                phase = MusicSearchPhase.RESULTS,
+                scopeAllLibraries = scopeAllLibraries,
+                error = "尚未配置 Jellyfin 媒体服务器"
+            )
+            return
+        }
+        _musicSearchState.value = _musicSearchState.value.copy(
+            query = clean,
+            phase = MusicSearchPhase.RESULTS,
+            scopeAllLibraries = scopeAllLibraries,
+            isSearching = true,
+            isLoadingSuggestions = false,
+            isLoadingMoreTracks = false,
+            error = null
+        )
+        globalMusicSearchJob = viewModelScope.launch {
+            if (!immediate) delay(280L)
+            val targetParentId = if (scopeAllLibraries) null else _musicState.value.selectedLibraryId
+            val includeFolders = isCurrentLibraryAudiobookLike(targetParentId)
+            coroutineScope {
+                val tracksDeferred = async {
+                    jellyfinClient.fetchTracksPaged(
+                        config = cfg,
+                        parentId = targetParentId,
+                        searchTerm = clean,
+                        startIndex = 0,
+                        limit = 150
+                    )
+                }
+                val artistsDeferred = async {
+                    jellyfinClient.fetchArtistsPaged(
+                        config = cfg,
+                        parentId = targetParentId,
+                        searchTerm = clean,
+                        startIndex = 0,
+                        limit = 60
+                    )
+                }
+                val albumsDeferred = async {
+                    jellyfinClient.fetchAlbumsPaged(
+                        config = cfg,
+                        parentId = targetParentId,
+                        searchTerm = clean,
+                        includeFolders = includeFolders,
+                        startIndex = 0,
+                        limit = 60
+                    )
+                }
+
+                val tracksRes = tracksDeferred.await()
+                val artistsRes = artistsDeferred.await()
+                val albumsRes = albumsDeferred.await()
+
+                val favIds = currentFavoriteIdSet()
+                val tracksPage = tracksRes.getOrNull()
+                val artistsPage = artistsRes.getOrNull()
+                val albumsPage = albumsRes.getOrNull()
+                val matchedPlaylists = _musicState.value.playlists.filter {
+                    it.name.contains(clean, ignoreCase = true) || it.overview.contains(clean, ignoreCase = true)
+                }
+                _musicSearchState.value = _musicSearchState.value.copy(
+                    query = clean,
+                    phase = MusicSearchPhase.RESULTS,
+                    scopeAllLibraries = scopeAllLibraries,
+                    isSearching = false,
+                    isLoadingMoreTracks = false,
+                    tracks = reconcileFavoriteFlags(tracksPage?.items ?: emptyList(), favIds),
+                    tracksTotalCount = tracksPage?.totalCount ?: 0,
+                    artists = artistsPage?.items ?: emptyList(),
+                    artistsTotalCount = artistsPage?.totalCount ?: 0,
+                    albums = albumsPage?.items ?: emptyList(),
+                    albumsTotalCount = albumsPage?.totalCount ?: 0,
+                    playlists = matchedPlaylists,
+                    error = tracksRes.exceptionOrNull()?.message
+                )
+            }
+        }
+    }
+
+    fun setMusicSearchScopeAllLibraries(allLibraries: Boolean) {
+        val cur = _musicSearchState.value
+        if (cur.scopeAllLibraries == allLibraries) return
+        _musicSearchState.value = cur.copy(scopeAllLibraries = allLibraries)
+        if (cur.query.isNotBlank() && cur.phase == MusicSearchPhase.RESULTS) {
+            searchMusicCatalog(cur.query, immediate = true, scopeAllLibraries = allLibraries)
+        }
+    }
+
+    fun loadMoreMusicSearchTracks() {
+        val cfg = settings.value.jellyfinConfig
+        if (!cfg.isConfigured) return
+        val cur = _musicSearchState.value
+        if (cur.query.isBlank() || cur.isSearching || cur.isLoadingMoreTracks || !cur.hasMoreTracks) return
+
+        val activeQuery = cur.query
+        val activeScopeAll = cur.scopeAllLibraries
+        val targetParentId = if (activeScopeAll) null else _musicState.value.selectedLibraryId
+        val nextStart = cur.tracks.size
+
+        _musicSearchState.value = cur.copy(isLoadingMoreTracks = true)
+        viewModelScope.launch {
+            val res = jellyfinClient.fetchTracksPaged(
+                config = cfg,
+                parentId = targetParentId,
+                searchTerm = activeQuery,
+                startIndex = nextStart,
+                limit = 150
+            )
+            res.fold(
+                onSuccess = { page ->
+                    val latest = _musicSearchState.value
+                    if (latest.query != activeQuery || latest.scopeAllLibraries != activeScopeAll) {
+                        _musicSearchState.value = latest.copy(isLoadingMoreTracks = false)
+                        return@fold
+                    }
+                    val favIds = currentFavoriteIdSet()
+                    val existingIds = latest.tracks.mapTo(HashSet()) { it.id }
+                    val fresh = reconcileFavoriteFlags(page.items, favIds).filterNot { it.id in existingIds }
+                    val merged = latest.tracks + fresh
+                    val effectiveTotal = if (fresh.isEmpty()) merged.size else page.totalCount.coerceAtLeast(merged.size)
+                    _musicSearchState.value = latest.copy(
+                        isLoadingMoreTracks = false,
+                        tracks = merged,
+                        tracksTotalCount = effectiveTotal
+                    )
+                },
+                onFailure = {
+                    _musicSearchState.value = _musicSearchState.value.copy(isLoadingMoreTracks = false)
+                }
+            )
+        }
+    }
+
+    /**
+     * Plays a specific audiobook episode immediately, opens Fullscreen Player,
+     * forces sequential playback order (never shuffle), and builds a contiguous
+     * ascending queue window starting from that episode (auto-refilling past 4,000+ episodes).
+     */
+    fun playAudiobookEpisode(
+        track: JellyfinTrack,
+        albumIdOverride: String? = null,
+        albumNameOverride: String? = null,
+        totalEpisodesOverride: Int? = null,
+        knownAscendingIndex: Int? = null,
+        openFullscreen: Boolean = true
+    ) {
+        audiobookQueueBuildJob?.cancel()
+        val detail = _audiobookDetailState.value
+        val targetAlbumId = albumIdOverride ?: detail.album?.id ?: track.albumId
+        val targetAlbumName = albumNameOverride ?: detail.album?.name ?: track.album
+        val targetTotal = totalEpisodesOverride ?: detail.totalEpisodes.takeIf { it > 0 } ?: 0
+
+        viewModelScope.launch {
+            if (settings.value.appMode != AppMode.MUSIC) {
+                settingsStore.updateAppMode(AppMode.MUSIC)
+            }
+            // Audiobooks always play sequentially (prevent accidental shuffle scrambling chapters)
+            val safePlayMode = if (_musicState.value.playMode == MusicPlayMode.SHUFFLE) {
+                MusicPlayMode.LOOP_ALL
+            } else {
+                _musicState.value.playMode
+            }
+            _musicState.value = _musicState.value.copy(
+                playMode = safePlayMode,
+                queue = listOf(track),
+                currentIndex = 0,
+                currentLyrics = emptyList()
+            )
+            activeAudiobookQueueWindow = null
+            startPlayingMusicTrackAt(0, resumeIfAvailable = true)
+            if (openFullscreen) {
+                _isStageFullscreen.value = true
+            }
+        }
+
+        val cfg = settings.value.jellyfinConfig
+        if (!cfg.isConfigured || targetAlbumId.isNullOrBlank()) return
+
+        audiobookQueueBuildJob = viewModelScope.launch {
+            val ascIndex = knownAscendingIndex ?: jellyfinClient.resolveTrackAscendingOffset(
+                config = cfg,
+                albumId = targetAlbumId,
+                targetTrack = track,
+                totalCount = targetTotal.coerceAtLeast(1)
+            )
+            val res = jellyfinClient.fetchTracksPaged(
+                config = cfg,
+                albumId = targetAlbumId,
+                startIndex = ascIndex,
+                limit = 150,
+                sortOrder = "Ascending"
+            )
+            val page = res.getOrNull() ?: return@launch
+            // Only replace queue if user is still listening to this exact episode
+            if (_musicState.value.currentTrack?.id != track.id) return@launch
+
+            val favIds = currentFavoriteIdSet()
+            val windowTracks = reconcileFavoriteFlags(page.items, favIds)
+            val idxInWindow = windowTracks.indexOfFirst { it.id == track.id }
+            val finalQueue: List<JellyfinTrack>
+            val finalIndex: Int
+            if (idxInWindow >= 0) {
+                finalQueue = windowTracks
+                finalIndex = idxInWindow
+            } else {
+                finalQueue = listOf(track) + windowTracks.filterNot { it.id == track.id }
+                finalIndex = 0
+            }
+            val resolvedTotal = maxOf(targetTotal, page.totalCount, ascIndex + finalQueue.size)
+            activeAudiobookQueueWindow = AudiobookQueueWindow(
+                albumId = targetAlbumId,
+                albumName = targetAlbumName,
+                totalEpisodes = resolvedTotal,
+                windowStartIndex = ascIndex,
+                windowEndIndex = (ascIndex + windowTracks.size).coerceAtMost(resolvedTotal)
+            )
+            _musicState.value = _musicState.value.copy(
+                queue = finalQueue,
+                currentIndex = finalIndex
+            )
+        }
+    }
+
+    private fun maybeExtendAudiobookQueueForward() {
+        val window = activeAudiobookQueueWindow ?: return
+        if (window.isLoadingNext || window.windowEndIndex >= window.totalEpisodes) return
+        val cfg = settings.value.jellyfinConfig
+        if (!cfg.isConfigured) return
+
+        activeAudiobookQueueWindow = window.copy(isLoadingNext = true)
+        viewModelScope.launch {
+            val res = jellyfinClient.fetchTracksPaged(
+                config = cfg,
+                albumId = window.albumId,
+                startIndex = window.windowEndIndex,
+                limit = 150,
+                sortOrder = "Ascending"
+            )
+            val latestWin = activeAudiobookQueueWindow
+            if (latestWin == null || latestWin.albumId != window.albumId) return@launch
+            val page = res.getOrNull()
+            if (page == null) {
+                activeAudiobookQueueWindow = latestWin.copy(isLoadingNext = false)
+                return@launch
+            }
+            val favIds = currentFavoriteIdSet()
+            val curQueue = _musicState.value.queue
+            val existingIds = curQueue.mapTo(HashSet()) { it.id }
+            val fresh = reconcileFavoriteFlags(page.items, favIds).filterNot { it.id in existingIds }
+            val nextEnd = if (page.items.isEmpty()) latestWin.totalEpisodes else (latestWin.windowEndIndex + page.items.size)
+            val nextTotal = maxOf(latestWin.totalEpisodes, page.totalCount, nextEnd)
+            activeAudiobookQueueWindow = latestWin.copy(
+                totalEpisodes = nextTotal,
+                windowEndIndex = nextEnd.coerceAtMost(nextTotal),
+                isLoadingNext = false
+            )
+            if (fresh.isNotEmpty()) {
+                _musicState.value = _musicState.value.copy(queue = curQueue + fresh)
+            }
+        }
+    }
+
     fun playJellyfinTrack(
         track: JellyfinTrack,
         contextList: List<JellyfinTrack> = _musicState.value.tracks,
         resumeIfAvailable: Boolean = true
     ) {
+        audiobookQueueBuildJob?.cancel()
+        activeAudiobookQueueWindow = null
         viewModelScope.launch {
             if (settings.value.appMode != AppMode.MUSIC) {
                 settingsStore.updateAppMode(AppMode.MUSIC)
@@ -1830,6 +2835,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         if (index !in q.indices) return
         _musicState.value = _musicState.value.copy(currentIndex = index)
         startPlayingMusicTrackAt(index, resumeIfAvailable = false)
+        if (activeAudiobookQueueWindow != null && index >= q.size - 5) {
+            maybeExtendAudiobookQueueForward()
+        }
     }
 
     fun removeMusicQueueIndex(index: Int) {
@@ -1845,6 +2853,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         }
         _musicState.value = _musicState.value.copy(queue = q, currentIndex = nextCur)
         if (q.isEmpty()) {
+            activeAudiobookQueueWindow = null
             playerController.stopAndClear()
         } else if (index == cur) {
             startPlayingMusicTrackAt(nextCur, resumeIfAvailable = false)
@@ -1852,6 +2861,8 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearMusicQueue() {
+        audiobookQueueBuildJob?.cancel()
+        activeAudiobookQueueWindow = null
         _musicState.value = _musicState.value.copy(queue = emptyList(), currentIndex = -1, currentLyrics = emptyList())
         playerController.stopAndClear()
         showToast("已清空播放列表")
@@ -1860,6 +2871,63 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     fun playNextMusicTrack() {
         val st = _musicState.value
         if (st.queue.isEmpty()) return
+        val abWindow = activeAudiobookQueueWindow
+        if (abWindow != null && st.playMode != MusicPlayMode.LOOP_ONE) {
+            val nextIdx = st.currentIndex + 1
+            if (nextIdx < st.queue.size) {
+                _musicState.value = st.copy(currentIndex = nextIdx)
+                startPlayingMusicTrackAt(nextIdx, resumeIfAvailable = false)
+                if (nextIdx >= st.queue.size - 5 && abWindow.windowEndIndex < abWindow.totalEpisodes) {
+                    maybeExtendAudiobookQueueForward()
+                }
+                return
+            }
+            // Reached end of currently loaded window while more episodes remain on server: fetch & continue seamlessly
+            if (abWindow.windowEndIndex < abWindow.totalEpisodes && !abWindow.isLoadingNext) {
+                val cfg = settings.value.jellyfinConfig
+                if (cfg.isConfigured) {
+                    activeAudiobookQueueWindow = abWindow.copy(isLoadingNext = true)
+                    viewModelScope.launch {
+                        val res = jellyfinClient.fetchTracksPaged(
+                            config = cfg,
+                            albumId = abWindow.albumId,
+                            startIndex = abWindow.windowEndIndex,
+                            limit = 150,
+                            sortOrder = "Ascending"
+                        )
+                        val latestWin = activeAudiobookQueueWindow
+                        val page = res.getOrNull()
+                        if (latestWin != null && latestWin.albumId == abWindow.albumId && page != null && page.items.isNotEmpty()) {
+                            val favIds = currentFavoriteIdSet()
+                            val curQ = _musicState.value.queue
+                            val existing = curQ.mapTo(HashSet()) { it.id }
+                            val fresh = reconcileFavoriteFlags(page.items, favIds).filterNot { it.id in existing }
+                            val nextEnd = latestWin.windowEndIndex + page.items.size
+                            val nextTotal = maxOf(latestWin.totalEpisodes, page.totalCount, nextEnd)
+                            activeAudiobookQueueWindow = latestWin.copy(
+                                totalEpisodes = nextTotal,
+                                windowEndIndex = nextEnd.coerceAtMost(nextTotal),
+                                isLoadingNext = false
+                            )
+                            if (fresh.isNotEmpty()) {
+                                val merged = curQ + fresh
+                                val playAt = curQ.size
+                                _musicState.value = _musicState.value.copy(queue = merged, currentIndex = playAt)
+                                startPlayingMusicTrackAt(playAt, resumeIfAvailable = false)
+                                return@launch
+                            }
+                        } else if (latestWin != null && latestWin.albumId == abWindow.albumId) {
+                            activeAudiobookQueueWindow = latestWin.copy(isLoadingNext = false)
+                        }
+                        showToast("已播完本书最后一集")
+                    }
+                    return
+                }
+            }
+            showToast("已播完本书最后一集")
+            return
+        }
+
         val nextIdx = when (st.playMode) {
             MusicPlayMode.SHUFFLE -> if (st.queue.size == 1) 0 else (st.queue.indices.filter { it != st.currentIndex }.random())
             MusicPlayMode.LOOP_ONE -> st.currentIndex.coerceAtLeast(0)
@@ -1872,6 +2940,46 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     fun playPreviousMusicTrack() {
         val st = _musicState.value
         if (st.queue.isEmpty()) return
+        val abWindow = activeAudiobookQueueWindow
+        if (abWindow != null && st.currentIndex <= 0 && abWindow.windowStartIndex > 0 && !abWindow.isLoadingPrev) {
+            val cfg = settings.value.jellyfinConfig
+            if (cfg.isConfigured) {
+                val prevStart = (abWindow.windowStartIndex - 50).coerceAtLeast(0)
+                val prevLimit = (abWindow.windowStartIndex - prevStart).coerceAtLeast(1)
+                activeAudiobookQueueWindow = abWindow.copy(isLoadingPrev = true)
+                viewModelScope.launch {
+                    val res = jellyfinClient.fetchTracksPaged(
+                        config = cfg,
+                        albumId = abWindow.albumId,
+                        startIndex = prevStart,
+                        limit = prevLimit,
+                        sortOrder = "Ascending"
+                    )
+                    val latestWin = activeAudiobookQueueWindow
+                    val page = res.getOrNull()
+                    if (latestWin != null && latestWin.albumId == abWindow.albumId && page != null && page.items.isNotEmpty()) {
+                        val favIds = currentFavoriteIdSet()
+                        val curQ = _musicState.value.queue
+                        val existing = curQ.mapTo(HashSet()) { it.id }
+                        val fresh = reconcileFavoriteFlags(page.items, favIds).filterNot { it.id in existing }
+                        activeAudiobookQueueWindow = latestWin.copy(
+                            windowStartIndex = prevStart,
+                            isLoadingPrev = false
+                        )
+                        if (fresh.isNotEmpty()) {
+                            val merged = fresh + curQ
+                            val playAt = fresh.lastIndex
+                            _musicState.value = _musicState.value.copy(queue = merged, currentIndex = playAt)
+                            startPlayingMusicTrackAt(playAt, resumeIfAvailable = false)
+                            return@launch
+                        }
+                    } else if (latestWin != null && latestWin.albumId == abWindow.albumId) {
+                        activeAudiobookQueueWindow = latestWin.copy(isLoadingPrev = false)
+                    }
+                }
+                return
+            }
+        }
         val prevIdx = if (st.currentIndex <= 0) st.queue.lastIndex else st.currentIndex - 1
         _musicState.value = st.copy(currentIndex = prevIdx)
         startPlayingMusicTrackAt(prevIdx, resumeIfAvailable = false)
@@ -3739,9 +4847,8 @@ OpenList/WebDAV 媒体源：$serversSummary | 测试结果：${_serverTestResult
                         withContext(Dispatchers.Main.immediate) { cycleMusicPlayMode() }
                         "播放模式已切换为：${_musicState.value.playMode.label}"
                     }
-                    "section_all" -> { selectMusicLibrarySection(MusicLibrarySection.ALL_TRACKS); "媒体库分栏已切至：曲目" }
+                    "section_all", "section_albums" -> { selectMusicLibrarySection(MusicLibrarySection.ALBUMS); "媒体库分栏已切至：专辑" }
                     "section_artists" -> { selectMusicLibrarySection(MusicLibrarySection.ARTISTS); "媒体库分栏已切至：歌手" }
-                    "section_albums" -> { selectMusicLibrarySection(MusicLibrarySection.ALBUMS); "媒体库分栏已切至：专辑" }
                     "section_playlists" -> { selectMusicLibrarySection(MusicLibrarySection.PLAYLISTS); "媒体库分栏已切至：歌单" }
                     "section_favorites" -> { selectMusicLibrarySection(MusicLibrarySection.FAVORITES); "媒体库分栏已切至：喜欢" }
                     "layout_grid" -> { setMusicLibraryDisplayLayout(MusicLibraryDisplayLayout.GRID); "歌手/专辑已切换为方块网格视图" }

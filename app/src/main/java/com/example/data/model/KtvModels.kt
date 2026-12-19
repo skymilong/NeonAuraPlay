@@ -329,7 +329,8 @@ data class JellyfinAlbum(
     val year: Int? = null,
     val imageUrl: String? = null,
     val songCount: Int = 0,
-    val itemType: String = "MusicAlbum"
+    val itemType: String = "MusicAlbum",
+    val overview: String = ""
 )
 
 data class JellyfinArtist(
@@ -358,10 +359,85 @@ data class JellyfinTrack(
     val playCount: Int = 0,
     val playbackPositionMs: Long = 0L,
     val overview: String = "",
-    val playlistItemId: String? = null
+    val playlistItemId: String? = null,
+    val indexNumber: Int? = null,
+    val parentIndexNumber: Int? = null
 ) {
     val isAudiobook: Boolean
         get() = itemType.equals("AudioBook", ignoreCase = true)
+}
+
+data class MusicSearchSuggestion(
+    val keyword: String,
+    val subtitle: String = "",
+    val typeBadge: String = "",
+    val directAlbum: JellyfinAlbum? = null
+)
+
+data class AudiobookEpisodeSegment(
+    val index: Int,
+    val startOffset: Int,
+    val count: Int,
+    val label: String
+)
+
+object AudiobookPagination {
+    fun segmentSizeForTotal(totalEpisodes: Int): Int =
+        if (totalEpisodes > 1000) 100 else 50
+
+    fun buildSegments(totalEpisodes: Int): List<AudiobookEpisodeSegment> {
+        if (totalEpisodes <= 0) return emptyList()
+        val size = segmentSizeForTotal(totalEpisodes)
+        val segmentCount = (totalEpisodes + size - 1) / size
+        return List(segmentCount) { idx ->
+            val startOffset = idx * size
+            val endNumber = ((idx + 1) * size).coerceAtMost(totalEpisodes)
+            val count = (endNumber - startOffset).coerceAtLeast(0)
+            AudiobookEpisodeSegment(
+                index = idx,
+                startOffset = startOffset,
+                count = count,
+                label = "${startOffset + 1}-$endNumber"
+            )
+        }
+    }
+
+    fun displayEpisodeNumber(
+        segmentStartOffset: Int,
+        indexInSegment: Int,
+        totalEpisodes: Int,
+        sortAscending: Boolean
+    ): Int {
+        val rawPos = segmentStartOffset + indexInSegment
+        return if (sortAscending) {
+            rawPos + 1
+        } else {
+            (totalEpisodes - rawPos).coerceAtLeast(1)
+        }
+    }
+
+    fun ascendingIndexForSegmentItem(
+        segmentStartOffset: Int,
+        indexInSegment: Int,
+        totalEpisodes: Int,
+        sortAscending: Boolean
+    ): Int {
+        val rawPos = segmentStartOffset + indexInSegment
+        return if (sortAscending) {
+            rawPos.coerceAtLeast(0)
+        } else {
+            (totalEpisodes - 1 - rawPos).coerceAtLeast(0)
+        }
+    }
+
+    fun extractEpisodeNumberHint(input: String): Int? {
+        val trimmed = input.trim()
+        if (trimmed.isEmpty()) return null
+        val pureDigits = trimmed.toIntOrNull()
+        if (pureDigits != null && pureDigits > 0) return pureDigits
+        val match = Regex("""^(?:第)?\s*(\d{1,5})\s*(?:集|章|回|话)?$""").find(trimmed)
+        return match?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }
+    }
 }
 
 data class LibraryIndexStatus(

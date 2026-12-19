@@ -8,6 +8,7 @@ import com.example.data.model.JellyfinPlaylist
 import com.example.data.model.JellyfinTrack
 import com.example.data.model.JellyfinVideoItem
 import com.example.data.model.JellyfinVideoLibrary
+import com.example.data.model.MusicSearchSuggestion
 import com.example.data.model.SubtitleCue
 import com.example.diagnostics.DiagCategory
 import com.example.diagnostics.KtvDiagnosticsLog
@@ -28,6 +29,18 @@ data class JellyfinAuthResult(
     val message: String,
     val trackCount: Int = 0
 )
+
+data class JellyfinPage<T>(
+    val items: List<T>,
+    val totalCount: Int,
+    val startIndex: Int = 0
+) {
+    val nextStartIndex: Int
+        get() = startIndex + items.size
+
+    val hasMore: Boolean
+        get() = items.isNotEmpty() && nextStartIndex < totalCount
+}
 
 /**
  * Full-featured Jellyfin REST API Client supporting:
@@ -437,15 +450,29 @@ class JellyfinApiClient {
         }
     }
 
-    suspend fun fetchPlaylistTracks(config: JellyfinConfig, playlistId: String): Result<List<JellyfinTrack>> = withContext(Dispatchers.IO) {
+    suspend fun fetchPlaylistTracks(config: JellyfinConfig, playlistId: String): Result<List<JellyfinTrack>> =
+        fetchPlaylistTracksPaged(config, playlistId, startIndex = 0, limit = 150).map { it.items }
+
+    suspend fun fetchPlaylistTracksPaged(
+        config: JellyfinConfig,
+        playlistId: String,
+        startIndex: Int = 0,
+        limit: Int = 150
+    ): Result<JellyfinPage<JellyfinTrack>> = withContext(Dispatchers.IO) {
         runCatching {
             val resolved = ensureResolved(config)
             val base = normalizeBaseUrl(resolved.serverUrl)
+            val safeStart = startIndex.coerceAtLeast(0)
             val url = "$base/Playlists/${URLEncoder.encode(playlistId, "UTF-8")}/Items" +
-                "?UserId=${resolved.userId}&EnableUserData=true&Fields=RunTimeTicks,AlbumId,Artists,Container,HasLyrics,UserData,Overview"
+                "?UserId=${resolved.userId}&EnableUserData=true&StartIndex=$safeStart&Limit=$limit" +
+                "&Fields=RunTimeTicks,AlbumId,Artists,Container,HasLyrics,UserData,Overview"
             executeAuthedGetWithFallback(url, resolved.apiKey, "获取歌单曲目失败") { body ->
-                val items = JSONObject(body).optJSONArray("Items") ?: JSONArray()
-                parseTrackList(items, base, resolved.apiKey)
+                val root = JSONObject(body)
+                val items = root.optJSONArray("Items") ?: JSONArray()
+                val parsed = parseTrackList(items, base, resolved.apiKey)
+                val total = root.optInt("TotalRecordCount", safeStart + parsed.size)
+                    .coerceAtLeast(safeStart + parsed.size)
+                JellyfinPage(items = parsed, totalCount = total, startIndex = safeStart)
             }
         }
     }
@@ -721,7 +748,7 @@ class JellyfinApiClient {
             val base = normalizeBaseUrl(resolved.serverUrl)
             val params = mutableListOf(
                 "IncludeItemTypes=MusicAlbum,AudioBook",
-                "Fields=PrimaryImageAspectRatio,ChildCount",
+                "Fields=PrimaryImageAspectRatio,ChildCount,Overview",
                 "Limit=$limit"
             )
             if (!parentId.isNullOrBlank()) params.add("ParentId=${URLEncoder.encode(parentId, "UTF-8")}")
@@ -1015,16 +1042,27 @@ class JellyfinApiClient {
         parentId: String? = null,
         searchTerm: String? = null,
         limit: Int = 100
-    ): Result<List<JellyfinArtist>> = withContext(Dispatchers.IO) {
+    ): Result<List<JellyfinArtist>> =
+        fetchArtistsPaged(config, parentId, searchTerm, startIndex = 0, limit = limit).map { it.items }
+
+    suspend fun fetchArtistsPaged(
+        config: JellyfinConfig,
+        parentId: String? = null,
+        searchTerm: String? = null,
+        startIndex: Int = 0,
+        limit: Int = 120
+    ): Result<JellyfinPage<JellyfinArtist>> = withContext(Dispatchers.IO) {
         runCatching {
             val resolved = ensureResolved(config)
             val base = normalizeBaseUrl(resolved.serverUrl)
+            val safeStart = startIndex.coerceAtLeast(0)
             val commonParams = mutableListOf(
                 "UserId=${resolved.userId}",
                 "Recursive=true",
                 "SortBy=SortName",
                 "SortOrder=Ascending",
                 "Fields=PrimaryImageAspectRatio,Overview",
+                "StartIndex=$safeStart",
                 "Limit=$limit"
             )
             if (!parentId.isNullOrBlank()) {
@@ -1035,23 +1073,31 @@ class JellyfinApiClient {
             }
             val query = commonParams.joinToString("&")
 
-            // 1. Primary: /Artists (returns both track & album artists on Jellyfin 10.8–10.10)
+            // 1. Primary: /Artists (returns both track & album artists on Jellyfin 10.8–10.11)
             val primary = runCatching {
                 executeAuthedGetWithFallback("$base/Artists?$query", resolved.apiKey, "获取歌手列表失败") { body ->
-                    val items = JSONObject(body).optJSONArray("Items") ?: JSONArray()
-                    parseArtistArray(items, base, resolved.apiKey)
+                    val root = JSONObject(body)
+                    val items = root.optJSONArray("Items") ?: JSONArray()
+                    val parsed = parseArtistArray(items, base, resolved.apiKey)
+                    val total = root.optInt("TotalRecordCount", safeStart + parsed.size)
+                        .coerceAtLeast(safeStart + parsed.size)
+                    JellyfinPage(parsed, total, safeStart)
                 }
             }.getOrNull()
-            if (!primary.isNullOrEmpty()) return@runCatching primary
+            if (primary != null && (primary.items.isNotEmpty() || safeStart > 0)) return@runCatching primary
 
             // 2. Fallback: /Artists/AlbumArtists
             val albumArtists = runCatching {
                 executeAuthedGetWithFallback("$base/Artists/AlbumArtists?$query", resolved.apiKey, "获取专辑歌手失败") { body ->
-                    val items = JSONObject(body).optJSONArray("Items") ?: JSONArray()
-                    parseArtistArray(items, base, resolved.apiKey)
+                    val root = JSONObject(body)
+                    val items = root.optJSONArray("Items") ?: JSONArray()
+                    val parsed = parseArtistArray(items, base, resolved.apiKey)
+                    val total = root.optInt("TotalRecordCount", safeStart + parsed.size)
+                        .coerceAtLeast(safeStart + parsed.size)
+                    JellyfinPage(parsed, total, safeStart)
                 }
             }.getOrNull()
-            if (!albumArtists.isNullOrEmpty()) return@runCatching albumArtists
+            if (albumArtists != null && albumArtists.items.isNotEmpty()) return@runCatching albumArtists
 
             // 3. Legacy Items fallback: MusicArtist
             val itemParams = mutableListOf(
@@ -1060,6 +1106,7 @@ class JellyfinApiClient {
                 "SortBy=SortName",
                 "SortOrder=Ascending",
                 "Fields=PrimaryImageAspectRatio,Overview",
+                "StartIndex=$safeStart",
                 "Limit=$limit"
             )
             if (!parentId.isNullOrBlank()) itemParams.add("ParentId=${URLEncoder.encode(parentId, "UTF-8")}")
@@ -1069,8 +1116,12 @@ class JellyfinApiClient {
                 resolved.apiKey,
                 "获取歌手列表失败"
             ) { body ->
-                val items = JSONObject(body).optJSONArray("Items") ?: JSONArray()
-                parseArtistArray(items, base, resolved.apiKey)
+                val root = JSONObject(body)
+                val items = root.optJSONArray("Items") ?: JSONArray()
+                val parsed = parseArtistArray(items, base, resolved.apiKey)
+                val total = root.optInt("TotalRecordCount", safeStart + parsed.size)
+                    .coerceAtLeast(safeStart + parsed.size)
+                JellyfinPage(parsed, total, safeStart)
             }
         }
     }
@@ -1081,32 +1132,63 @@ class JellyfinApiClient {
         artistId: String? = null,
         searchTerm: String? = null,
         limit: Int = 80
-    ): Result<List<JellyfinAlbum>> = withContext(Dispatchers.IO) {
+    ): Result<List<JellyfinAlbum>> =
+        fetchAlbumsPaged(config, parentId, artistId, searchTerm, includeFolders = false, startIndex = 0, limit = limit)
+            .map { it.items }
+
+    suspend fun fetchAlbumsPaged(
+        config: JellyfinConfig,
+        parentId: String? = null,
+        artistId: String? = null,
+        searchTerm: String? = null,
+        includeFolders: Boolean = false,
+        startIndex: Int = 0,
+        limit: Int = 100
+    ): Result<JellyfinPage<JellyfinAlbum>> = withContext(Dispatchers.IO) {
         runCatching {
             val resolved = ensureResolved(config)
             val base = normalizeBaseUrl(resolved.serverUrl)
-            val params = mutableListOf(
-                "IncludeItemTypes=MusicAlbum",
-                "Recursive=true",
-                "SortBy=DateCreated,SortName",
-                "SortOrder=Descending",
-                "Fields=PrimaryImageAspectRatio,ChildCount",
-                "Limit=$limit"
-            )
-            if (!parentId.isNullOrBlank() && artistId.isNullOrBlank()) {
-                params.add("ParentId=${URLEncoder.encode(parentId, "UTF-8")}")
+            val safeStart = startIndex.coerceAtLeast(0)
+
+            fun queryContainers(itemTypes: String, recursive: Boolean): JellyfinPage<JellyfinAlbum> {
+                val params = mutableListOf(
+                    "IncludeItemTypes=$itemTypes",
+                    "Recursive=$recursive",
+                    "SortBy=DateCreated,SortName",
+                    "SortOrder=Descending",
+                    "Fields=PrimaryImageAspectRatio,ChildCount,Overview",
+                    "StartIndex=$safeStart",
+                    "Limit=$limit"
+                )
+                if (!parentId.isNullOrBlank() && artistId.isNullOrBlank()) {
+                    params.add("ParentId=${URLEncoder.encode(parentId, "UTF-8")}")
+                }
+                if (!artistId.isNullOrBlank()) {
+                    params.add("ArtistIds=${URLEncoder.encode(artistId, "UTF-8")}")
+                }
+                if (!searchTerm.isNullOrBlank()) {
+                    params.add("SearchTerm=${URLEncoder.encode(searchTerm.trim(), "UTF-8")}")
+                }
+                val url = "$base/Users/${resolved.userId}/Items?${params.joinToString("&")}"
+                return executeAuthedGetWithFallback(url, resolved.apiKey, "获取 Jellyfin 专辑失败") { body ->
+                    val root = JSONObject(body)
+                    val items = root.optJSONArray("Items") ?: JSONArray()
+                    val parsed = parseAlbumArray(items, base, resolved.apiKey)
+                    val total = root.optInt("TotalRecordCount", safeStart + parsed.size)
+                        .coerceAtLeast(safeStart + parsed.size)
+                    JellyfinPage(parsed, total, safeStart)
+                }
             }
-            if (!artistId.isNullOrBlank()) {
-                params.add("ArtistIds=${URLEncoder.encode(artistId, "UTF-8")}")
+
+            val primaryTypes = if (includeFolders && artistId.isNullOrBlank()) "MusicAlbum,Book" else "MusicAlbum"
+            val primary = queryContainers(primaryTypes, recursive = true)
+            if (primary.items.isNotEmpty() || !includeFolders || !artistId.isNullOrBlank()) {
+                return@runCatching primary
             }
-            if (!searchTerm.isNullOrBlank()) {
-                params.add("SearchTerm=${URLEncoder.encode(searchTerm.trim(), "UTF-8")}")
-            }
-            val url = "$base/Users/${resolved.userId}/Items?${params.joinToString("&")}"
-            executeAuthedGetWithFallback(url, resolved.apiKey, "获取 Jellyfin 专辑失败") { body ->
-                val items = JSONObject(body).optJSONArray("Items") ?: JSONArray()
-                parseAlbumArray(items, base, resolved.apiKey)
-            }
+            // Audiobook libraries organized by folders (Books collectionType): show top-level book folders
+            val folderRecursive = !searchTerm.isNullOrBlank() || parentId.isNullOrBlank()
+            runCatching { queryContainers("Folder,Book,MusicAlbum", recursive = folderRecursive) }
+                .getOrDefault(primary)
         }
     }
 
@@ -1117,16 +1199,35 @@ class JellyfinApiClient {
         artistId: String? = null,
         searchTerm: String? = null,
         limit: Int = 150
-    ): Result<List<JellyfinTrack>> = withContext(Dispatchers.IO) {
+    ): Result<List<JellyfinTrack>> =
+        fetchTracksPaged(config, parentId, albumId, artistId, searchTerm, startIndex = 0, limit = limit)
+            .map { it.items }
+
+    suspend fun fetchTracksPaged(
+        config: JellyfinConfig,
+        parentId: String? = null,
+        albumId: String? = null,
+        artistId: String? = null,
+        searchTerm: String? = null,
+        startIndex: Int = 0,
+        limit: Int = 150,
+        sortOrder: String = "Ascending"
+    ): Result<JellyfinPage<JellyfinTrack>> = withContext(Dispatchers.IO) {
         runCatching {
             val resolved = ensureResolved(config)
             val base = normalizeBaseUrl(resolved.serverUrl)
+            val safeStart = startIndex.coerceAtLeast(0)
+            val cleanTerm = searchTerm?.trim()?.takeIf { it.isNotEmpty() }
+            val safeOrder = if (sortOrder.equals("Descending", ignoreCase = true)) "Descending" else "Ascending"
+
             val params = mutableListOf(
                 "IncludeItemTypes=Audio,AudioBook",
                 "Recursive=true",
                 "EnableUserData=true",
-                "Fields=RunTimeTicks,AlbumId,Artists,Container,HasLyrics,UserData,Overview",
-                "Limit=$limit"
+                "Fields=RunTimeTicks,AlbumId,ParentId,Artists,Container,HasLyrics,UserData,Overview",
+                "StartIndex=$safeStart",
+                "Limit=$limit",
+                "SortOrder=$safeOrder"
             )
             val effectiveParent = when {
                 !albumId.isNullOrBlank() -> albumId
@@ -1144,18 +1245,301 @@ class JellyfinApiClient {
             } else {
                 params.add("SortBy=SortName")
             }
-            if (!searchTerm.isNullOrBlank()) {
-                params.add("SearchTerm=${URLEncoder.encode(searchTerm.trim(), "UTF-8")}")
+            if (cleanTerm != null) {
+                params.add("SearchTerm=${URLEncoder.encode(cleanTerm, "UTF-8")}")
             }
 
-            executeAuthedGetWithFallback(
-                "$base/Users/${resolved.userId}/Items?${params.joinToString("&")}",
+            val query = params.joinToString("&")
+            val primaryPage = executeAuthedGetWithFallback(
+                "$base/Users/${resolved.userId}/Items?$query",
                 resolved.apiKey,
                 "获取 Jellyfin 曲目失败"
             ) { body ->
-                val items = JSONObject(body).optJSONArray("Items") ?: JSONArray()
-                parseTrackList(items, base, resolved.apiKey)
+                val root = JSONObject(body)
+                val items = root.optJSONArray("Items") ?: JSONArray()
+                val parsed = parseTrackList(items, base, resolved.apiKey)
+                val total = root.optInt("TotalRecordCount", safeStart + parsed.size)
+                    .coerceAtLeast(safeStart + parsed.size)
+                JellyfinPage(parsed, total, safeStart)
             }
+
+            if (primaryPage.items.isNotEmpty() || cleanTerm == null || safeStart > 0) {
+                return@runCatching primaryPage
+            }
+
+            // Fallback 1: Jellyfin 10.10+ root /Items?UserId=...&SearchTerm=...
+            val modernPage = runCatching {
+                executeAuthedGetWithFallback(
+                    "$base/Items?UserId=${URLEncoder.encode(resolved.userId, "UTF-8")}&$query",
+                    resolved.apiKey,
+                    "获取 Jellyfin 搜索曲目失败(10.10+)"
+                ) { body ->
+                    val root = JSONObject(body)
+                    val items = root.optJSONArray("Items") ?: JSONArray()
+                    val parsed = parseTrackList(items, base, resolved.apiKey)
+                    val total = root.optInt("TotalRecordCount", parsed.size).coerceAtLeast(parsed.size)
+                    JellyfinPage(parsed, total, 0)
+                }
+            }.getOrNull()
+            if (modernPage != null && modernPage.items.isNotEmpty()) {
+                return@runCatching modernPage
+            }
+
+            // Fallback 2: Jellyfin /Search/Hints (matches audiobook chapters/albums/paths even when Items SearchTerm misses)
+            val hintPage = runCatching {
+                searchTracksViaHints(
+                    base = base,
+                    userId = resolved.userId,
+                    token = resolved.apiKey,
+                    parentId = effectiveParent,
+                    searchTerm = cleanTerm,
+                    limit = limit.coerceAtMost(100)
+                )
+            }.getOrNull()
+            if (hintPage != null && hintPage.items.isNotEmpty()) {
+                return@runCatching hintPage
+            }
+
+            primaryPage
+        }
+    }
+
+    /**
+     * Lightweight autocomplete suggestions for the Step-1 search transit list.
+     * Scoped strictly to the active Jellyfin media library (Music vs Audiobook).
+     */
+    suspend fun fetchSearchSuggestions(
+        config: JellyfinConfig,
+        query: String,
+        parentId: String? = null,
+        isAudiobookLibrary: Boolean = false,
+        limit: Int = 12
+    ): Result<List<MusicSearchSuggestion>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val clean = query.trim()
+            if (clean.isEmpty()) return@runCatching emptyList()
+            val resolved = ensureResolved(config)
+            val base = normalizeBaseUrl(resolved.serverUrl)
+            val results = mutableListOf<MusicSearchSuggestion>()
+            val seenKeys = HashSet<String>()
+
+            fun addSuggestion(item: MusicSearchSuggestion) {
+                val key = "${item.keyword.lowercase()}::${item.directAlbum?.id.orEmpty()}"
+                if (item.keyword.isNotBlank() && seenKeys.add(key)) {
+                    results.add(item)
+                }
+            }
+
+            if (isAudiobookLibrary) {
+                // Prioritize matching audiobook books/folders first so user can jump straight to book detail
+                val books = runCatching {
+                    fetchAlbumsPaged(
+                        config = resolved,
+                        parentId = parentId,
+                        searchTerm = clean,
+                        includeFolders = true,
+                        startIndex = 0,
+                        limit = 8
+                    ).getOrNull()?.items.orEmpty()
+                }.getOrDefault(emptyList())
+                books.forEach { book ->
+                    addSuggestion(
+                        MusicSearchSuggestion(
+                            keyword = book.name,
+                            subtitle = listOfNotNull(
+                                book.artist.takeIf { it.isNotBlank() && it != "未知艺术家" },
+                                book.songCount.takeIf { it > 0 }?.let { "共 $it 集" }
+                            ).joinToString(" · "),
+                            typeBadge = "有声书",
+                            directAlbum = book
+                        )
+                    )
+                }
+                if (results.size < limit) {
+                    val epHints = runCatching {
+                        fetchTracksPaged(
+                            config = resolved,
+                            parentId = parentId,
+                            searchTerm = clean,
+                            startIndex = 0,
+                            limit = (limit - results.size).coerceAtLeast(4)
+                        ).getOrNull()?.items.orEmpty()
+                    }.getOrDefault(emptyList())
+                    epHints.forEach { ep ->
+                        addSuggestion(
+                            MusicSearchSuggestion(
+                                keyword = ep.title,
+                                subtitle = ep.album.ifBlank { ep.artist },
+                                typeBadge = "分集"
+                            )
+                        )
+                    }
+                }
+            } else {
+                // Music library: fast Search/Hints first, supplemented by exact track/artist/album names
+                val hintParams = mutableListOf(
+                    "UserId=${URLEncoder.encode(resolved.userId, "UTF-8")}",
+                    "SearchTerm=${URLEncoder.encode(clean, "UTF-8")}",
+                    "IncludeItemTypes=Audio,MusicArtist,MusicAlbum",
+                    "Limit=$limit"
+                )
+                if (!parentId.isNullOrBlank()) {
+                    hintParams.add("ParentId=${URLEncoder.encode(parentId, "UTF-8")}")
+                }
+                runCatching {
+                    executeAuthedGetWithFallback(
+                        "$base/Search/Hints?${hintParams.joinToString("&")}",
+                        resolved.apiKey,
+                        "获取搜索联想失败"
+                    ) { body ->
+                        val hints = JSONObject(body).optJSONArray("SearchHints") ?: JSONArray()
+                        for (i in 0 until hints.length()) {
+                            val obj = hints.optJSONObject(i) ?: continue
+                            val name = obj.optString("Name").trim()
+                            if (name.isEmpty()) continue
+                            val type = obj.optString("Type", "")
+                            val artistsArr = obj.optJSONArray("Artists")
+                            val artistName = artistsArr?.optString(0).orEmpty()
+                                .ifBlank { obj.optString("AlbumArtist", "") }
+                            val badge = when (type) {
+                                "MusicArtist" -> "歌手"
+                                "MusicAlbum" -> "专辑"
+                                else -> "歌曲"
+                            }
+                            addSuggestion(
+                                MusicSearchSuggestion(
+                                    keyword = name,
+                                    subtitle = artistName,
+                                    typeBadge = badge
+                                )
+                            )
+                        }
+                    }
+                }
+                if (results.size < 4) {
+                    val tracks = runCatching {
+                        fetchTracksPaged(
+                            config = resolved,
+                            parentId = parentId,
+                            searchTerm = clean,
+                            startIndex = 0,
+                            limit = 8
+                        ).getOrNull()?.items.orEmpty()
+                    }.getOrDefault(emptyList())
+                    tracks.forEach { tr ->
+                        addSuggestion(
+                            MusicSearchSuggestion(
+                                keyword = tr.title,
+                                subtitle = tr.artist,
+                                typeBadge = "歌曲"
+                            )
+                        )
+                    }
+                }
+            }
+
+            results.take(limit)
+        }
+    }
+
+    /**
+     * Resolves the exact 0-based ascending offset of [targetTrack] inside [albumId]
+     * so playback queues built from in-book search or reversed views ALWAYS play forward
+     * in exact book order (e.g., 258 -> 259 -> 260 -> ... -> 4000).
+     */
+    suspend fun resolveTrackAscendingOffset(
+        config: JellyfinConfig,
+        albumId: String,
+        targetTrack: JellyfinTrack,
+        totalCount: Int
+    ): Int = withContext(Dispatchers.IO) {
+        val resolved = runCatching { ensureResolved(config) }.getOrNull() ?: return@withContext 0
+        val base = normalizeBaseUrl(resolved.serverUrl)
+        val safeTotal = totalCount.coerceAtLeast(1)
+
+        fun queryIdWindow(startIndex: Int, limit: Int): List<String> {
+            val url = "$base/Users/${resolved.userId}/Items" +
+                "?IncludeItemTypes=Audio,AudioBook&Recursive=true" +
+                "&ParentId=${URLEncoder.encode(albumId, "UTF-8")}" +
+                "&SortBy=ParentIndexNumber,IndexNumber,SortName&SortOrder=Ascending" +
+                "&StartIndex=${startIndex.coerceAtLeast(0)}&Limit=$limit"
+            return runCatching {
+                executeAuthedGetWithFallback(url, resolved.apiKey, "定位有声书集数位置失败") { body ->
+                    val arr = JSONObject(body).optJSONArray("Items") ?: JSONArray()
+                    List(arr.length()) { i -> arr.optJSONObject(i)?.optString("Id").orEmpty() }
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        // 1. Smart probe near IndexNumber or first numeric token in title (handles intro/trailer offset cleanly)
+        val titleNumHint = Regex("""(\d{1,5})""").find(targetTrack.title)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val guessNum = targetTrack.indexNumber?.takeIf { it > 0 } ?: titleNumHint
+        if (guessNum != null) {
+            val probeStart = (guessNum - 25).coerceAtLeast(0).coerceAtMost((safeTotal - 1).coerceAtLeast(0))
+            val probeIds = queryIdWindow(probeStart, limit = 80)
+            val hit = probeIds.indexOf(targetTrack.id)
+            if (hit >= 0) return@withContext probeStart + hit
+        }
+
+        // 2. Fallback compact ID scan in batches of 500 (at most 8 fast JSON calls for 4,000 episodes)
+        var cursor = 0
+        val batchSize = 500
+        while (cursor < safeTotal && cursor < 20_000) {
+            val ids = queryIdWindow(cursor, batchSize)
+            if (ids.isEmpty()) break
+            val hit = ids.indexOf(targetTrack.id)
+            if (hit >= 0) return@withContext cursor + hit
+            if (ids.size < batchSize) break
+            cursor += ids.size
+        }
+        0
+    }
+
+    private fun searchTracksViaHints(
+        base: String,
+        userId: String,
+        token: String,
+        parentId: String?,
+        searchTerm: String,
+        limit: Int
+    ): JellyfinPage<JellyfinTrack> {
+        val hintParams = mutableListOf(
+            "UserId=${URLEncoder.encode(userId, "UTF-8")}",
+            "SearchTerm=${URLEncoder.encode(searchTerm, "UTF-8")}",
+            "IncludeItemTypes=Audio,AudioBook",
+            "Limit=$limit"
+        )
+        if (!parentId.isNullOrBlank()) {
+            hintParams.add("ParentId=${URLEncoder.encode(parentId, "UTF-8")}")
+        }
+        val hintIds = executeAuthedGetWithFallback(
+            "$base/Search/Hints?${hintParams.joinToString("&")}",
+            token,
+            "获取 Jellyfin 搜索提示失败"
+        ) { body ->
+            val root = JSONObject(body)
+            val hints = root.optJSONArray("SearchHints") ?: JSONArray()
+            buildList {
+                for (i in 0 until hints.length()) {
+                    val obj = hints.optJSONObject(i) ?: continue
+                    val id = obj.optString("Id").ifBlank { obj.optString("ItemId") }.trim()
+                    if (id.isNotEmpty()) add(id)
+                }
+            }.distinct()
+        }
+        if (hintIds.isEmpty()) return JellyfinPage(emptyList(), 0, 0)
+
+        val idsParam = URLEncoder.encode(hintIds.take(100).joinToString(","), "UTF-8")
+        return executeAuthedGetWithFallback(
+            "$base/Users/${URLEncoder.encode(userId, "UTF-8")}/Items?Ids=$idsParam&EnableUserData=true" +
+                "&Fields=RunTimeTicks,AlbumId,ParentId,Artists,Container,HasLyrics,UserData,Overview",
+            token,
+            "加载搜索命中曲目失败"
+        ) { body ->
+            val root = JSONObject(body)
+            val items = root.optJSONArray("Items") ?: JSONArray()
+            val parsed = parseTrackList(items, base, token)
+            JellyfinPage(parsed, parsed.size, 0)
         }
     }
 
@@ -1229,7 +1613,8 @@ class JellyfinApiClient {
                     year = year,
                     imageUrl = if (hasImg) buildImageUrl(base, id, token) else null,
                     songCount = obj.optInt("ChildCount", 0),
-                    itemType = obj.optString("Type", "MusicAlbum")
+                    itemType = obj.optString("Type", "MusicAlbum"),
+                    overview = obj.optString("Overview", "").trim()
                 )
             )
         }
@@ -1255,6 +1640,7 @@ class JellyfinApiClient {
 
                 val album = obj.optString("Album", "")
                 val itemAlbumId = obj.optString("AlbumId").takeIf { it.isNotBlank() }
+                    ?: obj.optString("ParentId").takeIf { it.isNotBlank() }
                 val ticks = obj.optLong("RunTimeTicks", 0L)
                 val durationMs = if (ticks > 0L) ticks / 10_000L else 0L
                 val hasPrimary = obj.optJSONObject("ImageTags")?.has("Primary") == true
@@ -1270,6 +1656,8 @@ class JellyfinApiClient {
                 val resumeTicks = userData?.optLong("PlaybackPositionTicks", 0L) ?: 0L
                 val resumeMs = if (resumeTicks > 0L) resumeTicks / 10_000L else 0L
                 val itemType = obj.optString("Type", "Audio")
+                val indexNumber = obj.optInt("IndexNumber", -1).takeIf { it > 0 }
+                val parentIndexNumber = obj.optInt("ParentIndexNumber", -1).takeIf { it > 0 }
 
                 add(
                     JellyfinTrack(
@@ -1289,7 +1677,9 @@ class JellyfinApiClient {
                         playCount = playCount,
                         playbackPositionMs = resumeMs,
                         overview = obj.optString("Overview", "").trim(),
-                        playlistItemId = obj.optString("PlaylistItemId").takeIf { it.isNotBlank() }
+                        playlistItemId = obj.optString("PlaylistItemId").takeIf { it.isNotBlank() },
+                        indexNumber = indexNumber,
+                        parentIndexNumber = parentIndexNumber
                     )
                 )
             }

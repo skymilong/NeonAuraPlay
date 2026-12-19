@@ -15,8 +15,8 @@ val appVersionProps = Properties().apply {
     propsFile.inputStream().use { load(it) }
   }
 }
-val resolvedVersionName = appVersionProps.getProperty("VERSION_NAME")?.trim().orEmpty().ifEmpty { "1.0.3" }
-val resolvedVersionCode = appVersionProps.getProperty("VERSION_CODE")?.trim()?.toIntOrNull() ?: 10
+val resolvedVersionName = appVersionProps.getProperty("VERSION_NAME")?.trim().orEmpty().ifEmpty { "1.0.4" }
+val resolvedVersionCode = appVersionProps.getProperty("VERSION_CODE")?.trim()?.toIntOrNull() ?: 11
 
 android {
   namespace = "com.example"

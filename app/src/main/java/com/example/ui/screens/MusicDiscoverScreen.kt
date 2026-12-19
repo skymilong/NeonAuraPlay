@@ -97,11 +97,16 @@ fun MusicDiscoverScreen(
     onOpenFavoritesTab: () -> Unit,
     onCreatePlaylist: () -> Unit = {},
     onAddToPlaylist: (JellyfinTrack) -> Unit = {},
+    onToggleDisplayLayout: () -> Unit = {},
+    onLoadMoreAlbums: () -> Unit = {},
     onGoToSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val tokens = KtvTheme.tokens
     val todayDay = remember { Calendar.getInstance().get(Calendar.DAY_OF_MONTH) }
+    val isAudiobookLib = musicState.selectedLibrary?.let { lib ->
+        lib.isAudiobook || lib.name.contains("书") || lib.name.contains("听")
+    } == true
 
     if (!jellyfinConfig.isConfigured) {
         Box(
@@ -153,6 +158,30 @@ fun MusicDiscoverScreen(
         return
     }
 
+    // Audiobook Library Home: show ONLY Audiobook Albums (no daily picks / playlists / roam clutter)
+    if (isAudiobookLib) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .testTag("audiobook_discover_albums_only")
+        ) {
+            JellyfinAlbumsBrowser(
+                albums = musicState.albums,
+                totalCount = musicState.albumsTotalCount,
+                isLoading = musicState.isLoading,
+                isLoadingMore = musicState.isLoadingMoreAlbums,
+                hasMore = musicState.hasMoreAlbums,
+                onLoadMore = onLoadMoreAlbums,
+                searchQuery = "",
+                layout = musicState.libraryDisplayLayout,
+                onToggleLayout = onToggleDisplayLayout,
+                onSelectAlbum = onOpenAlbum
+            )
+        }
+        return
+    }
+
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
@@ -162,7 +191,6 @@ fun MusicDiscoverScreen(
     ) {
         // 1. NetEase-Style Quick Feature Cards: 每日推荐 + 私人漫游 + 我喜欢
         item(key = "hero_cards") {
-            val isAudiobookLib = musicState.selectedLibrary?.isAudiobook == true
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)

@@ -202,6 +202,53 @@ jobs:
           sha256sum * > SHA256SUMS.txt
           ls -lh "${OUT_DIR}"
 
+      - name: Prepare release notes from CHANGELOG.md
+        if: steps.meta.outputs.should_release == 'true'
+        run: |
+          TAG="${{ steps.meta.outputs.tag }}"
+          NOTES_FILE="${{ github.workspace }}/release-notes.md"
+          SECTION_NOTES=""
+
+          if [ -f CHANGELOG.md ]; then
+            SECTION_NOTES="$(awk -v ver="${TAG}" '
+              BEGIN { capture = 0 }
+              /^## / {
+                if (capture) exit
+                if ($0 ~ "^## " ver "($|[[:space:]])") {
+                  capture = 1
+                  next
+                }
+              }
+              capture { print }
+            ' CHANGELOG.md)"
+          fi
+
+          {
+            if [ -n "${SECTION_NOTES}" ]; then
+              echo "## 本次更新内容 (${TAG})"
+              echo ""
+              printf '%s\n' "${SECTION_NOTES}"
+              echo ""
+              echo "---"
+              echo ""
+            fi
+            cat <<EOF
+          ## 安装包选择说明（多平台 Android）
+
+          | 文件 | 适用设备 | 说明 |
+          | :--- | :--- | :--- |
+          | \`NeonAuraPlay-${TAG}-universal.apk\` | **全平台通用（推荐直接发给朋友）** | 兼容绝大多数手机、平板与电视盒子，无需区分 CPU 架构 |
+          | \`NeonAuraPlay-${TAG}-arm64-v8a.apk\` | 现代 64 位 Android 手机 / 平板 / 电视盒子 | 安装包体积更小、主流新设备首选 |
+          | \`NeonAuraPlay-${TAG}-armeabi-v7a.apk\` | 老款 32 位 Android 手机 / 旧款电视盒子 | 兼容老设备 |
+          | \`NeonAuraPlay-${TAG}-x86_64.apk\` | ChromeOS / x86_64 平板 / 模拟器 | x86 架构 Android 设备 |
+          | \`NeonAuraPlay-${TAG}.aab\` | Android App Bundle | 用于应用商店分发 |
+
+          > 校验文件：\`SHA256SUMS.txt\`
+          > 签名模式：\`${{ steps.signing.outputs.mode }}\`（如需后续版本直接覆盖升级，请在仓库 Settings → Secrets 中配置 \`ANDROID_KEYSTORE_BASE64\`、\`STORE_PASSWORD\`、\`KEY_PASSWORD\`，alias 固定为 \`upload\`）。
+          EOF
+          } > "${NOTES_FILE}"
+          cat "${NOTES_FILE}"
+
       - name: Create GitHub Release
         if: steps.meta.outputs.should_release == 'true'
         uses: softprops/action-gh-release@v2
@@ -210,19 +257,7 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: "NeonAuraPlay ${{ steps.meta.outputs.tag }}"
           generate_release_notes: true
-          body: |
-            ## 安装包选择说明（多平台 Android）
-
-            | 文件 | 适用设备 | 说明 |
-            | :--- | :--- | :--- |
-            | `NeonAuraPlay-${{ steps.meta.outputs.tag }}-universal.apk` | **全平台通用（推荐直接发给朋友）** | 兼容绝大多数手机、平板与电视盒子，无需区分 CPU 架构 |
-            | `NeonAuraPlay-${{ steps.meta.outputs.tag }}-arm64-v8a.apk` | 现代 64 位 Android 手机 / 平板 / 电视盒子 | 安装包体积更小、主流新设备首选 |
-            | `NeonAuraPlay-${{ steps.meta.outputs.tag }}-armeabi-v7a.apk` | 老款 32 位 Android 手机 / 旧款电视盒子 | 兼容老设备 |
-            | `NeonAuraPlay-${{ steps.meta.outputs.tag }}-x86_64.apk` | ChromeOS / x86_64 平板 / 模拟器 | x86 架构 Android 设备 |
-            | `NeonAuraPlay-${{ steps.meta.outputs.tag }}.aab` | Android App Bundle | 用于应用商店分发 |
-
-            > 校验文件：`SHA256SUMS.txt`
-            > 签名模式：`${{ steps.signing.outputs.mode }}`（如需后续版本直接覆盖升级，请在仓库 Settings → Secrets 中配置 `ANDROID_KEYSTORE_BASE64`、`STORE_PASSWORD`、`KEY_PASSWORD`，alias 固定为 `upload`）。
+          body_path: ${{ github.workspace }}/release-notes.md
           files: |
             release-artifacts/*.apk
             release-artifacts/*.aab

@@ -259,7 +259,7 @@ class SubtitleSearchService(
         val encoded = URLEncoder.encode(cleaned, "UTF-8")
         val request = Request.Builder()
             .url("https://lrclib.net/api/search?q=$encoded")
-            .header("User-Agent", "NeonAuraPlay/1.0.3")
+            .header("User-Agent", "NeonAuraPlay/${com.example.BuildConfig.VERSION_NAME}")
             .get()
             .build()
 

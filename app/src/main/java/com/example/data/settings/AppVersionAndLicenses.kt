@@ -102,6 +102,17 @@ object AppVersionCatalog {
     fun buildHistory(currentVersionName: String = BuildConfig.VERSION_NAME): List<AppReleaseEntry> = listOf(
         AppReleaseEntry(
             versionName = "v$currentVersionName",
+            title = "两段式搜索、有声书选集与统一图文详情页",
+            highlights = listOf(
+                "【新特性】全局搜索升级为两段式中转体验：输入先出高亮联想词确认，支持按 Jellyfin 媒体库区分普通音乐与有声书",
+                "【新特性】全新极简有声书详情页：自适应 50/100 集分段选集、正倒序切换、书内搜集与正序静默续载队列",
+                "【新特性】移除「全部曲目」分栏，有声书媒体库主页与列表页精简为纯专辑视图",
+                "【新特性】专辑、歌单、歌手详情页统一为顶部图文封面信息卡 + 下方歌曲列表布局",
+                "【修复】修复 4000+ 集有声书翻页断层、文件夹剧目搜索直播无法续播队列及倒序点击播放顺序异常问题"
+            )
+        ),
+        AppReleaseEntry(
+            versionName = "v1.0.3",
             title = "NeonAuraPlay 品牌焕新、全局主题与收藏持久化",
             highlights = listOf(
                 "正式启用 NeonAuraPlay 品牌名称与全新自适应应用图标，内部版本与 GitHub Releases 统一对齐 v1.0.3",
