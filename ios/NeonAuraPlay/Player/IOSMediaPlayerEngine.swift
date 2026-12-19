@@ -39,9 +39,15 @@ private func makeAudioTap(context: ChannelTapContext) -> MTAudioProcessingTap? {
         let status = MTAudioProcessingTapGetSourceAudio(tap, frames, list, flags, nil, outputFrames)
         if status == noErr { Unmanaged<ChannelTapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue().process(list, frames: Int(outputFrames.pointee)) }
     })
+    #if compiler(>=6.2)
     var tap: MTAudioProcessingTap?
     guard MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PreEffects, &tap) == noErr else { Unmanaged<ChannelTapContext>.fromOpaque(retained).release(); return nil }
     return tap
+    #else
+    var unmanagedTap: Unmanaged<MTAudioProcessingTap>?
+    guard MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PreEffects, &unmanagedTap) == noErr else { Unmanaged<ChannelTapContext>.fromOpaque(retained).release(); return nil }
+    return unmanagedTap?.takeRetainedValue()
+    #endif
 }
 
 @MainActor final class IOSMediaPlayerEngine: NSObject, ObservableObject, MediaPlayerEngine {
