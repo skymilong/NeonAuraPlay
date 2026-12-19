@@ -7,6 +7,7 @@ on:
       - master
     paths:
       - 'version.properties'
+      - '.github/workflows/android-release.yml'
   workflow_dispatch:
     inputs:
       release_tag:
@@ -109,6 +110,15 @@ jobs:
       - name: Setup Gradle cache
         if: steps.meta.outputs.should_release == 'true'
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Cache Robolectric Android SDK jars
+        if: steps.meta.outputs.should_release == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-${{ hashFiles('gradle/libs.versions.toml', 'app/build.gradle.kts') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-
 
       - name: Ensure Gradle wrapper is executable
         if: steps.meta.outputs.should_release == 'true'
