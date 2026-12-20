@@ -72,6 +72,7 @@ import com.example.data.network.GitHubReleaseChecker
 import com.example.data.network.UpdateCheckUiState
 import com.example.data.settings.AppRuntimeBuildInfo
 import com.example.data.settings.AppVersionCatalog
+import com.example.ui.components.AppUpdatePromptDialog
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldReady
 import com.example.ui.theme.ErrorCrimson
@@ -102,6 +103,7 @@ internal fun VersionManagementCard(
 
     var showRepoDialog by remember { mutableStateOf(false) }
     var showChangelogDialog by remember { mutableStateOf(false) }
+    var showUpdateDetailsDialog by remember { mutableStateOf(false) }
 
     fun openExternalUrl(url: String) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
@@ -368,9 +370,7 @@ internal fun VersionManagementCard(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
-                            onClick = {
-                                openExternalUrl(release.recommendedAsset?.downloadUrl ?: release.htmlUrl)
-                            },
+                            onClick = { showUpdateDetailsDialog = true },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = tokens.accent,
                                 contentColor = tokens.onAccent
@@ -381,14 +381,24 @@ internal fun VersionManagementCard(
                         ) {
                             Icon(Icons.Default.OpenInBrowser, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(5.dp))
-                            Text("浏览器打开下载", maxLines = 1)
+                            Text("查看更新与下载", maxLines = 1)
                         }
                         OutlinedButton(
                             onClick = { openExternalUrl(release.htmlUrl) },
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("查看 Release 说明", maxLines = 1)
+                            Text("Release 页面", maxLines = 1)
                         }
+                    }
+                    if (showUpdateDetailsDialog) {
+                        AppUpdatePromptDialog(
+                            release = release,
+                            currentVersionName = buildInfo.versionName,
+                            primaryAbi = buildInfo.primaryAbi,
+                            allowIgnoreVersion = false,
+                            onDismissLater = { showUpdateDetailsDialog = false },
+                            onShowNotice = onShowNotice
+                        )
                     }
                 }
             }

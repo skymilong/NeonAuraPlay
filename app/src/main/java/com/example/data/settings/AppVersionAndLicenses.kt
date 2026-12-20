@@ -39,7 +39,17 @@ data class AppReleaseEntry(
     val versionName: String,
     val title: String,
     val highlights: List<String>
-)
+) {
+    val featureHighlights: List<String>
+        get() = highlights
+            .filter { !it.startsWith("【修复】") }
+            .map { it.removePrefix("【新特性】").trim() }
+
+    val bugFixHighlights: List<String>
+        get() = highlights
+            .filter { it.startsWith("【修复】") }
+            .map { it.removePrefix("【修复】").trim() }
+}
 
 enum class OpenSourceLicenseType(
     val shortLabel: String,
@@ -99,9 +109,44 @@ data class OpenSourceProjectInfo(
 )
 
 object AppVersionCatalog {
+    fun normalizeVersionTag(raw: String): String =
+        raw.trim().removePrefix("v").removePrefix("V")
+
+    /**
+     * Returns true when the current installed version has not yet been shown in the
+     * one-time home screen What's New popup.
+     */
+    fun shouldShowWhatsNew(lastSeenVersion: String, currentVersion: String): Boolean {
+        val current = normalizeVersionTag(currentVersion)
+        if (current.isEmpty()) return false
+        val seen = normalizeVersionTag(lastSeenVersion)
+        return !seen.equals(current, ignoreCase = true)
+    }
+
+    /**
+     * Returns true when a remote release is newer than current and has not been ignored by the user.
+     */
+    fun shouldPromptUpdate(hasUpdate: Boolean, releaseTag: String, dismissedTag: String): Boolean {
+        if (!hasUpdate) return false
+        val target = normalizeVersionTag(releaseTag)
+        if (target.isEmpty()) return false
+        val dismissed = normalizeVersionTag(dismissedTag)
+        return !dismissed.equals(target, ignoreCase = true)
+    }
+
     fun buildHistory(currentVersionName: String = BuildConfig.VERSION_NAME): List<AppReleaseEntry> = listOf(
         AppReleaseEntry(
             versionName = "v$currentVersionName",
+            title = "启动自动检查更新、内置更新详情选择与首页一次性更新日志",
+            highlights = listOf(
+                "【新特性】每次启动应用自动静默检查 GitHub Releases 新版本，检测到新版本时在首页弹出提醒，支持「稍后再说」或「忽略此版本」",
+                "【新特性】应用内新增「更新详情与架构包选择」弹窗，可直接查看完整更新说明、切换本机推荐架构包、复制直链并通过系统浏览器零权限下载",
+                "【新特性】首页新增一次性「本版更新与修复」弹窗，新版本首次打开自动展示新特性与 Bug 修复清单，看过一次后自动记住不再重复打扰",
+                "【修复】修复启动自动检查更新在离线或限流状态下产生多余报错横幅或弹窗干扰的问题"
+            )
+        ),
+        AppReleaseEntry(
+            versionName = "v1.0.7",
             title = "退出自动恢复页面、媒体库与播放队列状态",
             highlights = listOf(
                 "【新特性】重启自动恢复上次停留的页面、媒体库分栏（专辑/歌手/歌单/喜欢）及所选 Jellyfin 媒体库（音乐/有声书/影视）",

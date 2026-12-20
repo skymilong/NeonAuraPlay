@@ -406,6 +406,12 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     )
     val updateCheckState: StateFlow<com.example.data.network.UpdateCheckUiState> = _updateCheckState.asStateFlow()
 
+    private val _pendingWhatsNewRelease = MutableStateFlow<com.example.data.settings.AppReleaseEntry?>(null)
+    val pendingWhatsNewRelease: StateFlow<com.example.data.settings.AppReleaseEntry?> = _pendingWhatsNewRelease.asStateFlow()
+
+    private val _pendingUpdatePromptRelease = MutableStateFlow<com.example.data.network.GitHubReleaseInfo?>(null)
+    val pendingUpdatePromptRelease: StateFlow<com.example.data.network.GitHubReleaseInfo?> = _pendingUpdatePromptRelease.asStateFlow()
+
     // --- Core Reactive Flows ---
 
     val settings: StateFlow<AppSettings> = repository.settingsFlow
@@ -551,6 +557,45 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         observeAudioRouteNotices()
         observeMusicPlaybackSchedule()
         observeDynamicIslandLiveLyrics()
+        runStartupWhatsNewAndUpdateCheck()
+    }
+
+    private fun runStartupWhatsNewAndUpdateCheck() {
+        viewModelScope.launch {
+            restoreSessionJob?.join()
+            val buildInfo = com.example.data.settings.AppRuntimeBuildInfo()
+            val lastSeenWhatsNew = runCatching { settingsStore.getLastSeenWhatsNewVersion() }.getOrDefault("")
+            if (com.example.data.settings.AppVersionCatalog.shouldShowWhatsNew(lastSeenWhatsNew, buildInfo.versionName)) {
+                _pendingWhatsNewRelease.value = com.example.data.settings.AppVersionCatalog
+                    .buildHistory(buildInfo.versionName)
+                    .firstOrNull()
+            }
+            // Wait briefly after cold start so UI & media library finish initial rendering before network check
+            delay(900L)
+            val currentRepo = runCatching { settingsStore.getCurrentSettings().githubReleaseRepo }
+                .getOrDefault(settings.value.githubReleaseRepo)
+            checkForAppUpdatesSuspend(repoOverride = currentRepo, silent = true)
+        }
+    }
+
+    fun dismissWhatsNewAndMarkSeen() {
+        _pendingWhatsNewRelease.value = null
+        val currentVersion = com.example.data.settings.AppRuntimeBuildInfo().versionName
+        viewModelScope.launch {
+            runCatching { settingsStore.updateLastSeenWhatsNewVersion(currentVersion) }
+        }
+    }
+
+    fun dismissUpdatePromptForSession() {
+        _pendingUpdatePromptRelease.value = null
+    }
+
+    fun ignoreUpdatePromptVersion(tagName: String) {
+        _pendingUpdatePromptRelease.value = null
+        viewModelScope.launch {
+            runCatching { settingsStore.updateDismissedUpdateTag(tagName) }
+            showToast("已忽略 $tagName 的更新提醒")
+        }
     }
 
     private suspend fun restorePersistedSession() {
@@ -4115,20 +4160,27 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
 
     fun checkForAppUpdates(repoOverride: String? = null) {
         viewModelScope.launch {
-            checkForAppUpdatesSuspend(repoOverride)
+            checkForAppUpdatesSuspend(repoOverride = repoOverride, silent = false)
         }
     }
 
-    suspend fun checkForAppUpdatesSuspend(repoOverride: String? = null): String {
+    suspend fun checkForAppUpdatesSuspend(
+        repoOverride: String? = null,
+        silent: Boolean = false
+    ): String {
         val targetRepo = repoOverride?.trim()?.takeIf { it.isNotEmpty() }
             ?: settings.value.githubReleaseRepo.trim().ifEmpty { AppSettings.DEFAULT_GITHUB_RELEASE_REPO }
         if (targetRepo.isEmpty()) {
             val msg = "尚未配置 GitHub 更新仓库（请先在设置 → 版本管理中填入 owner/repo）"
-            _updateCheckState.value = com.example.data.network.UpdateCheckUiState.Error(msg)
+            if (!silent) {
+                _updateCheckState.value = com.example.data.network.UpdateCheckUiState.Error(msg)
+            }
             return msg
         }
 
-        _updateCheckState.value = com.example.data.network.UpdateCheckUiState.Checking
+        if (!silent) {
+            _updateCheckState.value = com.example.data.network.UpdateCheckUiState.Checking
+        }
         val buildInfo = com.example.data.settings.AppRuntimeBuildInfo()
         val result = releaseChecker.fetchLatestRelease(
             repoInput = targetRepo,
@@ -4143,19 +4195,30 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     val assetNote = release.recommendedAsset?.let { "，推荐安装包 ${it.name}" }.orEmpty()
                     val msg = "发现新版本 ${release.tagName}（当前 v${buildInfo.versionName}）$assetNote"
                     KtvDiagnosticsLog.info(DiagCategory.NETWORK, msg)
-                    showToast("发现新版本 ${release.tagName}")
+                    if (silent) {
+                        val dismissedTag = runCatching { settingsStore.getDismissedUpdateTag() }.getOrDefault("")
+                        if (com.example.data.settings.AppVersionCatalog.shouldPromptUpdate(true, release.tagName, dismissedTag)) {
+                            _pendingUpdatePromptRelease.value = release
+                        }
+                    } else {
+                        showToast("发现新版本 ${release.tagName}")
+                    }
                     msg
                 } else {
                     _updateCheckState.value = com.example.data.network.UpdateCheckUiState.UpToDate(release, now)
                     val msg = "当前已是最新版本 v${buildInfo.versionName}（远端最新 ${release.tagName}）"
                     KtvDiagnosticsLog.info(DiagCategory.NETWORK, msg)
-                    showToast("当前已是最新版本")
+                    if (!silent) {
+                        showToast("当前已是最新版本")
+                    }
                     msg
                 }
             },
             onFailure = { err ->
                 val msg = err.message ?: "检查更新失败，请检查网络连接"
-                _updateCheckState.value = com.example.data.network.UpdateCheckUiState.Error(msg)
+                if (!silent) {
+                    _updateCheckState.value = com.example.data.network.UpdateCheckUiState.Error(msg)
+                }
                 KtvDiagnosticsLog.error(DiagCategory.NETWORK, "检查更新失败：$msg")
                 msg
             }

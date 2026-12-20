@@ -66,4 +66,32 @@ class VersionAndLicensesTest {
         assertFalse(OpenSourceLicenseCatalog.formatCompactSummary().isBlank())
         assertNotNull(AppVersionCatalog.buildHistory("9.0").firstOrNull())
     }
+
+    @Test
+    fun whatsNew_showsOncePerVersionAndHandlesPrefix() {
+        assertTrue(AppVersionCatalog.shouldShowWhatsNew("", "1.0.8"))
+        assertTrue(AppVersionCatalog.shouldShowWhatsNew("1.0.7", "1.0.8"))
+        assertFalse(AppVersionCatalog.shouldShowWhatsNew("1.0.8", "1.0.8"))
+        assertFalse(AppVersionCatalog.shouldShowWhatsNew("v1.0.8", "1.0.8"))
+        assertTrue(AppVersionCatalog.shouldShowWhatsNew("1.0.8", "1.0.9"))
+    }
+
+    @Test
+    fun updatePrompt_respectsIgnoredTagAndPromptsAgainOnNewerRelease() {
+        assertTrue(AppVersionCatalog.shouldPromptUpdate(hasUpdate = true, releaseTag = "v1.0.9", dismissedTag = ""))
+        assertFalse(AppVersionCatalog.shouldPromptUpdate(hasUpdate = true, releaseTag = "v1.0.9", dismissedTag = "v1.0.9"))
+        assertFalse(AppVersionCatalog.shouldPromptUpdate(hasUpdate = true, releaseTag = "v1.0.9", dismissedTag = "1.0.9"))
+        assertTrue(AppVersionCatalog.shouldPromptUpdate(hasUpdate = true, releaseTag = "v1.1.0", dismissedTag = "v1.0.9"))
+        assertFalse(AppVersionCatalog.shouldPromptUpdate(hasUpdate = false, releaseTag = "v1.0.8", dismissedTag = ""))
+    }
+
+    @Test
+    fun releaseEntry_separatesFeaturesAndBugFixesCleanly() {
+        val latest = AppVersionCatalog.buildHistory("1.0.8").first()
+        assertTrue(latest.featureHighlights.isNotEmpty())
+        assertTrue(latest.bugFixHighlights.isNotEmpty())
+        assertTrue(latest.featureHighlights.none { it.startsWith("【新特性】") })
+        assertTrue(latest.bugFixHighlights.none { it.startsWith("【修复】") })
+    }
 }
+

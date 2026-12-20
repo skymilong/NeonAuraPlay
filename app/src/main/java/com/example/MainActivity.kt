@@ -115,6 +115,7 @@ import com.example.data.model.VideoSourceTab
 import com.example.data.model.VideoSubMode
 import com.example.player.MusicPlaybackService
 import com.example.ui.components.AddToPlaylistDialog
+import com.example.ui.components.AppUpdatePromptDialog
 import com.example.ui.components.CreatePlaylistDialog
 import com.example.ui.components.DockedMiniPlayerBar
 import com.example.ui.components.LanQrDialog
@@ -124,6 +125,7 @@ import com.example.ui.components.MusicTimerAndSpeedDialog
 import com.example.ui.components.SubtitleMountDialog
 import com.example.ui.components.VideoFullscreenStage
 import com.example.ui.components.VideoSubModeTogglePill
+import com.example.ui.components.WhatsNewDialog
 import com.example.ui.screens.AiChatScreen
 import com.example.ui.screens.AudiobookDetailScreen
 import com.example.ui.screens.CacheScreen
@@ -334,6 +336,8 @@ private fun NeonKtvAppContent(
     val lanStatus by viewModel.lanStatus.collectAsStateWithLifecycle()
     val voiceStatus by viewModel.voiceStatus.collectAsStateWithLifecycle()
     val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
+    val pendingWhatsNewRelease by viewModel.pendingWhatsNewRelease.collectAsStateWithLifecycle()
+    val pendingUpdatePromptRelease by viewModel.pendingUpdatePromptRelease.collectAsStateWithLifecycle()
     val currentQueueItem by viewModel.currentQueueItem.collectAsStateWithLifecycle()
     val currentStageSong by viewModel.currentStageSong.collectAsStateWithLifecycle()
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
@@ -1211,6 +1215,25 @@ private fun NeonKtvAppContent(
                     onSelectPlaybackSpeed = { viewModel.setMusicPlaybackSpeed(it) },
                     onSavePlaybackSchedule = { viewModel.saveMusicPlaybackSchedule(it) },
                     onDismiss = { showMusicTimerDialog = false }
+                )
+            }
+
+            // Home-screen one-time What's New popup (shown once per version), followed cleanly by Update Reminder if available
+            val whatsNewEntry = pendingWhatsNewRelease
+            val updatePromptRelease = pendingUpdatePromptRelease
+            if (whatsNewEntry != null) {
+                WhatsNewDialog(
+                    releaseEntry = whatsNewEntry,
+                    onDismissAndMarkSeen = { viewModel.dismissWhatsNewAndMarkSeen() }
+                )
+            } else if (updatePromptRelease != null) {
+                AppUpdatePromptDialog(
+                    release = updatePromptRelease,
+                    currentVersionName = BuildConfig.VERSION_NAME,
+                    allowIgnoreVersion = true,
+                    onDismissLater = { viewModel.dismissUpdatePromptForSession() },
+                    onIgnoreThisVersion = { tag -> viewModel.ignoreUpdatePromptVersion(tag) },
+                    onShowNotice = { viewModel.showToast(it) }
                 )
             }
 

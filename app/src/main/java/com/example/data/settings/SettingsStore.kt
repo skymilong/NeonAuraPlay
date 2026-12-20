@@ -79,6 +79,8 @@ class SettingsStore(private val context: Context) {
         val STATUS_BAR_LYRIC_ENABLED = booleanPreferencesKey("status_bar_lyric_enabled")
         val LOCAL_FAVORITES_JSON = stringPreferencesKey("local_favorites_json")
         val APP_SESSION_STATE_JSON = stringPreferencesKey("app_session_state_json")
+        val LAST_SEEN_WHATS_NEW_VERSION = stringPreferencesKey("last_seen_whats_new_version")
+        val DISMISSED_UPDATE_TAG = stringPreferencesKey("dismissed_update_tag")
     }
 
     val settingsFlow: Flow<AppSettings> = context.ktvDataStore.data.map { prefs ->
@@ -293,6 +295,22 @@ class SettingsStore(private val context: Context) {
 
     suspend fun updateAppSessionStateJson(json: String) {
         context.ktvDataStore.edit { it[Keys.APP_SESSION_STATE_JSON] = json }
+    }
+
+    suspend fun getLastSeenWhatsNewVersion(): String {
+        return context.ktvDataStore.data.first()[Keys.LAST_SEEN_WHATS_NEW_VERSION].orEmpty()
+    }
+
+    suspend fun updateLastSeenWhatsNewVersion(versionName: String) {
+        context.ktvDataStore.edit { it[Keys.LAST_SEEN_WHATS_NEW_VERSION] = versionName.trim() }
+    }
+
+    suspend fun getDismissedUpdateTag(): String {
+        return context.ktvDataStore.data.first()[Keys.DISMISSED_UPDATE_TAG].orEmpty()
+    }
+
+    suspend fun updateDismissedUpdateTag(tagName: String) {
+        context.ktvDataStore.edit { it[Keys.DISMISSED_UPDATE_TAG] = tagName.trim() }
     }
 
     suspend fun applyAllSettings(settings: AppSettings) {
