@@ -164,8 +164,6 @@ fun MediaSearchScreen(
     onToggleGridLayout: () -> Unit,
     onSubmitQuery: (String) -> Unit,
     onMusicLiveSearch: (String) -> Unit = {},
-    onSwitchMusicLibrary: (String?) -> Unit = {},
-    onToggleMusicSearchScope: (Boolean) -> Unit = {},
     onLoadMoreMusicSearchTracks: () -> Unit = {},
     onRemoveHistory: (String) -> Unit,
     onClearHistory: () -> Unit,
@@ -386,42 +384,6 @@ fun MediaSearchScreen(
             }
         }
 
-        // Jellyfin Media Library Switcher Bar (Music <-> Audiobook dedicated library boundary)
-        if (isMusic && musicState.libraries.isNotEmpty()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                musicState.libraries.forEach { lib ->
-                    val isSelected = musicState.selectedLibraryId == lib.id
-                    FilterChip(
-                        selected = isSelected,
-                        onClick = { onSwitchMusicLibrary(lib.id) },
-                        label = { Text("${lib.name} · ${lib.typeBadge}") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = accentSoft,
-                            selectedLabelColor = accent
-                        ),
-                        modifier = Modifier.testTag("search_lib_chip_${lib.id}")
-                    )
-                }
-                FilterChip(
-                    selected = musicState.selectedLibraryId == null,
-                    onClick = { onSwitchMusicLibrary(null) },
-                    label = { Text("全部音频库") },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = accentSoft,
-                        selectedLabelColor = accent
-                    ),
-                    modifier = Modifier.testTag("search_lib_chip_all")
-                )
-            }
-        }
-
         HorizontalDivider(color = ObsidianBorder, thickness = 0.5.dp)
 
         if (cleanQuery.isEmpty()) {
@@ -626,11 +588,15 @@ fun MediaSearchScreen(
                     }
                 }
 
+                val favoriteTrackIds = remember(musicState.favoriteTracks) {
+                    musicState.favoriteTracks.mapTo(HashSet()) { it.id }
+                }
                 MusicSearchResultsBody(
                     category = musicCategory,
                     isAudiobookLibrary = isAudiobookLibraryMode,
                     isGridLayout = isGridLayout,
                     tracks = matchedTracks,
+                    favoriteTrackIds = favoriteTrackIds,
                     tracksTotalCount = tracksTotalCount,
                     artists = if (isAudiobookLibraryMode) emptyList() else matchedArtists,
                     artistsTotalCount = if (isAudiobookLibraryMode) 0 else artistsTotalCount,
@@ -640,12 +606,11 @@ fun MediaSearchScreen(
                     isSearching = musicSearchState.isSearching,
                     isLoadingMoreTracks = musicSearchState.isLoadingMoreTracks,
                     hasMoreTracks = musicSearchState.hasMoreTracks,
-                    scopeAllLibraries = musicSearchState.scopeAllLibraries,
                     error = musicSearchState.error,
                     onSelectCategory = { musicCategory = it },
                     onLoadMoreTracks = onLoadMoreMusicSearchTracks,
                     onPlayTrack = { track ->
-                        if (isAudiobookLibraryMode || track.isAudiobook) {
+                        if (isAudiobookLibraryMode) {
                             onPlayAudiobookEpisode(track)
                             onClose()
                         } else {
@@ -860,6 +825,7 @@ private fun MusicSearchResultsBody(
     isAudiobookLibrary: Boolean,
     isGridLayout: Boolean,
     tracks: List<JellyfinTrack>,
+    favoriteTrackIds: Set<String>,
     tracksTotalCount: Int,
     artists: List<JellyfinArtist>,
     artistsTotalCount: Int,
@@ -869,7 +835,6 @@ private fun MusicSearchResultsBody(
     isSearching: Boolean,
     isLoadingMoreTracks: Boolean,
     hasMoreTracks: Boolean,
-    scopeAllLibraries: Boolean,
     error: String?,
     onSelectCategory: (MusicSearchCategory) -> Unit,
     onLoadMoreTracks: () -> Unit,
@@ -911,10 +876,10 @@ private fun MusicSearchResultsBody(
     if (loadedCount == 0) {
         Box(modifier = modifier.fillMaxSize().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
             Text(
-                text = error ?: if (!scopeAllLibraries) {
-                    "当前媒体库未找到匹配结果，可点击上方标签切换其他媒体库"
+                text = error ?: if (isAudiobookLibrary) {
+                    "当前有声书库未找到匹配结果，试试更换关键词"
                 } else {
-                    "未找到匹配的歌曲或有声书结果，试试更换关键词"
+                    "当前音乐库未找到匹配结果，试试更换关键词"
                 },
                 color = TextSecondary,
                 style = MaterialTheme.typography.bodyMedium
@@ -1003,13 +968,13 @@ private fun MusicSearchResultsBody(
                         SearchSquareCard(
                             title = track.title,
                             subtitle = listOfNotNull(
-                                if (isAudiobookLibrary || track.isAudiobook) "点即正序连播" else null,
+                                if (isAudiobookLibrary) "点即正序连播" else null,
                                 track.artist.takeIf { it.isNotBlank() },
                                 track.album.takeIf { it.isNotBlank() }
                             ).joinToString(" · "),
                             imageUrl = track.imageUrl,
                             placeholderIcon = Icons.Default.MusicNote,
-                            accent = if (isAudiobookLibrary || track.isAudiobook) tokens.secondary else NeonMagenta,
+                            accent = if (isAudiobookLibrary) tokens.secondary else NeonMagenta,
                             onClick = { onPlayTrack(track) }
                         )
                     }
@@ -1137,7 +1102,7 @@ private fun MusicSearchResultsBody(
                 }
                 val displayTracks = if (category == MusicSearchCategory.ALL) tracks.take(8) else tracks
                 items(displayTracks, key = { "tr_${it.id}" }) { track ->
-                    if (isAudiobookLibrary || track.isAudiobook) {
+                    if (isAudiobookLibrary) {
                         val badgeLabel = if (track.durationMs > 0L) {
                             MediaFileParser.formatDurationMs(track.durationMs)
                         } else {
@@ -1155,6 +1120,7 @@ private fun MusicSearchResultsBody(
                     } else {
                         MusicSongSearchResultRow(
                             track = track,
+                            isFavorite = track.isFavorite || track.id in favoriteTrackIds,
                             onPlay = { onPlayTrack(track) },
                             onToggleFavorite = { onToggleFavorite(track) },
                             onAddToQueue = { onAddToQueue(track) },
@@ -1239,6 +1205,7 @@ private fun MusicSearchResultsBody(
 @Composable
 private fun MusicSongSearchResultRow(
     track: JellyfinTrack,
+    isFavorite: Boolean,
     onPlay: () -> Unit,
     onToggleFavorite: () -> Unit,
     onAddToQueue: () -> Unit,
@@ -1282,9 +1249,9 @@ private fun MusicSongSearchResultRow(
             modifier = Modifier.testTag("search_song_fav_${track.id}")
         ) {
             Icon(
-                imageVector = if (track.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                contentDescription = if (track.isFavorite) "取消喜欢" else "喜欢",
-                tint = if (track.isFavorite) NeonMagenta else TextMuted,
+                imageVector = if (isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                contentDescription = if (isFavorite) "取消喜欢" else "喜欢",
+                tint = if (isFavorite) NeonMagenta else TextMuted,
                 modifier = Modifier.size(19.dp)
             )
         }

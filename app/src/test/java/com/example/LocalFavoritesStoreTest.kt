@@ -118,4 +118,74 @@ class LocalFavoritesStoreTest {
         assertTrue(merged.isEmpty())
         assertEquals(setOf("t1"), LocalFavoritesStore.getSnapshot(mergedJson, key).pendingRemoveIds)
     }
+
+    @Test
+    fun locallyLikedTrackIsNeverWipedBeforeServerConfirmsIt() {
+        val key = LocalFavoritesStore.accountKey(sampleConfig)
+        val trackA = sampleTrack("t1", "红豆")
+        // User likes trackA and server write returned ok, but server's IsFavorite query
+        // has not returned t1 yet (e.g., proxy quirk or eventual consistency)
+        val storedJson = LocalFavoritesStore.recordToggle(
+            rawJson = "",
+            accountKey = key,
+            track = trackA,
+            favorite = true,
+            syncedToServer = true
+        )
+
+        val (mergedJson1, merged1) = LocalFavoritesStore.mergeWithServer(
+            rawJson = storedJson,
+            accountKey = key,
+            serverFavorites = emptyList(),
+            serverFetchSucceeded = true
+        )
+        assertEquals(listOf("t1"), merged1.map { it.id })
+        assertTrue(LocalFavoritesStore.getSnapshot(mergedJson1, key).pendingAddIds.contains("t1"))
+
+        // Once server actually returns t1, it becomes serverConfirmed
+        val (mergedJson2, merged2) = LocalFavoritesStore.mergeWithServer(
+            rawJson = mergedJson1,
+            accountKey = key,
+            serverFavorites = listOf(trackA.copy(isFavorite = true)),
+            serverFetchSucceeded = true
+        )
+        assertEquals(listOf("t1"), merged2.map { it.id })
+        assertTrue(LocalFavoritesStore.getSnapshot(mergedJson2, key).serverConfirmedIds.contains("t1"))
+
+        // If user later unlikes t1 on another device (server stops returning a serverConfirmed track),
+        // it is cleanly removed locally
+        val (_, merged3) = LocalFavoritesStore.mergeWithServer(
+            rawJson = mergedJson2,
+            accountKey = key,
+            serverFavorites = emptyList(),
+            serverFetchSucceeded = true
+        )
+        assertTrue(merged3.isEmpty())
+    }
+
+    @Test
+    fun accountKeyAliasesMigrateLegacyUsernameFavoritesToResolvedUserId() {
+        val beforeAuth = JellyfinConfig(
+            serverUrl = "https://media.example.com/",
+            username = "alice",
+            userId = "",
+            apiKey = "tok-123"
+        )
+        val afterAuth = beforeAuth.copy(userId = "user-42", displayName = "Alice")
+        val legacyKey = LocalFavoritesStore.accountKey(beforeAuth)
+        val trackA = sampleTrack("t99", "晴天")
+
+        val storedUnderUsername = LocalFavoritesStore.recordToggle(
+            rawJson = "",
+            accountKey = legacyKey,
+            track = trackA,
+            favorite = true,
+            syncedToServer = false
+        )
+
+        val hydrated = LocalFavoritesStore.getSnapshotForConfig(storedUnderUsername, afterAuth)
+        assertEquals(listOf("t99"), hydrated.savedTracks.map { it.id })
+        assertTrue(hydrated.pendingAddIds.contains("t99"))
+    }
 }
+

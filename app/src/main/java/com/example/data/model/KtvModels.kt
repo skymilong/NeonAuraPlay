@@ -319,7 +319,34 @@ data class JellyfinPlaylist(
     val name: String,
     val overview: String = "",
     val imageUrl: String? = null,
-    val songCount: Int = 0
+    val songCount: Int = 0,
+    val isPublic: Boolean = false,
+    val canEdit: Boolean = true,
+    val canDelete: Boolean = true,
+    val isOwnedByCurrentUser: Boolean = true,
+    val ownerName: String = ""
+) {
+    /**
+     * Shared playlists (either public or created by another Jellyfin user) are grouped
+     * below "我的歌单" in the dedicated "共享歌单" section.
+     */
+    val isSharedSection: Boolean
+        get() = !isOwnedByCurrentUser || isPublic
+
+    val visibilityLabel: String
+        get() = when {
+            !isOwnedByCurrentUser && canEdit -> "共享 · 可编辑"
+            !isOwnedByCurrentUser -> "共享 · 只读"
+            isPublic -> "我共享的"
+            else -> "私有"
+        }
+}
+
+data class CreatePlaylistRequest(
+    val name: String,
+    val isPublic: Boolean = false,
+    val overview: String = "",
+    val initialTrack: JellyfinTrack? = null
 )
 
 data class JellyfinAlbum(

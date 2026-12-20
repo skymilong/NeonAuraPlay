@@ -501,7 +501,7 @@ class RegionPagesFunctionalTest {
                     )
                     2 -> CreatePlaylistDialog(
                         onDismiss = {},
-                        onConfirm = { createdPlaylistName = it }
+                        onConfirm = { createdPlaylistName = it.name }
                     )
                     else -> AddToPlaylistDialog(
                         track = sampleTrack,

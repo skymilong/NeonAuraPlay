@@ -57,6 +57,7 @@ import com.example.data.model.VideoResizeMode
 import com.example.data.model.VocalChannelMode
 import com.example.data.network.JellyfinApiClient
 import com.example.data.network.OpenListWebDavClient
+import com.example.data.network.PlaylistPermissionException
 import com.example.data.network.ServerConnectionResult
 import com.example.data.repo.KtvRepository
 import com.example.data.settings.LocalFavoritesStore
@@ -184,7 +185,6 @@ data class MusicSearchUiState(
     val phase: MusicSearchPhase = MusicSearchPhase.IDLE,
     val suggestions: List<MusicSearchSuggestion> = emptyList(),
     val isLoadingSuggestions: Boolean = false,
-    val scopeAllLibraries: Boolean = false,
     val isSearching: Boolean = false,
     val isLoadingMoreTracks: Boolean = false,
     val tracks: List<JellyfinTrack> = emptyList(),
@@ -221,7 +221,7 @@ data class AudiobookDetailState(
         get() = segments.getOrNull(selectedSegmentIndex) ?: segments.firstOrNull()
 }
 
-private data class AudiobookQueueWindow(
+internal data class AudiobookQueueWindow(
     val albumId: String,
     val albumName: String,
     val totalEpisodes: Int,
@@ -230,6 +230,49 @@ private data class AudiobookQueueWindow(
     val isLoadingNext: Boolean = false,
     val isLoadingPrev: Boolean = false
 )
+
+internal data class LibraryPlaybackSnapshot(
+    val queue: List<JellyfinTrack> = emptyList(),
+    val currentIndex: Int = -1,
+    val playMode: MusicPlayMode = MusicPlayMode.LOOP_ALL,
+    val playbackSpeed: Float = 1.0f,
+    val savedPositionMs: Long = 0L,
+    val currentLyrics: List<SubtitleCue> = emptyList(),
+    val audiobookQueueWindow: AudiobookQueueWindow? = null
+)
+
+/**
+ * Pure per-library playback queue isolator so switching between Jellyfin libraries
+ * (e.g. Music <-> Audiobook) snapshots the outgoing library's queue/position and
+ * restores the target library's independent queue paused.
+ */
+internal class PerLibraryQueueIsolationStore {
+    private val snapshots = LinkedHashMap<String, LibraryPlaybackSnapshot>()
+
+    fun normalizeKey(libraryId: String?): String =
+        libraryId?.trim()?.takeIf { it.isNotEmpty() } ?: "__default__"
+
+    fun switchLibrary(
+        fromLibraryId: String?,
+        toLibraryId: String?,
+        outgoingSnapshot: LibraryPlaybackSnapshot
+    ): LibraryPlaybackSnapshot {
+        val fromKey = normalizeKey(fromLibraryId)
+        val toKey = normalizeKey(toLibraryId)
+        if (fromKey == toKey) return outgoingSnapshot
+        if (outgoingSnapshot.queue.isNotEmpty() || fromLibraryId != null) {
+            snapshots[fromKey] = outgoingSnapshot
+        }
+        return snapshots[toKey] ?: LibraryPlaybackSnapshot()
+    }
+
+    fun getSnapshot(libraryId: String?): LibraryPlaybackSnapshot? =
+        snapshots[normalizeKey(libraryId)]
+
+    fun clearAll() {
+        snapshots.clear()
+    }
+}
 
 data class SubtitleSheetState(
     val isOpen: Boolean = false,
@@ -420,6 +463,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     private var audiobookSearchJob: Job? = null
     private var audiobookQueueBuildJob: Job? = null
     private var activeAudiobookQueueWindow: AudiobookQueueWindow? = null
+    private val libraryQueueStore = PerLibraryQueueIsolationStore()
+    private var pendingRestoredLibraryTrackId: String? = null
+    private var pendingRestoredPositionMs: Long = 0L
 
     private val _subtitleSheet = MutableStateFlow(SubtitleSheetState())
     val subtitleSheet: StateFlow<SubtitleSheetState> = _subtitleSheet.asStateFlow()
@@ -972,13 +1018,20 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 onSuccess = { auth ->
                     val switchedAccount = previousCfg.serverUrl != auth.resolvedConfig.serverUrl ||
                         (previousCfg.userId.isNotBlank() && previousCfg.userId != auth.resolvedConfig.userId)
+                    if (switchedAccount) {
+                        libraryQueueStore.clearAll()
+                        pendingRestoredLibraryTrackId = null
+                        pendingRestoredPositionMs = 0L
+                    }
                     settingsStore.updateJellyfinConfig(auth.resolvedConfig)
                     _musicState.value = _musicState.value.copy(
                         isTesting = false,
                         testState = ServiceTestState.SUCCESS,
                         testStatus = auth.message,
                         error = null,
-                        selectedLibraryId = if (switchedAccount) null else _musicState.value.selectedLibraryId
+                        selectedLibraryId = if (switchedAccount) null else _musicState.value.selectedLibraryId,
+                        queue = if (switchedAccount) emptyList() else _musicState.value.queue,
+                        currentIndex = if (switchedAccount) -1 else _musicState.value.currentIndex
                     )
                     KtvDiagnosticsLog.info(DiagCategory.NETWORK, "Jellyfin 保存并验证成功：${auth.message}")
                     showToast(auth.message)
@@ -1017,10 +1070,23 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     private fun currentFavoriteIdSet(): Set<String> =
         _musicState.value.favoriteTracks.map { it.id }.toSet()
 
+    private fun reconcileFavoriteFlagsEverywhere(favIds: Set<String>) {
+        val ms = _musicSearchState.value
+        if (ms.tracks.isNotEmpty()) {
+            _musicSearchState.value = ms.copy(tracks = reconcileFavoriteFlags(ms.tracks, favIds))
+        }
+        val ab = _audiobookDetailState.value
+        if (ab.episodes.isNotEmpty() || ab.inBookSearchResults.isNotEmpty()) {
+            _audiobookDetailState.value = ab.copy(
+                episodes = reconcileFavoriteFlags(ab.episodes, favIds),
+                inBookSearchResults = reconcileFavoriteFlags(ab.inBookSearchResults, favIds)
+            )
+        }
+    }
+
     private suspend fun hydrateLocalFavoritesImmediately(cfg: JellyfinConfig): List<JellyfinTrack> {
-        val accountKey = LocalFavoritesStore.accountKey(cfg)
         val raw = favoritesMutex.withLock { settingsStore.getLocalFavoritesJson() }
-        val snap = LocalFavoritesStore.getSnapshot(raw, accountKey)
+        val snap = LocalFavoritesStore.getSnapshotForConfig(raw, cfg)
         return snap.savedTracks
             .filterNot { it.id in snap.pendingRemoveIds }
             .map { jellyfinClient.rebuildTrackUrls(cfg, it).copy(isFavorite = true) }
@@ -1028,12 +1094,14 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Replays any pending offline/failed favorite toggles to Jellyfin, fetches server favorites,
-     * merges with durable local storage, and persists the reconciled snapshot.
+     * merges with durable local storage (handling username <-> userId alias migration),
+     * and persists the reconciled snapshot.
      */
     private suspend fun syncAndMergeFavorites(cfg: JellyfinConfig): List<JellyfinTrack> {
         val accountKey = LocalFavoritesStore.accountKey(cfg)
+        val aliases = LocalFavoritesStore.accountKeyAliases(cfg).filterNot { it == accountKey }
         val initialSnap = favoritesMutex.withLock {
-            LocalFavoritesStore.getSnapshot(settingsStore.getLocalFavoritesJson(), accountKey)
+            LocalFavoritesStore.getSnapshot(settingsStore.getLocalFavoritesJson(), accountKey, aliases)
         }
 
         // 1. Replay pending local additions / removals to server before fetching
@@ -1052,7 +1120,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             favoritesMutex.withLock {
                 var raw = settingsStore.getLocalFavoritesJson()
                 syncedIds.forEach { id ->
-                    raw = LocalFavoritesStore.markSynced(raw, accountKey, id)
+                    raw = LocalFavoritesStore.markSynced(raw, accountKey, id, aliases = aliases)
                 }
                 settingsStore.updateLocalFavoritesJson(raw)
             }
@@ -1073,11 +1141,13 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 accountKey = accountKey,
                 serverFavorites = favRes.getOrDefault(emptyList()),
                 serverFetchSucceeded = favRes.isSuccess,
-                rebuildUrls = { jellyfinClient.rebuildTrackUrls(cfg, it) }
+                rebuildUrls = { jellyfinClient.rebuildTrackUrls(cfg, it) },
+                aliases = aliases
             )
             settingsStore.updateLocalFavoritesJson(updatedJson)
             mergedList
         }
+        reconcileFavoriteFlagsEverywhere(merged.map { it.id }.toSet())
         return merged
     }
 
@@ -1267,24 +1337,119 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectJellyfinLibrary(libraryId: String?) {
-        val targetLib = libraryId?.let { id -> _musicState.value.libraries.firstOrNull { it.id == id } }
-        val libName = targetLib?.name ?: "全部音频库"
+        val cur = _musicState.value
+        val previousLibId = cur.selectedLibraryId
+        val targetLib = libraryId?.let { id -> cur.libraries.firstOrNull { it.id == id } }
+        val libName = targetLib?.name ?: "默认媒体库"
         val isTargetAudiobook = targetLib?.isAudiobook == true ||
             (targetLib?.name?.contains("书") == true) ||
             (targetLib?.name?.contains("听") == true)
         KtvDiagnosticsLog.info(DiagCategory.NETWORK, "切换 Jellyfin 媒体库：$libName")
+
         audiobookSegmentJob?.cancel()
         audiobookSearchJob?.cancel()
+        audiobookQueueBuildJob?.cancel()
+        globalMusicSearchJob?.cancel()
+        searchSuggestionJob?.cancel()
+        musicLyricsJob?.cancel()
         _audiobookDetailState.value = AudiobookDetailState()
-        _musicState.value = _musicState.value.copy(
+        _musicSearchState.value = MusicSearchUiState()
+
+        val isSwitchingDistinctLibraries = previousLibId != libraryId
+        var nextQueue = cur.queue
+        var nextIndex = cur.currentIndex
+        var nextPlayMode = cur.playMode
+        var nextSpeed = cur.playbackSpeed
+        var nextLyrics = cur.currentLyrics
+
+        if (isSwitchingDistinctLibraries) {
+            // 1. Capture outgoing track position & immediately pause active audio
+            val outgoingTrack = cur.currentTrack
+            val livePosMs = if (settings.value.appMode == AppMode.MUSIC) {
+                playerController.state.value.positionMs
+            } else {
+                0L
+            }
+            val savedOutgoingPosMs = when {
+                outgoingTrack == null -> 0L
+                pendingRestoredLibraryTrackId == outgoingTrack.id && livePosMs <= 0L -> pendingRestoredPositionMs
+                livePosMs > 0L -> livePosMs
+                else -> outgoingTrack.playbackPositionMs
+            }
+            if (settings.value.appMode == AppMode.MUSIC) {
+                playerController.pause()
+                playerController.stopAndClear()
+            }
+            val cfg = settings.value.jellyfinConfig
+            if (cfg.isConfigured && outgoingTrack != null && savedOutgoingPosMs > 0L) {
+                viewModelScope.launch {
+                    jellyfinClient.reportPlaybackProgress(
+                        config = cfg,
+                        itemId = outgoingTrack.id,
+                        positionMs = savedOutgoingPosMs,
+                        isPaused = true,
+                        isStart = false
+                    )
+                }
+            }
+
+            // 2. Snapshot outgoing library queue and restore target library's independent queue (paused)
+            val outgoingSnap = LibraryPlaybackSnapshot(
+                queue = cur.queue,
+                currentIndex = cur.currentIndex,
+                playMode = cur.playMode,
+                playbackSpeed = cur.playbackSpeed,
+                savedPositionMs = savedOutgoingPosMs,
+                currentLyrics = cur.currentLyrics,
+                audiobookQueueWindow = activeAudiobookQueueWindow
+            )
+            val restored = libraryQueueStore.switchLibrary(
+                fromLibraryId = previousLibId,
+                toLibraryId = libraryId,
+                outgoingSnapshot = outgoingSnap
+            )
+            nextQueue = restored.queue
+            nextIndex = restored.currentIndex
+            nextPlayMode = restored.playMode
+            nextSpeed = restored.playbackSpeed
+            nextLyrics = restored.currentLyrics
+            activeAudiobookQueueWindow = restored.audiobookQueueWindow
+
+            val restoredTrack = restored.queue.getOrNull(restored.currentIndex)
+            if (restoredTrack != null) {
+                pendingRestoredLibraryTrackId = restoredTrack.id
+                pendingRestoredPositionMs = restored.savedPositionMs
+                if (settings.value.appMode == AppMode.MUSIC) {
+                    playerController.setRepeatOne(restored.playMode == MusicPlayMode.LOOP_ONE)
+                    playerController.setPlaybackSpeed(restored.playbackSpeed)
+                    playerController.setPausedSnapshotPosition(
+                        positionMs = restored.savedPositionMs,
+                        durationMs = restoredTrack.durationMs
+                    )
+                }
+            } else {
+                pendingRestoredLibraryTrackId = null
+                pendingRestoredPositionMs = 0L
+                if (settings.value.appMode == AppMode.MUSIC) {
+                    playerController.setPlaybackSpeed(restored.playbackSpeed)
+                }
+            }
+        }
+
+        _musicState.value = cur.copy(
             selectedLibraryId = libraryId,
-            librarySection = if (isTargetAudiobook) MusicLibrarySection.ALBUMS else _musicState.value.librarySection,
+            librarySection = if (isTargetAudiobook) MusicLibrarySection.ALBUMS else cur.librarySection,
             selectedArtist = null,
             selectedArtistAlbums = emptyList(),
             selectedAlbum = null,
             selectedPlaylist = null,
             searchQuery = "",
-            drillDownSearchQuery = ""
+            drillDownSearchQuery = "",
+            queue = nextQueue,
+            currentIndex = nextIndex,
+            playMode = nextPlayMode,
+            playbackSpeed = nextSpeed,
+            currentLyrics = nextLyrics
         )
         loadJellyfinLibrary(libraryIdOverride = libraryId)
     }
@@ -1984,6 +2149,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         val currentlyFav = track.isFavorite || _musicState.value.favoriteTracks.any { it.id == track.id }
         val nextFav = !currentlyFav
         val accountKey = LocalFavoritesStore.accountKey(cfg)
+        val aliases = LocalFavoritesStore.accountKeyAliases(cfg).filterNot { it == accountKey }
 
         fun applyFavoriteLocally(targetFav: Boolean) {
             fun List<JellyfinTrack>.patchFav() = map { if (it.id == track.id) it.copy(isFavorite = targetFav) else it }
@@ -2000,9 +2166,21 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 queue = cur.queue.patchFav(),
                 favoriteTracks = updatedFavList
             )
+            // Keep Search results and Audiobook Detail episode lists strictly in sync!
+            val ms = _musicSearchState.value
+            if (ms.tracks.any { it.id == track.id }) {
+                _musicSearchState.value = ms.copy(tracks = ms.tracks.patchFav())
+            }
+            val ab = _audiobookDetailState.value
+            if (ab.episodes.any { it.id == track.id } || ab.inBookSearchResults.any { it.id == track.id }) {
+                _audiobookDetailState.value = ab.copy(
+                    episodes = ab.episodes.patchFav(),
+                    inBookSearchResults = ab.inBookSearchResults.patchFav()
+                )
+            }
         }
 
-        // 1. Optimistic UI update across all music collections & queue
+        // 1. Optimistic UI update across ALL music collections, queue, search results & audiobook detail
         applyFavoriteLocally(nextFav)
 
         viewModelScope.launch {
@@ -2014,7 +2192,8 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     accountKey = accountKey,
                     track = track,
                     favorite = nextFav,
-                    syncedToServer = false
+                    syncedToServer = false,
+                    aliases = aliases
                 )
                 settingsStore.updateLocalFavoritesJson(updated)
             }
@@ -2031,7 +2210,8 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                             accountKey = accountKey,
                             track = track,
                             favorite = confirmed,
-                            syncedToServer = true
+                            syncedToServer = true,
+                            aliases = aliases
                         )
                         settingsStore.updateLocalFavoritesJson(updated)
                     }
@@ -2053,7 +2233,12 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun createJellyfinPlaylist(name: String, initialTrack: JellyfinTrack? = null) {
+    fun createJellyfinPlaylist(
+        name: String,
+        initialTrack: JellyfinTrack? = null,
+        isPublic: Boolean = false,
+        overview: String = ""
+    ) {
         val cfg = settings.value.jellyfinConfig
         if (!cfg.isConfigured) {
             showToast("请先在设置中配置 Jellyfin 服务")
@@ -2066,17 +2251,24 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             val ids = if (initialTrack != null) listOf(initialTrack.id) else emptyList()
-            val res = jellyfinClient.createPlaylist(cfg, cleanName, ids)
+            val res = jellyfinClient.createPlaylist(
+                config = cfg,
+                name = cleanName,
+                initialTrackIds = ids,
+                isPublic = isPublic,
+                overview = overview
+            )
             res.fold(
                 onSuccess = { created ->
-                    val refreshed = jellyfinClient.fetchPlaylists(cfg, limit = 50).getOrNull()
+                    val refreshed = jellyfinClient.fetchPlaylists(cfg, limit = 80).getOrNull()
                     _musicState.value = _musicState.value.copy(
                         playlists = refreshed ?: (listOf(created) + _musicState.value.playlists.filterNot { it.id == created.id })
                     )
+                    val scopeTag = if (isPublic) "共享歌单" else "私有歌单"
                     val msg = if (initialTrack != null) {
-                        "已创建歌单「$cleanName」并加入《${initialTrack.title}》"
+                        "已创建$scopeTag「$cleanName」并加入《${initialTrack.title}》"
                     } else {
-                        "已创建 Jellyfin 歌单「$cleanName」"
+                        "已创建$scopeTag「$cleanName」"
                     }
                     showToast(msg)
                 },
@@ -2087,26 +2279,47 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun markPlaylistReadOnlyLocally(playlistId: String) {
+        val cur = _musicState.value
+        val updatedList = cur.playlists.map { pl ->
+            if (pl.id == playlistId) pl.copy(canEdit = false, canDelete = false, isOwnedByCurrentUser = false, isPublic = true) else pl
+        }
+        val updatedSelected = cur.selectedPlaylist?.let { sel ->
+            if (sel.id == playlistId) sel.copy(canEdit = false, canDelete = false, isOwnedByCurrentUser = false, isPublic = true) else sel
+        }
+        _musicState.value = cur.copy(playlists = updatedList, selectedPlaylist = updatedSelected)
+    }
+
     fun addTrackToJellyfinPlaylist(playlist: JellyfinPlaylist, track: JellyfinTrack) {
         val cfg = settings.value.jellyfinConfig
         if (!cfg.isConfigured) return
+        if (!playlist.canEdit) {
+            showToast("无法添加：「${playlist.name}」为共享只读歌单，当前账号没有编辑权限")
+            return
+        }
         viewModelScope.launch {
             val res = jellyfinClient.addTracksToPlaylist(cfg, playlist.id, listOf(track.id))
             res.fold(
                 onSuccess = {
-                    val refreshedPlaylists = jellyfinClient.fetchPlaylists(cfg, limit = 50).getOrNull()
+                    val refreshedPlaylists = jellyfinClient.fetchPlaylists(cfg, limit = 80).getOrNull()
                     if (refreshedPlaylists != null) {
                         _musicState.value = _musicState.value.copy(playlists = refreshedPlaylists)
                     }
                     if (_musicState.value.selectedPlaylist?.id == playlist.id) {
                         jellyfinClient.fetchPlaylistTracks(cfg, playlist.id).onSuccess { tracks ->
-                            _musicState.value = _musicState.value.copy(tracks = tracks)
+                            val favIds = currentFavoriteIdSet()
+                            _musicState.value = _musicState.value.copy(tracks = reconcileFavoriteFlags(tracks, favIds))
                         }
                     }
                     showToast("已将《${track.title}》加入歌单「${playlist.name}」")
                 },
                 onFailure = { err ->
-                    showToast("加入歌单失败：${err.message}")
+                    if (err is PlaylistPermissionException) {
+                        markPlaylistReadOnlyLocally(playlist.id)
+                        showToast("无编辑权限：「${playlist.name}」为他人共享的只读歌单，无法添加歌曲")
+                    } else {
+                        showToast("加入歌单失败：${err.message}")
+                    }
                 }
             )
         }
@@ -2115,6 +2328,10 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     fun removeTrackFromJellyfinPlaylist(playlist: JellyfinPlaylist, track: JellyfinTrack) {
         val cfg = settings.value.jellyfinConfig
         if (!cfg.isConfigured) return
+        if (!playlist.canEdit) {
+            showToast("无编辑权限：「${playlist.name}」为共享只读歌单，无法移除歌曲")
+            return
+        }
         val entryId = track.playlistItemId?.takeIf { it.isNotBlank() } ?: track.id
         viewModelScope.launch {
             val res = jellyfinClient.removeTrackFromPlaylist(cfg, playlist.id, entryId)
@@ -2127,13 +2344,18 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         )
                     }
-                    jellyfinClient.fetchPlaylists(cfg, limit = 50).onSuccess { pls ->
+                    jellyfinClient.fetchPlaylists(cfg, limit = 80).onSuccess { pls ->
                         _musicState.value = _musicState.value.copy(playlists = pls)
                     }
                     showToast("已从歌单「${playlist.name}」移除《${track.title}》")
                 },
                 onFailure = { err ->
-                    showToast("移除歌曲失败：${err.message}")
+                    if (err is PlaylistPermissionException) {
+                        markPlaylistReadOnlyLocally(playlist.id)
+                        showToast("无编辑权限：「${playlist.name}」为共享只读歌单，无法移除歌曲")
+                    } else {
+                        showToast("移除歌曲失败：${err.message}")
+                    }
                 }
             )
         }
@@ -2142,6 +2364,10 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteJellyfinPlaylist(playlist: JellyfinPlaylist) {
         val cfg = settings.value.jellyfinConfig
         if (!cfg.isConfigured) return
+        if (!playlist.canDelete) {
+            showToast("无删除权限：无法删除他人共享歌单「${playlist.name}」")
+            return
+        }
         viewModelScope.launch {
             val res = jellyfinClient.deletePlaylist(cfg, playlist.id)
             res.fold(
@@ -2157,7 +2383,12 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     showToast("已删除歌单「${playlist.name}」")
                 },
                 onFailure = { err ->
-                    showToast("删除歌单失败：${err.message}")
+                    if (err is PlaylistPermissionException) {
+                        markPlaylistReadOnlyLocally(playlist.id)
+                        showToast("无删除权限：无法删除共享歌单「${playlist.name}」")
+                    } else {
+                        showToast("删除歌单失败：${err.message}")
+                    }
                 }
             )
         }
@@ -2464,8 +2695,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         if (clean.isEmpty()) {
             _musicSearchState.value = MusicSearchUiState(
                 query = "",
-                phase = MusicSearchPhase.IDLE,
-                scopeAllLibraries = _musicState.value.selectedLibraryId == null
+                phase = MusicSearchPhase.IDLE
             )
             return
         }
@@ -2510,45 +2740,23 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Step-2 Search Confirm: records search history and queries full categorized results
-     * strictly inside the active Jellyfin library (Music vs Audiobook).
+     * strictly inside the currently selected Jellyfin media library (never mixing Music & Audiobook).
      */
     fun confirmMusicSearch(query: String) {
         val clean = query.trim()
         if (clean.isEmpty()) return
         addSearchHistory(clean)
         searchSuggestionJob?.cancel()
-        searchMusicCatalog(
-            query = clean,
-            immediate = true,
-            scopeAllLibraries = _musicState.value.selectedLibraryId == null
-        )
+        searchMusicCatalog(query = clean, immediate = true)
     }
 
     /**
-     * Switches the active Jellyfin media library (e.g. Music <-> Audiobook) directly from Search
-     * and refreshes the current search phase (SUGGESTING or RESULTS).
-     */
-    fun switchSearchLibrary(libraryId: String?) {
-        selectJellyfinLibrary(libraryId)
-        val cur = _musicSearchState.value
-        val scopeAll = libraryId == null
-        _musicSearchState.value = cur.copy(scopeAllLibraries = scopeAll)
-        if (cur.query.isNotBlank()) {
-            when (cur.phase) {
-                MusicSearchPhase.SUGGESTING -> updateMusicSearchInput(cur.query)
-                MusicSearchPhase.RESULTS -> searchMusicCatalog(cur.query, immediate = true, scopeAllLibraries = scopeAll)
-                MusicSearchPhase.IDLE -> Unit
-            }
-        }
-    }
-
-    /**
-     * Full multi-category server-side search for the dedicated MediaSearchScreen (Step-2 RESULTS).
+     * Full multi-category server-side search for the dedicated MediaSearchScreen (Step-2 RESULTS),
+     * strictly scoped to the currently active Jellyfin media library.
      */
     fun searchMusicCatalog(
         query: String,
-        immediate: Boolean = false,
-        scopeAllLibraries: Boolean = _musicState.value.selectedLibraryId == null
+        immediate: Boolean = false
     ) {
         val clean = query.trim()
         globalMusicSearchJob?.cancel()
@@ -2556,8 +2764,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         if (clean.isEmpty()) {
             _musicSearchState.value = MusicSearchUiState(
                 query = "",
-                phase = MusicSearchPhase.IDLE,
-                scopeAllLibraries = scopeAllLibraries
+                phase = MusicSearchPhase.IDLE
             )
             return
         }
@@ -2566,7 +2773,6 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             _musicSearchState.value = MusicSearchUiState(
                 query = clean,
                 phase = MusicSearchPhase.RESULTS,
-                scopeAllLibraries = scopeAllLibraries,
                 error = "尚未配置 Jellyfin 媒体服务器"
             )
             return
@@ -2574,7 +2780,6 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         _musicSearchState.value = _musicSearchState.value.copy(
             query = clean,
             phase = MusicSearchPhase.RESULTS,
-            scopeAllLibraries = scopeAllLibraries,
             isSearching = true,
             isLoadingSuggestions = false,
             isLoadingMoreTracks = false,
@@ -2582,7 +2787,8 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         )
         globalMusicSearchJob = viewModelScope.launch {
             if (!immediate) delay(280L)
-            val targetParentId = if (scopeAllLibraries) null else _musicState.value.selectedLibraryId
+            val targetParentId = _musicState.value.selectedLibraryId
+            val isAudiobookLib = isSelectedLibrarySpecificallyAudiobook(targetParentId)
             val includeFolders = isCurrentLibraryAudiobookLike(targetParentId)
             coroutineScope {
                 val tracksDeferred = async {
@@ -2595,13 +2801,17 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 val artistsDeferred = async {
-                    jellyfinClient.fetchArtistsPaged(
-                        config = cfg,
-                        parentId = targetParentId,
-                        searchTerm = clean,
-                        startIndex = 0,
-                        limit = 60
-                    )
+                    if (isAudiobookLib) {
+                        Result.success(com.example.data.network.JellyfinPage<JellyfinArtist>(emptyList(), 0, 0))
+                    } else {
+                        jellyfinClient.fetchArtistsPaged(
+                            config = cfg,
+                            parentId = targetParentId,
+                            searchTerm = clean,
+                            startIndex = 0,
+                            limit = 60
+                        )
+                    }
                 }
                 val albumsDeferred = async {
                     jellyfinClient.fetchAlbumsPaged(
@@ -2622,13 +2832,16 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 val tracksPage = tracksRes.getOrNull()
                 val artistsPage = artistsRes.getOrNull()
                 val albumsPage = albumsRes.getOrNull()
-                val matchedPlaylists = _musicState.value.playlists.filter {
-                    it.name.contains(clean, ignoreCase = true) || it.overview.contains(clean, ignoreCase = true)
+                val matchedPlaylists = if (isAudiobookLib) {
+                    emptyList()
+                } else {
+                    _musicState.value.playlists.filter {
+                        it.name.contains(clean, ignoreCase = true) || it.overview.contains(clean, ignoreCase = true)
+                    }
                 }
                 _musicSearchState.value = _musicSearchState.value.copy(
                     query = clean,
                     phase = MusicSearchPhase.RESULTS,
-                    scopeAllLibraries = scopeAllLibraries,
                     isSearching = false,
                     isLoadingMoreTracks = false,
                     tracks = reconcileFavoriteFlags(tracksPage?.items ?: emptyList(), favIds),
@@ -2644,15 +2857,6 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun setMusicSearchScopeAllLibraries(allLibraries: Boolean) {
-        val cur = _musicSearchState.value
-        if (cur.scopeAllLibraries == allLibraries) return
-        _musicSearchState.value = cur.copy(scopeAllLibraries = allLibraries)
-        if (cur.query.isNotBlank() && cur.phase == MusicSearchPhase.RESULTS) {
-            searchMusicCatalog(cur.query, immediate = true, scopeAllLibraries = allLibraries)
-        }
-    }
-
     fun loadMoreMusicSearchTracks() {
         val cfg = settings.value.jellyfinConfig
         if (!cfg.isConfigured) return
@@ -2660,8 +2864,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         if (cur.query.isBlank() || cur.isSearching || cur.isLoadingMoreTracks || !cur.hasMoreTracks) return
 
         val activeQuery = cur.query
-        val activeScopeAll = cur.scopeAllLibraries
-        val targetParentId = if (activeScopeAll) null else _musicState.value.selectedLibraryId
+        val targetParentId = _musicState.value.selectedLibraryId
         val nextStart = cur.tracks.size
 
         _musicSearchState.value = cur.copy(isLoadingMoreTracks = true)
@@ -2676,7 +2879,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             res.fold(
                 onSuccess = { page ->
                     val latest = _musicSearchState.value
-                    if (latest.query != activeQuery || latest.scopeAllLibraries != activeScopeAll) {
+                    if (latest.query != activeQuery || _musicState.value.selectedLibraryId != targetParentId) {
                         _musicSearchState.value = latest.copy(isLoadingMoreTracks = false)
                         return@fold
                     }
@@ -2893,9 +3096,38 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     fun clearMusicQueue() {
         audiobookQueueBuildJob?.cancel()
         activeAudiobookQueueWindow = null
+        pendingRestoredLibraryTrackId = null
+        pendingRestoredPositionMs = 0L
         _musicState.value = _musicState.value.copy(queue = emptyList(), currentIndex = -1, currentLyrics = emptyList())
         playerController.stopAndClear()
         showToast("已清空播放列表")
+    }
+
+    /**
+     * Toggles play/pause for the active player, seamlessly resuming a paused restored
+     * per-library track from its saved playback position when the user manually taps Play.
+     */
+    fun toggleMusicOrActivePlayPause() {
+        if (settings.value.appMode == AppMode.MUSIC) {
+            val pState = playerController.state.value
+            val curState = _musicState.value
+            val curTrack = curState.currentTrack
+            if (!pState.isPlaying && curTrack != null) {
+                val restoredId = pendingRestoredLibraryTrackId
+                if (restoredId == curTrack.id || pState.loadedStreamUrl.isNullOrBlank()) {
+                    val resumeAt = if (restoredId == curTrack.id) pendingRestoredPositionMs else curTrack.playbackPositionMs
+                    pendingRestoredLibraryTrackId = null
+                    pendingRestoredPositionMs = 0L
+                    startPlayingMusicTrackAt(
+                        index = curState.currentIndex,
+                        resumeIfAvailable = resumeAt <= 0L,
+                        explicitResumePositionMs = resumeAt.takeIf { it > 0L }
+                    )
+                    return
+                }
+            }
+        }
+        playerController.togglePlayPause()
     }
 
     fun playNextMusicTrack() {
@@ -3023,10 +3255,24 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         showToast("播放模式：${next.label}")
     }
 
-    private fun startPlayingMusicTrackAt(index: Int, resumeIfAvailable: Boolean = true) {
+    private fun startPlayingMusicTrackAt(
+        index: Int,
+        resumeIfAvailable: Boolean = true,
+        explicitResumePositionMs: Long? = null
+    ) {
         val track = _musicState.value.queue.getOrNull(index) ?: return
+        pendingRestoredLibraryTrackId = null
+        pendingRestoredPositionMs = 0L
         val cfg = settings.value.jellyfinConfig
         playerController.setRepeatOne(_musicState.value.playMode == MusicPlayMode.LOOP_ONE)
+        playerController.setPlaybackSpeed(_musicState.value.playbackSpeed)
+        val desiredResumeMs = when {
+            explicitResumePositionMs != null && explicitResumePositionMs > 1_000L -> explicitResumePositionMs
+            resumeIfAvailable && track.playbackPositionMs > 3_000L -> track.playbackPositionMs
+            else -> 0L
+        }
+        val canResume = desiredResumeMs > 0L &&
+            (track.durationMs <= 0L || desiredResumeMs < track.durationMs - 5_000L)
         playerController.playStreamUrl(
             streamUrl = track.streamUrl,
             displayTitle = "${track.title} - ${track.artist}",
@@ -3035,25 +3281,18 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             title = track.title,
             artist = track.artist,
             album = track.album,
-            artworkUrl = track.imageUrl
+            artworkUrl = track.imageUrl,
+            resumePositionMs = if (canResume) desiredResumeMs else 0L
         )
-        // Auto-resume Audiobooks or long tracks that have a saved Jellyfin playback position
-        val canResume = resumeIfAvailable &&
-            track.playbackPositionMs > 3_000L &&
-            (track.durationMs <= 0L || track.playbackPositionMs < track.durationMs - 5_000L)
-        if (canResume) {
-            viewModelScope.launch {
-                delay(450L)
-                playerController.seekTo(track.playbackPositionMs)
-                showToast("已从 ${MediaFileParser.formatDurationMs(track.playbackPositionMs)} 继续收听")
-            }
+        if (canResume && explicitResumePositionMs == null) {
+            showToast("已从 ${MediaFileParser.formatDurationMs(desiredResumeMs)} 继续收听")
         }
         if (cfg.isConfigured) {
             viewModelScope.launch {
                 jellyfinClient.reportPlaybackProgress(
                     config = cfg,
                     itemId = track.id,
-                    positionMs = if (canResume) track.playbackPositionMs else 0L,
+                    positionMs = if (canResume) desiredResumeMs else 0L,
                     isPaused = false,
                     isStart = true
                 )
@@ -4965,7 +5204,7 @@ OpenList/WebDAV 媒体源：$serversSummary | 测试结果：${_serverTestResult
             }
             "music_control" -> {
                 when (args.optString("action", "").lowercase()) {
-                    "play_pause" -> { withContext(Dispatchers.Main.immediate) { playerController.togglePlayPause() }; "已切换播放/暂停" }
+                    "play_pause" -> { withContext(Dispatchers.Main.immediate) { toggleMusicOrActivePlayPause() }; "已切换播放/暂停" }
                     "next" -> { withContext(Dispatchers.Main.immediate) { playNextMusicTrack() }; "已切到下一首" }
                     "previous" -> { withContext(Dispatchers.Main.immediate) { playPreviousMusicTrack() }; "已切到上一首" }
                     "cycle_play_mode" -> {
@@ -5012,7 +5251,7 @@ OpenList/WebDAV 媒体源：$serversSummary | 测试结果：${_serverTestResult
                     when (args.optString("action", "").lowercase()) {
                         "play" -> { playerController.play(); "继续播放" }
                         "pause" -> { playerController.pause(); "已暂停" }
-                        "toggle" -> { playerController.togglePlayPause(); "切换播放/暂停" }
+                        "toggle" -> { toggleMusicOrActivePlayPause(); "切换播放/暂停" }
                         "next" -> {
                             if (isMusic) playNextMusicTrack() else skipToNextSong()
                             "已切到下一首"

@@ -143,7 +143,12 @@ internal fun MediaCollectionDetailView(
             selectedAlbum.artist.takeIf { it.isNotBlank() },
             selectedAlbum.year?.toString()
         ).joinToString(" · ")
-        selectedPlaylist != null -> "Jellyfin 个人歌单"
+        selectedPlaylist != null -> when {
+            !selectedPlaylist.isOwnedByCurrentUser && selectedPlaylist.canEdit -> "共享歌单 · 可编辑"
+            !selectedPlaylist.isOwnedByCurrentUser -> "共享歌单 · 只读（无编辑权限）"
+            selectedPlaylist.isPublic -> "我创建的共享歌单"
+            else -> "我的私有歌单"
+        }
         selectedArtist != null -> {
             val albumCnt = musicState.selectedArtistAlbums.size.takeIf { it > 0 } ?: selectedArtist.albumCount
             if (albumCnt > 0) "$albumCnt 张专辑 · $trackCountText" else trackCountText
@@ -257,7 +262,7 @@ internal fun MediaCollectionDetailView(
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                        if (selectedPlaylist != null) {
+                        if (selectedPlaylist != null && selectedPlaylist.canDelete) {
                             IconButton(
                                 onClick = { onRequestDeletePlaylist(selectedPlaylist) },
                                 modifier = Modifier.testTag("music_delete_current_playlist_btn")
@@ -615,7 +620,7 @@ internal fun MediaCollectionDetailView(
                         )
                     }
 
-                    if (selectedPlaylist != null) {
+                    if (selectedPlaylist != null && selectedPlaylist.canEdit) {
                         IconButton(
                             onClick = { onRemoveFromPlaylist(selectedPlaylist, track) },
                             modifier = Modifier.testTag("music_remove_from_playlist_btn")

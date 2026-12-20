@@ -104,6 +104,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.data.model.CreatePlaylistRequest
 import com.example.data.model.JellyfinPlaylist
 import com.example.data.model.JellyfinTrack
 import com.example.data.model.MediaFileParser
@@ -148,7 +149,7 @@ fun MusicFullscreenStage(
     onStartInstantMix: () -> Unit = {},
     onAddToPlaylist: (JellyfinTrack) -> Unit = {},
     onAddTrackToPlaylist: (JellyfinPlaylist, JellyfinTrack) -> Unit = { _, _ -> },
-    onCreatePlaylistAndAdd: (String, JellyfinTrack) -> Unit = { _, _ -> },
+    onCreatePlaylistAndAdd: (CreatePlaylistRequest) -> Unit = {},
     onSelectSleepTimer: (Int) -> Unit = {},
     onSelectPlaybackSpeed: (Float) -> Unit = {},
     playbackSchedule: MusicPlaybackSchedule = MusicPlaybackSchedule(),
@@ -828,10 +829,12 @@ fun MusicFullscreenStage(
                             palette = glassPalette,
                             onSelectPlaylist = { pl ->
                                 onAddTrackToPlaylist(pl, sheet.track)
-                                activeSheet = null
+                                if (pl.canEdit) {
+                                    activeSheet = null
+                                }
                             },
-                            onCreateAndAdd = { name ->
-                                onCreatePlaylistAndAdd(name, sheet.track)
+                            onCreateAndAdd = { req ->
+                                onCreatePlaylistAndAdd(req.copy(initialTrack = sheet.track))
                                 activeSheet = null
                             }
                         )

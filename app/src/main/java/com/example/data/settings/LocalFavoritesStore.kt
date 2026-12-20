@@ -8,13 +8,15 @@ import org.json.JSONObject
 data class AccountFavoritesSnapshot(
     val savedTracks: List<JellyfinTrack> = emptyList(),
     val pendingAddIds: Set<String> = emptySet(),
-    val pendingRemoveIds: Set<String> = emptySet()
+    val pendingRemoveIds: Set<String> = emptySet(),
+    val serverConfirmedIds: Set<String> = emptySet()
 )
 
 /**
  * Pure per-account durable favorites store with offline/pending reconciliation.
  * Serialized into DataStore via SettingsStore so "我喜欢" survives app restarts,
- * reverse-proxy quirks, and transient Jellyfin sync failures.
+ * account-key transitions (username -> resolved userId), reverse-proxy quirks,
+ * and transient or empty Jellyfin sync responses.
  */
 object LocalFavoritesStore {
 
@@ -22,6 +24,25 @@ object LocalFavoritesStore {
         val server = config.serverUrl.trim().trimEnd('/').lowercase()
         val user = config.userId.ifBlank { config.username }.trim().lowercase()
         return "$server|$user"
+    }
+
+    /**
+     * Returns all candidate keys for the same Jellyfin account (canonical key first,
+     * followed by legacy username / displayName keys on the same server) so favorites
+     * saved before userId resolution are never orphaned.
+     */
+    fun accountKeyAliases(config: JellyfinConfig): List<String> {
+        val server = config.serverUrl.trim().trimEnd('/').lowercase()
+        if (server.isEmpty()) return emptyList()
+        val keys = LinkedHashSet<String>()
+        keys.add(accountKey(config))
+        val uid = config.userId.trim().lowercase()
+        val uname = config.username.trim().lowercase()
+        val dname = config.displayName.trim().lowercase()
+        if (uid.isNotEmpty()) keys.add("$server|$uid")
+        if (uname.isNotEmpty()) keys.add("$server|$uname")
+        if (dname.isNotEmpty()) keys.add("$server|$dname")
+        return keys.toList()
     }
 
     fun parseAll(rawJson: String): MutableMap<String, AccountFavoritesSnapshot> {
@@ -64,10 +85,12 @@ object LocalFavoritesStore {
                 }
                 val pendingAdd = readStringSet(accObj.optJSONArray("pendingAdd"))
                 val pendingRemove = readStringSet(accObj.optJSONArray("pendingRemove"))
+                val serverConfirmed = readStringSet(accObj.optJSONArray("serverConfirmed"))
                 result[key] = AccountFavoritesSnapshot(
                     savedTracks = savedTracks,
                     pendingAddIds = pendingAdd,
-                    pendingRemoveIds = pendingRemove
+                    pendingRemoveIds = pendingRemove,
+                    serverConfirmedIds = serverConfirmed
                 )
             }
         }
@@ -104,16 +127,58 @@ object LocalFavoritesStore {
             accObj.put("tracks", tracksArr)
             accObj.put("pendingAdd", JSONArray(snapshot.pendingAddIds.toList()))
             accObj.put("pendingRemove", JSONArray(snapshot.pendingRemoveIds.toList()))
+            accObj.put("serverConfirmed", JSONArray(snapshot.serverConfirmedIds.toList()))
             accountsObj.put(key, accObj)
         }
-        root.put("version", 1)
+        root.put("version", 2)
         root.put("accounts", accountsObj)
         return root.toString()
     }
 
-    fun getSnapshot(rawJson: String, accountKey: String): AccountFavoritesSnapshot {
+    fun getSnapshot(rawJson: String, accountKey: String, aliases: List<String> = emptyList()): AccountFavoritesSnapshot {
         val all = parseAll(rawJson)
-        return all[accountKey] ?: AccountFavoritesSnapshot()
+        return resolveMergedSnapshot(all, accountKey, aliases)
+    }
+
+    fun getSnapshotForConfig(rawJson: String, config: JellyfinConfig): AccountFavoritesSnapshot {
+        val key = accountKey(config)
+        val aliases = accountKeyAliases(config).filterNot { it == key }
+        return getSnapshot(rawJson, key, aliases)
+    }
+
+    private fun resolveMergedSnapshot(
+        all: MutableMap<String, AccountFavoritesSnapshot>,
+        canonicalKey: String,
+        aliases: List<String>
+    ): AccountFavoritesSnapshot {
+        val candidateKeys = (listOf(canonicalKey) + aliases).distinct().filter { it.isNotBlank() }
+        val snapshots = candidateKeys.mapNotNull { key -> all[key]?.let { key to it } }
+        if (snapshots.isEmpty()) return AccountFavoritesSnapshot()
+        if (snapshots.size == 1 && snapshots.first().first == canonicalKey) {
+            return snapshots.first().second
+        }
+        val mergedTracks = LinkedHashMap<String, JellyfinTrack>()
+        val mergedPendingAdd = LinkedHashSet<String>()
+        val mergedPendingRemove = LinkedHashSet<String>()
+        val mergedConfirmed = LinkedHashSet<String>()
+        snapshots.forEach { (_, snap) ->
+            snap.savedTracks.forEach { t -> mergedTracks.putIfAbsent(t.id, t) }
+            mergedPendingAdd.addAll(snap.pendingAddIds)
+            mergedPendingRemove.addAll(snap.pendingRemoveIds)
+            mergedConfirmed.addAll(snap.serverConfirmedIds)
+        }
+        // Pending remove wins only if not pending add
+        mergedPendingRemove.removeAll(mergedPendingAdd)
+        val merged = AccountFavoritesSnapshot(
+            savedTracks = mergedTracks.values.filterNot { it.id in mergedPendingRemove },
+            pendingAddIds = mergedPendingAdd,
+            pendingRemoveIds = mergedPendingRemove,
+            serverConfirmedIds = mergedConfirmed
+        )
+        // Consolidate legacy aliases into canonical key in map
+        aliases.forEach { if (it != canonicalKey) all.remove(it) }
+        all[canonicalKey] = merged
+        return merged
     }
 
     fun recordToggle(
@@ -121,10 +186,11 @@ object LocalFavoritesStore {
         accountKey: String,
         track: JellyfinTrack,
         favorite: Boolean,
-        syncedToServer: Boolean
+        syncedToServer: Boolean,
+        aliases: List<String> = emptyList()
     ): String {
         val all = parseAll(rawJson)
-        val cur = all[accountKey] ?: AccountFavoritesSnapshot()
+        val cur = resolveMergedSnapshot(all, accountKey, aliases)
         val nextTracks = if (favorite) {
             listOf(track.copy(isFavorite = true)) + cur.savedTracks.filterNot { it.id == track.id }
         } else {
@@ -132,27 +198,42 @@ object LocalFavoritesStore {
         }
         val nextPendingAdd = cur.pendingAddIds.toMutableSet()
         val nextPendingRemove = cur.pendingRemoveIds.toMutableSet()
-        if (syncedToServer) {
-            nextPendingAdd.remove(track.id)
+        val nextConfirmed = cur.serverConfirmedIds.toMutableSet()
+        if (favorite) {
             nextPendingRemove.remove(track.id)
-        } else if (favorite) {
-            nextPendingAdd.add(track.id)
-            nextPendingRemove.remove(track.id)
+            if (syncedToServer) {
+                nextPendingAdd.remove(track.id)
+                // Do NOT add to serverConfirmed until fetchFavoriteTracks actually observes it,
+                // so a server query quirk can never silently wipe a newly-favorited song!
+            } else {
+                nextPendingAdd.add(track.id)
+            }
         } else {
-            nextPendingRemove.add(track.id)
             nextPendingAdd.remove(track.id)
+            nextConfirmed.remove(track.id)
+            if (syncedToServer) {
+                nextPendingRemove.remove(track.id)
+            } else {
+                nextPendingRemove.add(track.id)
+            }
         }
         all[accountKey] = AccountFavoritesSnapshot(
             savedTracks = nextTracks,
             pendingAddIds = nextPendingAdd,
-            pendingRemoveIds = nextPendingRemove
+            pendingRemoveIds = nextPendingRemove,
+            serverConfirmedIds = nextConfirmed
         )
         return encodeAll(all)
     }
 
-    fun markSynced(rawJson: String, accountKey: String, trackId: String): String {
+    fun markSynced(
+        rawJson: String,
+        accountKey: String,
+        trackId: String,
+        aliases: List<String> = emptyList()
+    ): String {
         val all = parseAll(rawJson)
-        val cur = all[accountKey] ?: return rawJson
+        val cur = resolveMergedSnapshot(all, accountKey, aliases)
         all[accountKey] = cur.copy(
             pendingAddIds = cur.pendingAddIds - trackId,
             pendingRemoveIds = cur.pendingRemoveIds - trackId
@@ -164,8 +245,11 @@ object LocalFavoritesStore {
      * Reconciles server favorites with durable local favorites & pending ops.
      * - When server fetch succeeds:
      *   - Drops tracks that are still pending removal locally.
-     *   - Keeps tracks that are still pending addition locally (prepended).
-     *   - Also keeps server-returned favorites (with fresh metadata/URLs).
+     *   - Keeps tracks that are still pending addition locally OR were liked locally in this app
+     *     and have not yet been observed in serverFavorites (preventing silent disappearance when
+     *     a Jellyfin server / proxy returns an empty or partial IsFavorite query!).
+     *   - Drops a track only if it was previously observed in serverFavorites (`serverConfirmedIds`)
+     *     and is now absent from serverFavorites (meaning it was genuinely unliked on another device).
      *   - Persists the merged result back into JSON so subsequent restarts stay consistent.
      * - When server fetch fails:
      *   - Never wipes local favorites; returns locally persisted tracks (minus pending removals).
@@ -175,38 +259,54 @@ object LocalFavoritesStore {
         accountKey: String,
         serverFavorites: List<JellyfinTrack>,
         serverFetchSucceeded: Boolean,
-        rebuildUrls: (JellyfinTrack) -> JellyfinTrack = { it }
+        rebuildUrls: (JellyfinTrack) -> JellyfinTrack = { it },
+        aliases: List<String> = emptyList()
     ): Pair<String, List<JellyfinTrack>> {
         val all = parseAll(rawJson)
-        val cur = all[accountKey] ?: AccountFavoritesSnapshot()
+        val cur = resolveMergedSnapshot(all, accountKey, aliases)
 
         val mergedList: List<JellyfinTrack> = if (serverFetchSucceeded) {
             val serverIds = serverFavorites.map { it.id }.toSet()
             val mergedMap = LinkedHashMap<String, JellyfinTrack>()
-            // 1. Keep any locally pending additions at the top
+            val remainingPendingAdd = LinkedHashSet<String>()
+
+            // 1. Preserve local favorites that are either explicitly pending add
+            //    OR have never yet been observed in fetchFavoriteTracks (unconfirmed local saves).
             cur.savedTracks
-                .filter { it.id in cur.pendingAddIds && it.id !in cur.pendingRemoveIds }
+                .filter { track ->
+                    track.id !in cur.pendingRemoveIds &&
+                        (track.id in cur.pendingAddIds || track.id !in cur.serverConfirmedIds)
+                }
                 .forEach { localTrack ->
                     val serverMatch = serverFavorites.firstOrNull { it.id == localTrack.id }
                     val resolved = serverMatch?.copy(isFavorite = true)
                         ?: rebuildUrls(localTrack).copy(isFavorite = true)
                     mergedMap[resolved.id] = resolved
+                    if (localTrack.id !in serverIds) {
+                        // Still missing from server's IsFavorite query: keep queued for retry
+                        remainingPendingAdd.add(localTrack.id)
+                    }
                 }
+
             // 2. Add all server favorites not pending removal
             serverFavorites
                 .filterNot { it.id in cur.pendingRemoveIds }
                 .forEach { track ->
                     mergedMap.putIfAbsent(track.id, track.copy(isFavorite = true))
                 }
-            // Any pendingAdd already present on server is now confirmed synced;
-            // any pendingRemove absent from server is also confirmed synced.
-            val remainingPendingAdd = cur.pendingAddIds.filterNot { it in serverIds }.toSet()
+
+            // Also keep any pendingAddIds whose metadata wasn't in savedTracks yet (defensive)
+            cur.pendingAddIds.filterNot { it in serverIds || it in cur.pendingRemoveIds }
+                .forEach { remainingPendingAdd.add(it) }
+
             val remainingPendingRemove = cur.pendingRemoveIds.filter { it in serverIds }.toSet()
+            val nextConfirmed = serverIds.filterNot { it in cur.pendingRemoveIds }.toSet()
             val finalList = mergedMap.values.toList()
             all[accountKey] = AccountFavoritesSnapshot(
                 savedTracks = finalList,
                 pendingAddIds = remainingPendingAdd,
-                pendingRemoveIds = remainingPendingRemove
+                pendingRemoveIds = remainingPendingRemove,
+                serverConfirmedIds = nextConfirmed
             )
             finalList
         } else {

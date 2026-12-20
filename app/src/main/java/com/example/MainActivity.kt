@@ -508,7 +508,7 @@ private fun NeonKtvAppContent(
                         voiceStatus = voiceStatus,
                         onSwitchVideoSubMode = { viewModel.switchVideoSubMode(it) },
                         onExitFullscreen = { viewModel.setStageFullscreen(false) },
-                        onTogglePlayPause = { viewModel.playerController.togglePlayPause() },
+                        onTogglePlayPause = { viewModel.toggleMusicOrActivePlayPause() },
                         onSkipNext = {
                             if (videoSubMode == VideoSubMode.KTV) viewModel.skipToNextSong()
                             else viewModel.playNextCinemaVideo()
@@ -554,7 +554,7 @@ private fun NeonKtvAppContent(
                         musicState = musicState,
                         playerState = playerState,
                         onExitFullscreen = { viewModel.setStageFullscreen(false) },
-                        onTogglePlayPause = { viewModel.playerController.togglePlayPause() },
+                        onTogglePlayPause = { viewModel.toggleMusicOrActivePlayPause() },
                         onPrevious = { viewModel.playPreviousMusicTrack() },
                         onNext = { viewModel.playNextMusicTrack() },
                         onCyclePlayMode = { viewModel.cycleMusicPlayMode() },
@@ -565,7 +565,14 @@ private fun NeonKtvAppContent(
                         onToggleFavorite = { viewModel.toggleTrackFavorite(it) },
                         onStartInstantMix = { viewModel.startInstantMix() },
                         onAddTrackToPlaylist = { pl, tr -> viewModel.addTrackToJellyfinPlaylist(pl, tr) },
-                        onCreatePlaylistAndAdd = { name, tr -> viewModel.createJellyfinPlaylist(name, tr) },
+                        onCreatePlaylistAndAdd = { req ->
+                            viewModel.createJellyfinPlaylist(
+                                name = req.name,
+                                initialTrack = req.initialTrack,
+                                isPublic = req.isPublic,
+                                overview = req.overview
+                            )
+                        },
                         onSelectSleepTimer = { viewModel.setMusicSleepTimer(it) },
                         onSelectPlaybackSpeed = { viewModel.setMusicPlaybackSpeed(it) },
                         playbackSchedule = settings.musicPlaybackSchedule,
@@ -899,7 +906,7 @@ private fun NeonKtvAppContent(
                             musicPlayMode = musicState.playMode,
                             voiceStatus = voiceStatus,
                             isWideScreen = isWideLayout,
-                            onTogglePlayPause = { viewModel.playerController.togglePlayPause() },
+                            onTogglePlayPause = { viewModel.toggleMusicOrActivePlayPause() },
                             onSkipPreviousOrReplay = {
                                 when {
                                     appMode == AppMode.MUSIC -> viewModel.playPreviousMusicTrack()
@@ -1150,7 +1157,14 @@ private fun NeonKtvAppContent(
             if (showCreatePlaylistDialog) {
                 CreatePlaylistDialog(
                     onDismiss = { showCreatePlaylistDialog = false },
-                    onConfirm = { name -> viewModel.createJellyfinPlaylist(name) }
+                    onConfirm = { req ->
+                        viewModel.createJellyfinPlaylist(
+                            name = req.name,
+                            initialTrack = req.initialTrack,
+                            isPublic = req.isPublic,
+                            overview = req.overview
+                        )
+                    }
                 )
             }
 
@@ -1160,7 +1174,14 @@ private fun NeonKtvAppContent(
                     playlists = musicState.playlists,
                     onDismiss = { addToPlaylistTargetTrack = null },
                     onSelectPlaylist = { playlist -> viewModel.addTrackToJellyfinPlaylist(playlist, targetTrack) },
-                    onCreateAndAdd = { name -> viewModel.createJellyfinPlaylist(name, targetTrack) }
+                    onCreateAndAdd = { req ->
+                        viewModel.createJellyfinPlaylist(
+                            name = req.name,
+                            initialTrack = targetTrack,
+                            isPublic = req.isPublic,
+                            overview = req.overview
+                        )
+                    }
                 )
             }
 
@@ -1254,12 +1275,6 @@ private fun NeonKtvAppContent(
                     },
                     onMusicLiveSearch = { q ->
                         viewModel.updateMusicSearchInput(q)
-                    },
-                    onSwitchMusicLibrary = { libId ->
-                        viewModel.switchSearchLibrary(libId)
-                    },
-                    onToggleMusicSearchScope = { all ->
-                        viewModel.setMusicSearchScopeAllLibraries(all)
                     },
                     onLoadMoreMusicSearchTracks = {
                         viewModel.loadMoreMusicSearchTracks()

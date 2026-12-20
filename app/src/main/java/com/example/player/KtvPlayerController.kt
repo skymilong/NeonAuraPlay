@@ -839,6 +839,22 @@ class KtvPlayerController(context: Context) {
         )
     }
 
+    /**
+     * Displays a previously saved paused position/duration for a restored library queue
+     * without loading or auto-playing ExoPlayer until the user manually taps Play.
+     */
+    fun setPausedSnapshotPosition(positionMs: Long, durationMs: Long) {
+        val safePos = positionMs.coerceAtLeast(0L)
+        val safeDur = durationMs.coerceAtLeast(safePos)
+        lastKnownPositionMs = safePos
+        _state.value = _state.value.copy(
+            isPlaying = false,
+            positionMs = safePos,
+            durationMs = safeDur,
+            playbackError = null
+        )
+    }
+
     fun togglePlayPause() {
         if (exoPlayer.isPlaying) {
             exoPlayer.pause()

@@ -13,6 +13,9 @@ import com.example.data.model.SubtitleCue
 import com.example.diagnostics.DiagCategory
 import com.example.diagnostics.KtvDiagnosticsLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -23,6 +26,21 @@ import org.json.JSONObject
 import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+
+class PlaylistPermissionException(message: String) : IllegalStateException(message)
+
+internal data class PlaylistAccessInfo(
+    val isPublic: Boolean,
+    val canEdit: Boolean,
+    val canDelete: Boolean,
+    val isOwnedByCurrentUser: Boolean,
+    val ownerName: String = ""
+)
+
+internal data class PlaylistShareEntry(
+    val userId: String,
+    val canEdit: Boolean
+)
 
 data class JellyfinAuthResult(
     val resolvedConfig: JellyfinConfig,
@@ -419,35 +437,144 @@ class JellyfinApiClient {
     }
 
     /**
-     * Fetches Jellyfin Playlists (歌单推荐 / 用户歌单).
+     * Fetches Jellyfin Playlists (我的歌单 + 共享歌单) along with Jellyfin 10.9/10.10+
+     * ownership & edit permissions via /Playlists/{id} so read-only shared playlists are
+     * separated from personal playlists and guarded against unauthorized edits.
      */
-    suspend fun fetchPlaylists(config: JellyfinConfig, limit: Int = 30): Result<List<JellyfinPlaylist>> = withContext(Dispatchers.IO) {
+    suspend fun fetchPlaylists(config: JellyfinConfig, limit: Int = 50): Result<List<JellyfinPlaylist>> = withContext(Dispatchers.IO) {
         runCatching {
             val resolved = ensureResolved(config)
             val base = normalizeBaseUrl(resolved.serverUrl)
             val url = "$base/Users/${resolved.userId}/Items?IncludeItemTypes=Playlist&Recursive=true" +
-                "&SortBy=DateCreated,SortName&SortOrder=Descending&Fields=PrimaryImageAspectRatio,ChildCount,Overview&Limit=$limit"
-            executeAuthedGetWithFallback(url, resolved.apiKey, "获取歌单失败") { body ->
+                "&SortBy=DateCreated,SortName&SortOrder=Descending&Fields=PrimaryImageAspectRatio,ChildCount,Overview,CanDelete&Limit=$limit"
+            val rawItems = executeAuthedGetWithFallback(url, resolved.apiKey, "获取歌单失败") { body ->
                 val items = JSONObject(body).optJSONArray("Items") ?: JSONArray()
                 buildList {
                     for (i in 0 until items.length()) {
                         val obj = items.optJSONObject(i) ?: continue
                         val id = obj.optString("Id")
                         if (id.isBlank()) continue
+                        add(obj)
+                    }
+                }
+            }
+
+            // Enrich each playlist with Jellyfin 10.9/10.10+ PlaylistDto access info in parallel
+            val enriched = coroutineScope {
+                rawItems.map { obj ->
+                    async {
+                        val id = obj.optString("Id")
                         val hasImg = obj.optJSONObject("ImageTags")?.has("Primary") == true
-                        add(
-                            JellyfinPlaylist(
-                                id = id,
-                                name = obj.optString("Name", "未命名歌单"),
-                                overview = obj.optString("Overview", "").trim(),
-                                imageUrl = if (hasImg) buildImageUrl(base, id, resolved.apiKey, maxWidth = 420) else null,
-                                songCount = obj.optInt("ChildCount", 0)
-                            )
+                        val itemCanDelete = if (obj.has("CanDelete")) obj.optBoolean("CanDelete") else null
+                        val itemExplicitOwner = obj.optString("UserId").takeIf { it.isNotBlank() }
+                        val access = fetchPlaylistAccessInfo(
+                            base = base,
+                            playlistId = id,
+                            currentUserId = resolved.userId,
+                            token = resolved.apiKey,
+                            itemCanDelete = itemCanDelete,
+                            itemOwnerUserId = itemExplicitOwner
                         )
+                        JellyfinPlaylist(
+                            id = id,
+                            name = obj.optString("Name", "未命名歌单"),
+                            overview = obj.optString("Overview", "").trim(),
+                            imageUrl = if (hasImg) buildImageUrl(base, id, resolved.apiKey, maxWidth = 420) else null,
+                            songCount = obj.optInt("ChildCount", 0),
+                            isPublic = access.isPublic,
+                            canEdit = access.canEdit,
+                            canDelete = access.canDelete,
+                            isOwnedByCurrentUser = access.isOwnedByCurrentUser,
+                            ownerName = access.ownerName
+                        )
+                    }
+                }.awaitAll()
+            }
+            val ownCount = enriched.count { !it.isSharedSection }
+            val sharedCount = enriched.count { it.isSharedSection }
+            KtvDiagnosticsLog.info(
+                DiagCategory.NETWORK,
+                "Jellyfin 歌单已加载：共 ${enriched.size} 个（我的歌单 $ownCount，共享歌单 $sharedCount）"
+            )
+            enriched
+        }
+    }
+
+    private fun fetchPlaylistAccessInfo(
+        base: String,
+        playlistId: String,
+        currentUserId: String,
+        token: String,
+        itemCanDelete: Boolean?,
+        itemOwnerUserId: String?
+    ): PlaylistAccessInfo {
+        val encodedId = URLEncoder.encode(playlistId, "UTF-8")
+        val encodedUser = URLEncoder.encode(currentUserId, "UTF-8")
+
+        var dtoForbidden = false
+        var dtoOpenAccess: Boolean? = null
+        var dtoOwnerId: String? = itemOwnerUserId
+        var dtoShares: List<PlaylistShareEntry> = emptyList()
+
+        runCatching {
+            val req = authedGet("$base/Playlists/$encodedId", token)
+            client.newCall(req).execute().use { resp ->
+                if (resp.code == 403) {
+                    dtoForbidden = true
+                } else if (resp.isSuccessful) {
+                    val json = JSONObject(resp.body?.string().orEmpty())
+                    if (json.has("OpenAccess")) {
+                        dtoOpenAccess = json.optBoolean("OpenAccess", false)
+                    }
+                    val ownerCandidate = json.optString("OwnerUserId")
+                        .ifBlank { json.optString("UserId") }
+                        .takeIf { it.isNotBlank() }
+                    if (ownerCandidate != null) dtoOwnerId = ownerCandidate
+                    val sharesArr = json.optJSONArray("Shares")
+                    if (sharesArr != null) {
+                        dtoShares = buildList {
+                            for (i in 0 until sharesArr.length()) {
+                                val s = sharesArr.optJSONObject(i) ?: continue
+                                val uid = s.optString("UserId").trim()
+                                if (uid.isNotEmpty()) {
+                                    add(PlaylistShareEntry(userId = uid, canEdit = s.optBoolean("CanEdit", false)))
+                                }
+                            }
+                        }
                     }
                 }
             }
         }
+
+        // Optional direct user permission check on Jellyfin 10.9/10.10+
+        var directUserCanEdit: Boolean? = null
+        var directUserForbidden = false
+        if (!dtoForbidden && dtoShares.none { normalizeUuid(it.userId) == normalizeUuid(currentUserId) }) {
+            runCatching {
+                val permReq = authedGet("$base/Playlists/$encodedId/Users/$encodedUser", token)
+                client.newCall(permReq).execute().use { resp ->
+                    if (resp.code == 403 || resp.code == 404) {
+                        directUserForbidden = (resp.code == 403)
+                    } else if (resp.isSuccessful) {
+                        val json = JSONObject(resp.body?.string().orEmpty())
+                        if (json.has("CanEdit")) {
+                            directUserCanEdit = json.optBoolean("CanEdit", false)
+                        }
+                    }
+                }
+            }
+        }
+
+        return resolvePlaylistPermissions(
+            currentUserId = currentUserId,
+            itemCanDelete = itemCanDelete,
+            dtoForbidden = dtoForbidden,
+            dtoOpenAccess = dtoOpenAccess,
+            dtoOwnerUserId = dtoOwnerId,
+            dtoShares = dtoShares,
+            directUserCanEdit = directUserCanEdit,
+            directUserForbidden = directUserForbidden
+        )
     }
 
     suspend fun fetchPlaylistTracks(config: JellyfinConfig, playlistId: String): Result<List<JellyfinTrack>> =
@@ -478,15 +605,19 @@ class JellyfinApiClient {
     }
 
     /**
-     * Creates a new audio playlist on Jellyfin via POST /Playlists.
+     * Creates a new audio playlist on Jellyfin via POST /Playlists with configurable
+     * privacy (IsPublic / OpenAccess) and optional overview/description.
      */
     suspend fun createPlaylist(
         config: JellyfinConfig,
         name: String,
-        initialTrackIds: List<String> = emptyList()
+        initialTrackIds: List<String> = emptyList(),
+        isPublic: Boolean = false,
+        overview: String = ""
     ): Result<JellyfinPlaylist> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanName = name.trim()
+            val cleanOverview = overview.trim()
             require(cleanName.isNotEmpty()) { "歌单名称不能为空" }
             val resolved = ensureResolved(config)
             val base = normalizeBaseUrl(resolved.serverUrl)
@@ -495,7 +626,7 @@ class JellyfinApiClient {
                 put("Name", cleanName)
                 put("UserId", resolved.userId)
                 put("MediaType", "Audio")
-                put("IsPublic", true)
+                put("IsPublic", isPublic)
                 if (initialTrackIds.isNotEmpty()) {
                     put("Ids", JSONArray(initialTrackIds))
                 }
@@ -513,7 +644,8 @@ class JellyfinApiClient {
                 val params = mutableListOf(
                     "Name=${URLEncoder.encode(cleanName, "UTF-8")}",
                     "UserId=${URLEncoder.encode(resolved.userId, "UTF-8")}",
-                    "MediaType=Audio"
+                    "MediaType=Audio",
+                    "IsPublic=$isPublic"
                 )
                 if (initialTrackIds.isNotEmpty()) {
                     params.add("Ids=${URLEncoder.encode(initialTrackIds.joinToString(","), "UTF-8")}")
@@ -529,13 +661,40 @@ class JellyfinApiClient {
             }
 
             val parsedId = runCatching { JSONObject(createdId).optString("Id") }.getOrNull().orEmpty()
-            KtvDiagnosticsLog.info(DiagCategory.NETWORK, "Jellyfin 已创建歌单「$cleanName」(id=$parsedId, 初始曲目=${initialTrackIds.size})")
+            // Best-effort sync of optional Overview description without breaking creation
+            if (cleanOverview.isNotBlank() && parsedId.isNotBlank()) {
+                runCatching {
+                    val encodedId = URLEncoder.encode(parsedId, "UTF-8")
+                    val itemBody = executeAuthedGetWithFallback(
+                        "$base/Users/${resolved.userId}/Items/$encodedId",
+                        resolved.apiKey,
+                        "读取新建歌单详情"
+                    ) { it }
+                    val itemJson = JSONObject(itemBody)
+                    itemJson.put("Overview", cleanOverview)
+                    executePlaylistWrite(
+                        url = "$base/Items/$encodedId",
+                        method = "POST",
+                        token = resolved.apiKey,
+                        body = itemJson.toString().toRequestBody(jsonMediaType),
+                        actionLabel = "更新歌单简介"
+                    )
+                }
+            }
+            KtvDiagnosticsLog.info(
+                DiagCategory.NETWORK,
+                "Jellyfin 已创建歌单「$cleanName」(id=$parsedId, isPublic=$isPublic, 初始曲目=${initialTrackIds.size})"
+            )
             JellyfinPlaylist(
                 id = parsedId.ifBlank { "pl_${System.currentTimeMillis()}" },
                 name = cleanName,
-                overview = "",
+                overview = cleanOverview,
                 imageUrl = null,
-                songCount = initialTrackIds.size
+                songCount = initialTrackIds.size,
+                isPublic = isPublic,
+                canEdit = true,
+                canDelete = true,
+                isOwnedByCurrentUser = true
             )
         }
     }
@@ -631,10 +790,18 @@ class JellyfinApiClient {
         client.newCall(buildReq(url)).execute().use { resp ->
             val respBody = resp.body?.string().orEmpty()
             if (resp.isSuccessful) return@runCatching respBody
+            if (resp.code == 403) {
+                KtvDiagnosticsLog.warn(DiagCategory.NETWORK, "Jellyfin $actionLabel 权限不足 (HTTP 403): ${respBody.take(120)}")
+                throw PlaylistPermissionException("没有该歌单的编辑权限（可能为他人共享的只读歌单）")
+            }
             if (resp.code == 401) {
                 client.newCall(buildReq(appendApiKeyQuery(url, token))).execute().use { retryResp ->
                     val retryBody = retryResp.body?.string().orEmpty()
                     if (retryResp.isSuccessful) return@runCatching retryBody
+                    if (retryResp.code == 403) {
+                        KtvDiagnosticsLog.warn(DiagCategory.NETWORK, "Jellyfin $actionLabel 权限不足 (HTTP 403): ${retryBody.take(120)}")
+                        throw PlaylistPermissionException("没有该歌单的编辑权限（可能为他人共享的只读歌单）")
+                    }
                     val detail = retryBody.take(120).ifBlank { "HTTP ${retryResp.code}" }
                     KtvDiagnosticsLog.warn(DiagCategory.NETWORK, "Jellyfin $actionLabel 失败 (HTTP ${retryResp.code}): $detail")
                     error("$actionLabel 失败 (HTTP ${retryResp.code})")
@@ -642,6 +809,9 @@ class JellyfinApiClient {
             }
             val detail = respBody.take(120).ifBlank { "HTTP ${resp.code}" }
             KtvDiagnosticsLog.warn(DiagCategory.NETWORK, "Jellyfin $actionLabel 失败 (HTTP ${resp.code}): $detail")
+            if (respBody.contains("permission", ignoreCase = true) || respBody.contains("forbidden", ignoreCase = true) || respBody.contains("unauthorized", ignoreCase = true)) {
+                throw PlaylistPermissionException("没有该歌单的编辑权限（可能为他人共享的只读歌单）")
+            }
             error("$actionLabel 失败 (HTTP ${resp.code})")
         }
     }
@@ -803,7 +973,6 @@ class JellyfinApiClient {
             val primaryList = primaryRes.getOrNull()
             if (!primaryList.isNullOrEmpty()) return@runCatching primaryList
 
-            // Fallback for Jellyfin 10.10+ root /Items?UserId=...&IsFavorite=true endpoint
             val modernRes = runCatching {
                 executeAuthedGetWithFallback(
                     "$base/Items?UserId=$encodedUser&$modernQuery",
@@ -814,7 +983,33 @@ class JellyfinApiClient {
                     parseTrackList(items, base, resolved.apiKey).map { it.copy(isFavorite = true) }
                 }
             }
-            modernRes.getOrNull()?.let { return@runCatching it }
+            val modernList = modernRes.getOrNull()
+            if (!modernList.isNullOrEmpty()) return@runCatching modernList
+
+            // Third fallback: MediaTypes=Audio without IncludeItemTypes (handles servers with custom audio subtypes)
+            val mediaTypeParams = mutableListOf(
+                "MediaTypes=Audio",
+                "Recursive=true",
+                "EnableUserData=true",
+                "Filters=IsFavorite",
+                "SortBy=SortName",
+                "SortOrder=Ascending",
+                "Fields=RunTimeTicks,AlbumId,Artists,Container,HasLyrics,UserData,Overview",
+                "Limit=$limit"
+            )
+            if (!parentId.isNullOrBlank()) mediaTypeParams.add("ParentId=${URLEncoder.encode(parentId, "UTF-8")}")
+            val mediaTypeRes = runCatching {
+                executeAuthedGetWithFallback(
+                    "$base/Users/$encodedUser/Items?${mediaTypeParams.joinToString("&")}",
+                    resolved.apiKey,
+                    "获取我喜欢的音频失败"
+                ) { body ->
+                    val items = JSONObject(body).optJSONArray("Items") ?: JSONArray()
+                    parseTrackList(items, base, resolved.apiKey).map { it.copy(isFavorite = true) }
+                }
+            }
+            mediaTypeRes.getOrNull()?.let { if (it.isNotEmpty()) return@runCatching it }
+            modernList?.let { return@runCatching it }
             primaryRes.getOrThrow()
         }
     }
@@ -841,8 +1036,8 @@ class JellyfinApiClient {
 
     /**
      * Marks or unmarks an item as Favorite on the Jellyfin server.
-     * Tries universal /Users/{userId}/FavoriteItems/{itemId}, Jellyfin 10.9+ /UserFavoriteItems/{itemId},
-     * and Jellyfin 10.10+ POST /UserItems/{itemId}/UserData, strictly rejecting HTML/SPA proxy fallbacks
+     * Tries Jellyfin 10.9/10.10+ /UserFavoriteItems/{itemId}, legacy /Users/{userId}/FavoriteItems/{itemId},
+     * and /UserItems/{itemId}/UserData, strictly rejecting HTML/SPA proxy fallbacks
      * and verifying persisted state on the server.
      */
     suspend fun setItemFavorite(
@@ -857,8 +1052,8 @@ class JellyfinApiClient {
             val encodedUser = URLEncoder.encode(resolved.userId, "UTF-8")
 
             val favoriteEndpoints = listOf(
-                "$base/Users/$encodedUser/FavoriteItems/$encodedId",
                 "$base/UserFavoriteItems/$encodedId?userId=$encodedUser",
+                "$base/Users/$encodedUser/FavoriteItems/$encodedId",
                 "$base/UserFavoriteItems/$encodedId"
             )
 
@@ -944,12 +1139,13 @@ class JellyfinApiClient {
                     return serverVal
                 }
             }
-            // HTTP 204 or JSON without explicit IsFavorite field: read back to verify persistence
+            // HTTP 204 or JSON without explicit IsFavorite field: MUST verify readback on server
             val readBack = verifyReadBack()
-            if (readBack != null && readBack != favorite) {
+                ?: error("服务端未返回收藏确认状态，无法校验持久化结果 (HTTP $code)")
+            if (readBack != favorite) {
                 error("服务端校验状态未生效(当前=$readBack, 期望=$favorite)")
             }
-            return readBack ?: favorite
+            return readBack
         }
 
         client.newCall(buildReq(url)).execute().use { resp ->
@@ -993,12 +1189,25 @@ class JellyfinApiClient {
         }.getOrNull()
         if (userDataVal != null) return userDataVal
 
-        // 2. Universal /Users/{userId}/Items/{itemId}
-        return runCatching {
+        // 2. Universal /Users/{userId}/Items/{itemId}?EnableUserData=true&Fields=UserData
+        val legacyItemVal = runCatching {
             executeAuthedGetWithFallback(
-                "$base/Users/$encodedUser/Items/$encodedId",
+                "$base/Users/$encodedUser/Items/$encodedId?EnableUserData=true&Fields=UserData",
                 token,
                 "校验条目收藏状态失败"
+            ) { body ->
+                val userData = JSONObject(body).optJSONObject("UserData")
+                if (userData != null && userData.has("IsFavorite")) userData.optBoolean("IsFavorite") else null
+            }
+        }.getOrNull()
+        if (legacyItemVal != null) return legacyItemVal
+
+        // 3. Jellyfin 10.10+ /Items/{itemId}?userId=...&EnableUserData=true&Fields=UserData
+        return runCatching {
+            executeAuthedGetWithFallback(
+                "$base/Items/$encodedId?userId=$encodedUser&EnableUserData=true&Fields=UserData",
+                token,
+                "校验条目收藏状态失败(10.10+)"
             ) { body ->
                 val userData = JSONObject(body).optJSONObject("UserData")
                 if (userData != null && userData.has("IsFavorite")) userData.optBoolean("IsFavorite") else null
@@ -1890,5 +2099,65 @@ class JellyfinApiClient {
     private suspend fun ensureResolved(config: JellyfinConfig): JellyfinConfig {
         if (config.apiKey.isNotBlank() && config.userId.isNotBlank()) return config
         return authenticateAndTest(config).getOrThrow().resolvedConfig
+    }
+
+    companion object {
+        internal fun normalizeUuid(raw: String?): String =
+            raw.orEmpty().trim().replace("-", "").lowercase()
+
+        /**
+         * Pure, unit-testable resolver for Jellyfin 10.9/10.10+ playlist ownership & edit permissions.
+         */
+        internal fun resolvePlaylistPermissions(
+            currentUserId: String,
+            itemCanDelete: Boolean?,
+            dtoForbidden: Boolean,
+            dtoOpenAccess: Boolean?,
+            dtoOwnerUserId: String?,
+            dtoShares: List<PlaylistShareEntry>,
+            directUserCanEdit: Boolean?,
+            directUserForbidden: Boolean
+        ): PlaylistAccessInfo {
+            val myId = normalizeUuid(currentUserId)
+            if (dtoForbidden) {
+                return PlaylistAccessInfo(
+                    isPublic = true,
+                    canEdit = false,
+                    canDelete = false,
+                    isOwnedByCurrentUser = false
+                )
+            }
+            val openAccess = dtoOpenAccess == true
+            val myShare = dtoShares.firstOrNull { normalizeUuid(it.userId) == myId }
+            val ownerNorm = normalizeUuid(dtoOwnerUserId)
+
+            val isOwner = when {
+                ownerNorm.isNotEmpty() -> ownerNorm == myId
+                itemCanDelete == false -> false
+                directUserForbidden -> false
+                myShare != null && !myShare.canEdit -> false
+                directUserCanEdit == false -> false
+                openAccess && myShare == null && directUserCanEdit == null && itemCanDelete != true -> false
+                else -> true
+            }
+
+            val canEdit = when {
+                isOwner -> true
+                myShare != null -> myShare.canEdit
+                directUserCanEdit != null -> directUserCanEdit
+                directUserForbidden -> false
+                openAccess -> false
+                else -> itemCanDelete == true
+            }
+
+            val canDelete = if (itemCanDelete != null) itemCanDelete else isOwner
+            val isPublic = openAccess || !isOwner
+            return PlaylistAccessInfo(
+                isPublic = isPublic,
+                canEdit = canEdit,
+                canDelete = canDelete,
+                isOwnedByCurrentUser = isOwner
+            )
+        }
     }
 }

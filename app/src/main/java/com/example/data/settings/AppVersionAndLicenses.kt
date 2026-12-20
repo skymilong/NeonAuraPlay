@@ -102,6 +102,17 @@ object AppVersionCatalog {
     fun buildHistory(currentVersionName: String = BuildConfig.VERSION_NAME): List<AppReleaseEntry> = listOf(
         AppReleaseEntry(
             versionName = "v$currentVersionName",
+            title = "独立媒体库队列、歌单权限分区与喜欢持久化彻底修复",
+            highlights = listOf(
+                "【新特性】音乐库与有声书库播放队列独立隔离：切换媒体库自动暂停播放并保存当前队列与进度，切回后保持暂停等待手动续播",
+                "【新特性】搜索页移除跨库切换栏与混排逻辑，严格按当前所选媒体库范围精准检索",
+                "【新特性】新建歌单支持选择「私有歌单 / 共享歌单」权限与可选歌单简介",
+                "【新特性】「我的歌单」与「共享歌单」在发现页、媒体库与加入歌单弹窗分区展示，对只读共享歌单自动禁用删除并给出明确权限提示",
+                "【修复】彻底修复「喜欢歌曲」在搜索页、重启与服务端同步后无法持久化的问题（同步刷新搜索/有声书状态、严格服务端回读校验、未确认前防误删合并与账号键平滑迁移）"
+            )
+        ),
+        AppReleaseEntry(
+            versionName = "v1.0.5",
             title = "个性化渐变视觉微调、服务登录体验统一与内置更新源",
             highlights = listOf(
                 "【新特性】外观设置新增「个性化视觉微调」：支持纯色 / 线性渐变 / 氛围光晕 / 极光双辉背景、主色调（自动保底对比度）、圆角、描边与卡片通透度安全调节及实时预览",

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Refresh
@@ -380,8 +381,10 @@ fun MusicDiscoverScreen(
             }
         }
 
-        // 4. Recommended Playlists (Jellyfin Playlists)
-        // 4. Jellyfin Playlists (Always accessible with "+ 新建歌单")
+        // 4. Personal Playlists ("我的歌单") & Shared Playlists ("共享歌单" below)
+        val myPlaylists = musicState.playlists.filterNot { it.isSharedSection }
+        val sharedPlaylists = musicState.playlists.filter { it.isSharedSection }
+
         item(key = "playlists_header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -390,7 +393,7 @@ fun MusicDiscoverScreen(
             ) {
                 SectionHeaderRow(
                     title = "我的歌单",
-                    subtitle = "${musicState.playlists.size} 个 Jellyfin 歌单"
+                    subtitle = "${myPlaylists.size} 个私有歌单"
                 )
                 OutlinedButton(
                     onClick = onCreatePlaylist,
@@ -404,7 +407,7 @@ fun MusicDiscoverScreen(
                 }
             }
         }
-        if (musicState.playlists.isEmpty()) {
+        if (myPlaylists.isEmpty()) {
             item(key = "playlists_empty") {
                 Row(
                     modifier = Modifier
@@ -419,7 +422,7 @@ fun MusicDiscoverScreen(
                 ) {
                     Icon(Icons.Default.QueueMusic, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(22.dp))
                     Text(
-                        text = "还没有 Jellyfin 歌单，点击创建并同步到服务器",
+                        text = "还没有私有歌单，点击创建并同步到 Jellyfin 服务器",
                         style = MaterialTheme.typography.bodySmall,
                         color = tokens.textSecondary
                     )
@@ -428,40 +431,30 @@ fun MusicDiscoverScreen(
         } else {
             item(key = "playlists_row") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(musicState.playlists, key = { "pl_${it.id}" }) { playlist ->
-                        Column(
-                            modifier = Modifier
-                                .width(132.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onOpenPlaylist(playlist) }
-                                .testTag("discover_playlist_${playlist.id}")
-                        ) {
-                            Box {
-                                AlbumArtThumb(imageUrl = playlist.imageUrl, sizeDp = 132, cornerDp = 12)
-                                if (playlist.songCount > 0) {
-                                    Text(
-                                        text = "${playlist.songCount} 首",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White,
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(6.dp)
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(Color.Black.copy(alpha = 0.56f))
-                                            .padding(horizontal = 7.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = playlist.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = tokens.textPrimary,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                    items(myPlaylists, key = { "pl_${it.id}" }) { playlist ->
+                        DiscoverPlaylistCard(
+                            playlist = playlist,
+                            onClick = { onOpenPlaylist(playlist) }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (sharedPlaylists.isNotEmpty()) {
+            item(key = "shared_playlists_header") {
+                SectionHeaderRow(
+                    title = "共享歌单",
+                    subtitle = "${sharedPlaylists.size} 个服务器共享歌单"
+                )
+            }
+            item(key = "shared_playlists_row") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(sharedPlaylists, key = { "spl_${it.id}" }) { playlist ->
+                        DiscoverPlaylistCard(
+                            playlist = playlist,
+                            onClick = { onOpenPlaylist(playlist) }
+                        )
                     }
                 }
             }
@@ -719,3 +712,90 @@ private fun SectionHeaderRow(
         )
     }
 }
+
+@Composable
+private fun DiscoverPlaylistCard(
+    playlist: JellyfinPlaylist,
+    onClick: () -> Unit
+) {
+    val tokens = KtvTheme.tokens
+    Column(
+        modifier = Modifier
+            .width(126.dp)
+            .clip(RoundedCornerShape(tokens.cardCorner))
+            .background(tokens.surface)
+            .border(tokens.borderWidth, tokens.border, RoundedCornerShape(tokens.cardCorner))
+            .clickable(onClick = onClick)
+            .padding(8.dp)
+            .testTag("discover_playlist_${playlist.id}")
+    ) {
+        Box(modifier = Modifier.size(110.dp)) {
+            AlbumArtThumb(imageUrl = playlist.imageUrl, sizeDp = 110, cornerDp = 10)
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color.Black.copy(alpha = 0.62f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+            ) {
+                Text(
+                    text = "${playlist.songCount} 首",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+            if (playlist.isSharedSection) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (!playlist.canEdit) {
+                        tokens.error.copy(alpha = 0.88f)
+                    } else {
+                        tokens.secondary.copy(alpha = 0.88f)
+                    },
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        if (!playlist.canEdit) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = "只读歌单",
+                                tint = Color.White,
+                                modifier = Modifier.size(10.dp)
+                            )
+                        }
+                        Text(
+                            text = if (!playlist.canEdit) "只读" else if (playlist.isOwnedByCurrentUser) "我共享的" else "可编辑",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(7.dp))
+        Text(
+            text = playlist.name,
+            style = MaterialTheme.typography.titleSmall,
+            color = tokens.textPrimary,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = playlist.visibilityLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (!playlist.canEdit) tokens.error else tokens.textSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+

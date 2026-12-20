@@ -27,9 +27,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Speed
@@ -67,6 +70,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.model.CreatePlaylistRequest
 import com.example.data.model.JellyfinPlaylist
 import com.example.data.model.JellyfinTrack
 import com.example.data.model.MusicPlaybackSchedule
@@ -180,15 +184,17 @@ fun formatPlaybackSpeedLabel(speed: Float): String {
 fun CreatePlaylistDialog(
     initialTrack: JellyfinTrack? = null,
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
+    onConfirm: (CreatePlaylistRequest) -> Unit
 ) {
     val tokens = KtvTheme.tokens
     var name by remember { mutableStateOf("") }
+    var overview by remember { mutableStateOf("") }
+    var isPublic by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
 
     MusicModalDialogShell(
         title = "新建 Jellyfin 歌单",
-        icon = Icons.Default.QueueMusic,
+        icon = Icons.AutoMirrored.Filled.QueueMusic,
         accent = tokens.accent,
         onDismiss = onDismiss,
         footer = {
@@ -205,7 +211,14 @@ fun CreatePlaylistDialog(
                         if (trimmed.isEmpty()) {
                             error = "请输入歌单名称"
                         } else {
-                            onConfirm(trimmed)
+                            onConfirm(
+                                CreatePlaylistRequest(
+                                    name = trimmed,
+                                    isPublic = isPublic,
+                                    overview = overview.trim(),
+                                    initialTrack = initialTrack
+                                )
+                            )
                             onDismiss()
                         }
                     },
@@ -232,7 +245,7 @@ fun CreatePlaylistDialog(
                 error = null
             },
             label = { Text("歌单名称（同步至 Jellyfin）") },
-            placeholder = { Text("如：通勤精选 / 睡前听书") },
+            placeholder = { Text("如：通勤精选 / 深夜单曲") },
             singleLine = true,
             isError = error != null,
             supportingText = error?.let { msg -> { Text(msg) } },
@@ -240,6 +253,122 @@ fun CreatePlaylistDialog(
                 .fillMaxWidth()
                 .testTag("create_playlist_name_input")
         )
+        Spacer(Modifier.height(10.dp))
+        PlaylistVisibilitySelector(
+            isPublic = isPublic,
+            onChange = { isPublic = it },
+            palette = remember(tokens) { MusicOverlayPalette.fromAppTheme(tokens) }
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = overview,
+            onValueChange = { overview = it.take(120) },
+            label = { Text("歌单简介（可选）") },
+            placeholder = { Text("记录歌单主题、心情或场景...") },
+            maxLines = 2,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("create_playlist_overview_input")
+        )
+    }
+}
+
+@Composable
+private fun PlaylistVisibilitySelector(
+    isPublic: Boolean,
+    onChange: (Boolean) -> Unit,
+    palette: MusicOverlayPalette
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "访问与共享权限",
+            style = MaterialTheme.typography.labelMedium,
+            color = palette.textSecondary,
+            fontWeight = FontWeight.SemiBold
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                onClick = { onChange(false) },
+                shape = RoundedCornerShape(12.dp),
+                color = if (!isPublic) palette.cardBgSelected else palette.cardBg,
+                border = BorderStroke(1.dp, if (!isPublic) palette.borderSelected else palette.border),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("playlist_visibility_private")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = if (!isPublic) palette.accent else palette.textSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "私有歌单",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (!isPublic) palette.accent else palette.textPrimary
+                        )
+                    }
+                    Text(
+                        text = "仅自己可见与编辑",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Surface(
+                onClick = { onChange(true) },
+                shape = RoundedCornerShape(12.dp),
+                color = if (isPublic) palette.cardBgSelected else palette.cardBg,
+                border = BorderStroke(1.dp, if (isPublic) palette.borderSelected else palette.border),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("playlist_visibility_shared")
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Group,
+                            contentDescription = null,
+                            tint = if (isPublic) palette.accent else palette.textSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "共享歌单",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isPublic) palette.accent else palette.textPrimary
+                        )
+                    }
+                    Text(
+                        text = "同服用户可见（他人只读）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -249,7 +378,7 @@ fun AddToPlaylistDialog(
     playlists: List<JellyfinPlaylist>,
     onDismiss: () -> Unit,
     onSelectPlaylist: (JellyfinPlaylist) -> Unit,
-    onCreateAndAdd: (String) -> Unit
+    onCreateAndAdd: (CreatePlaylistRequest) -> Unit
 ) {
     val tokens = KtvTheme.tokens
     val palette = remember(tokens) { MusicOverlayPalette.fromAppTheme(tokens) }
@@ -265,12 +394,14 @@ fun AddToPlaylistDialog(
             track = track,
             playlists = playlists,
             palette = palette,
-            onSelectPlaylist = {
-                onSelectPlaylist(it)
-                onDismiss()
+            onSelectPlaylist = { pl ->
+                onSelectPlaylist(pl)
+                if (pl.canEdit) {
+                    onDismiss()
+                }
             },
-            onCreateAndAdd = {
-                onCreateAndAdd(it)
+            onCreateAndAdd = { req ->
+                onCreateAndAdd(req)
                 onDismiss()
             }
         )
@@ -280,6 +411,8 @@ fun AddToPlaylistDialog(
 /**
  * Reusable Add-to-Playlist body used by BOTH the fullscreen frosted glass bottom sheet
  * and the library/discover theme-following modal dialog.
+ * Groups personal playlists ("我的歌单") above shared playlists ("共享歌单"),
+ * and clearly guards read-only shared playlists with inline permission notices.
  */
 @Composable
 fun AddToPlaylistContent(
@@ -287,12 +420,18 @@ fun AddToPlaylistContent(
     playlists: List<JellyfinPlaylist>,
     palette: MusicOverlayPalette,
     onSelectPlaylist: (JellyfinPlaylist) -> Unit,
-    onCreateAndAdd: (String) -> Unit,
+    onCreateAndAdd: (CreatePlaylistRequest) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var creatingNew by remember { mutableStateOf(false) }
     var newName by remember { mutableStateOf("") }
+    var newOverview by remember { mutableStateOf("") }
+    var newIsPublic by remember { mutableStateOf(false) }
     var nameError by remember { mutableStateOf<String?>(null) }
+    var permissionNotice by remember { mutableStateOf<String?>(null) }
+
+    val myPlaylists = remember(playlists) { playlists.filterNot { it.isSharedSection } }
+    val sharedPlaylists = remember(playlists) { playlists.filter { it.isSharedSection } }
 
     Column(modifier = modifier.fillMaxWidth()) {
         Text(
@@ -329,7 +468,7 @@ fun AddToPlaylistContent(
                     nameError = null
                 },
                 label = { Text("新歌单名称") },
-                placeholder = { Text("如：深夜循环 / 睡前听书") },
+                placeholder = { Text("如：深夜循环 / 通勤歌单") },
                 singleLine = true,
                 isError = nameError != null,
                 supportingText = nameError?.let { msg -> { Text(msg) } },
@@ -338,6 +477,25 @@ fun AddToPlaylistContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("add_to_playlist_new_name_input")
+            )
+            Spacer(Modifier.height(10.dp))
+            PlaylistVisibilitySelector(
+                isPublic = newIsPublic,
+                onChange = { newIsPublic = it },
+                palette = palette
+            )
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = newOverview,
+                onValueChange = { newOverview = it.take(120) },
+                label = { Text("歌单简介（可选）") },
+                placeholder = { Text("可选填写描述...") },
+                maxLines = 2,
+                colors = fieldColors,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("add_to_playlist_new_overview_input")
             )
             Spacer(Modifier.height(10.dp))
             Row(
@@ -354,7 +512,14 @@ fun AddToPlaylistContent(
                         if (trimmed.isEmpty()) {
                             nameError = "请输入歌单名称"
                         } else {
-                            onCreateAndAdd(trimmed)
+                            onCreateAndAdd(
+                                CreatePlaylistRequest(
+                                    name = trimmed,
+                                    isPublic = newIsPublic,
+                                    overview = newOverview.trim(),
+                                    initialTrack = track
+                                )
+                            )
                         }
                     },
                     colors = ButtonDefaults.buttonColors(
@@ -392,6 +557,28 @@ fun AddToPlaylistContent(
                 }
             }
 
+            if (!permissionNotice.isNullOrBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFFEF5350).copy(alpha = 0.14f))
+                        .border(0.8.dp, Color(0xFFEF5350).copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .testTag("add_to_playlist_permission_notice"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(Icons.Default.Info, contentDescription = null, tint = Color(0xFFEF5350), modifier = Modifier.size(16.dp))
+                    Text(
+                        text = permissionNotice!!,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textPrimary
+                    )
+                }
+            }
+
             Spacer(Modifier.height(10.dp))
 
             if (playlists.isEmpty()) {
@@ -406,39 +593,116 @@ fun AddToPlaylistContent(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    playlists.forEach { pl ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(palette.cardBg)
-                                .border(0.8.dp, palette.border, RoundedCornerShape(14.dp))
-                                .clickable { onSelectPlaylist(pl) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                                .testTag("add_to_playlist_item_${pl.id}"),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AlbumArtThumb(imageUrl = pl.imageUrl, sizeDp = 42, cornerDp = 9)
-                            Spacer(Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = pl.name,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = palette.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "${pl.songCount} 首曲目",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textSecondary
-                                )
-                            }
+                    if (myPlaylists.isNotEmpty()) {
+                        Text(
+                            text = "我的歌单 (${myPlaylists.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textSecondary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        myPlaylists.forEach { pl ->
+                            AddToPlaylistOptionRow(
+                                playlist = pl,
+                                palette = palette,
+                                onClick = {
+                                    permissionNotice = null
+                                    onSelectPlaylist(pl)
+                                }
+                            )
+                        }
+                    }
+
+                    if (sharedPlaylists.isNotEmpty()) {
+                        if (myPlaylists.isNotEmpty()) {
+                            Spacer(Modifier.height(4.dp))
+                        }
+                        Text(
+                            text = "共享歌单 (${sharedPlaylists.size})",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textSecondary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        sharedPlaylists.forEach { pl ->
+                            AddToPlaylistOptionRow(
+                                playlist = pl,
+                                palette = palette,
+                                onClick = {
+                                    if (!pl.canEdit) {
+                                        permissionNotice = "「${pl.name}」为他人共享的只读歌单，当前账号无编辑权限，无法添加歌曲"
+                                        onSelectPlaylist(pl)
+                                    } else {
+                                        permissionNotice = null
+                                        onSelectPlaylist(pl)
+                                    }
+                                }
+                            )
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun AddToPlaylistOptionRow(
+    playlist: JellyfinPlaylist,
+    palette: MusicOverlayPalette,
+    onClick: () -> Unit
+) {
+    val editable = playlist.canEdit
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (editable) palette.cardBg else palette.cardBg.copy(alpha = 0.55f))
+            .border(0.8.dp, palette.border, RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("add_to_playlist_item_${playlist.id}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AlbumArtThumb(imageUrl = playlist.imageUrl, sizeDp = 42, cornerDp = 9)
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = playlist.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = if (editable) palette.textPrimary else palette.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Text(
+                    text = playlist.visibilityLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (editable) palette.accent else palette.textMuted,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (editable) palette.cardBgSelected else palette.tabTrackBg)
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+            Text(
+                text = if (editable) {
+                    "${playlist.songCount} 首曲目"
+                } else {
+                    "${playlist.songCount} 首曲目 · 无编辑权限"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textSecondary
+            )
+        }
+        Icon(
+            imageVector = if (editable) Icons.Default.Add else Icons.Default.Lock,
+            contentDescription = if (editable) "加入此歌单" else "只读歌单无编辑权限",
+            tint = if (editable) palette.accent else palette.textMuted,
+            modifier = Modifier.size(18.dp)
+        )
     }
 }
 

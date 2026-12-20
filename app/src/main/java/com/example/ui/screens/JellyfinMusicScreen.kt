@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
@@ -332,6 +333,12 @@ fun JellyfinMusicScreen(
                         it.name.contains(q, ignoreCase = true) || it.overview.contains(q, ignoreCase = true)
                     }
                 }
+                val myPlaylists = remember(filteredPlaylists) {
+                    filteredPlaylists.filterNot { it.isSharedSection }
+                }
+                val sharedPlaylists = remember(filteredPlaylists) {
+                    filteredPlaylists.filter { it.isSharedSection }
+                }
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(bottom = 16.dp),
@@ -347,9 +354,10 @@ fun JellyfinMusicScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "我的 Jellyfin 歌单 (${filteredPlaylists.size})",
+                                text = "我的歌单 (${myPlaylists.size})",
                                 style = MaterialTheme.typography.titleSmall,
-                                color = tokens.textSecondary
+                                color = tokens.textPrimary,
+                                fontWeight = FontWeight.SemiBold
                             )
                             Button(
                                 onClick = onCreatePlaylist,
@@ -364,47 +372,43 @@ fun JellyfinMusicScreen(
                             }
                         }
                     }
-                    if (filteredPlaylists.isEmpty()) {
-                        item(key = "playlists_empty") {
-                            Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
+                    if (myPlaylists.isEmpty()) {
+                        item(key = "my_playlists_empty") {
+                            Box(Modifier.fillMaxWidth().padding(vertical = 22.dp), contentAlignment = Alignment.Center) {
                                 Text(
-                                    text = if (musicState.searchQuery.isNotBlank()) "未找到匹配「${musicState.searchQuery}」的歌单"
-                                    else "还没有 Jellyfin 歌单，点击右上角「新建歌单」即可创建",
-                                    color = tokens.textSecondary
+                                    text = if (musicState.searchQuery.isNotBlank()) "未找到匹配「${musicState.searchQuery}」的私有歌单"
+                                    else "还没有私有歌单，点击右上角「新建歌单」即可创建",
+                                    color = tokens.textSecondary,
+                                    style = MaterialTheme.typography.bodySmall
                                 )
                             }
                         }
                     } else {
-                        items(filteredPlaylists, key = { it.id }) { playlist ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(tokens.surface)
-                                    .border(tokens.borderWidth, tokens.border, RoundedCornerShape(12.dp))
-                                    .clickable { onSelectPlaylist(playlist) }
-                                    .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AlbumArtThumb(imageUrl = playlist.imageUrl, sizeDp = 56, cornerDp = 10)
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(playlist.name, style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(
-                                        text = playlist.overview.ifBlank { "${playlist.songCount} 首曲目" },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = tokens.textSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                IconButton(
-                                    onClick = { pendingDeletePlaylist = playlist },
-                                    modifier = Modifier.testTag("delete_playlist_${playlist.id}")
-                                ) {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = "删除歌单", tint = ErrorCrimson, modifier = Modifier.size(20.dp))
-                                }
-                            }
+                        items(myPlaylists, key = { "my_${it.id}" }) { playlist ->
+                            LibraryPlaylistRow(
+                                playlist = playlist,
+                                onSelect = { onSelectPlaylist(playlist) },
+                                onRequestDelete = { pendingDeletePlaylist = playlist }
+                            )
+                        }
+                    }
+
+                    if (sharedPlaylists.isNotEmpty()) {
+                        item(key = "shared_playlists_header") {
+                            Text(
+                                text = "共享歌单 (${sharedPlaylists.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = tokens.textSecondary,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
+                            )
+                        }
+                        items(sharedPlaylists, key = { "shared_${it.id}" }) { playlist ->
+                            LibraryPlaylistRow(
+                                playlist = playlist,
+                                onSelect = { onSelectPlaylist(playlist) },
+                                onRequestDelete = { pendingDeletePlaylist = playlist }
+                            )
                         }
                     }
                 }
@@ -713,3 +717,105 @@ fun AlbumArtThumb(
         }
     }
 }
+
+@Composable
+private fun LibraryPlaylistRow(
+    playlist: JellyfinPlaylist,
+    onSelect: () -> Unit,
+    onRequestDelete: () -> Unit
+) {
+    val tokens = KtvTheme.tokens
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(tokens.cardCorner))
+            .background(tokens.surface)
+            .border(tokens.borderWidth, tokens.border, RoundedCornerShape(tokens.cardCorner))
+            .clickable(onClick = onSelect)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("library_playlist_${playlist.id}"),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AlbumArtThumb(imageUrl = playlist.imageUrl, sizeDp = 48, cornerDp = 10)
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = playlist.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = tokens.textPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = when {
+                        !playlist.canEdit -> tokens.error.copy(alpha = 0.14f)
+                        playlist.isSharedSection -> tokens.secondarySoft
+                        else -> tokens.accentSoft
+                    }
+                ) {
+                    Text(
+                        text = playlist.visibilityLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = when {
+                            !playlist.canEdit -> tokens.error
+                            playlist.isSharedSection -> tokens.secondary
+                            else -> tokens.accent
+                        },
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(2.dp))
+            val subtitle = buildString {
+                append("${playlist.songCount} 首曲目")
+                if (playlist.overview.isNotBlank()) {
+                    append(" · ")
+                    append(playlist.overview)
+                } else if (!playlist.canEdit) {
+                    append(" · 无编辑权限，仅可播放")
+                }
+            }
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (playlist.canDelete) {
+            IconButton(
+                onClick = onRequestDelete,
+                modifier = Modifier.testTag("delete_playlist_${playlist.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.DeleteOutline,
+                    contentDescription = "删除歌单",
+                    tint = tokens.textMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        } else if (!playlist.canEdit) {
+            Box(
+                modifier = Modifier.size(48.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Lock,
+                    contentDescription = "只读共享歌单",
+                    tint = tokens.textMuted,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
