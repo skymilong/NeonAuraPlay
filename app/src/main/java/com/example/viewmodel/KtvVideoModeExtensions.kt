@@ -80,6 +80,7 @@ fun KtvViewModel.switchVideoSubMode(subMode: VideoSubMode) {
 
 fun KtvViewModel.selectVideoSourceTab(tab: VideoSourceTab) {
     _videoHubState.value = _videoHubState.value.copy(activeSource = tab)
+    schedulePersistSession(immediate = false)
     if (tab == VideoSourceTab.JELLYFIN &&
         settings.value.jellyfinConfig.isConfigured &&
         _videoHubState.value.jellyfinItems.isEmpty() &&
@@ -144,6 +145,7 @@ fun KtvViewModel.selectJellyfinVideoLibrary(libraryId: String?) {
         seriesSeasons = emptyList(),
         seasonEpisodes = emptyList()
     )
+    schedulePersistSession(immediate = false)
     loadJellyfinVideoHub(force = true)
 }
 

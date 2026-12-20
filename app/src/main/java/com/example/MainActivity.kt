@@ -78,6 +78,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -98,6 +99,9 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ai.LocalAiUiRegistry
@@ -289,6 +293,18 @@ fun NeonKtvApp(
         }
         LaunchedEffect(isStageFullscreen) {
             onSetImmersiveFullscreen(isStageFullscreen)
+        }
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner, viewModel) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_STOP) {
+                    viewModel.onAppBackgrounded()
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose {
+                lifecycleOwner.lifecycle.removeObserver(observer)
+            }
         }
 
         NeonKtvAppContent(
@@ -539,7 +555,7 @@ private fun NeonKtvAppContent(
                         onPlayCinemaPlaylistIndex = { viewModel.playCinemaPlaylistIndex(it) },
                         onRestartFromBeginning = { viewModel.restartCurrentVideoFromBeginning() },
                         onDismissResumeNotice = { viewModel.dismissResumeNotice() },
-                        onSeek = { viewModel.playerController.seekTo(it) },
+                        onSeek = { viewModel.seekActivePlayback(it) },
                         onRetryDownload = { viewModel.retrySongDownload(it) },
                         onQuickSearchChange = { viewModel.updateSearchQuery(it) },
                         onQuickOrderRemote = { item, pin -> viewModel.orderRemoteSong(item, pin) },
@@ -558,7 +574,7 @@ private fun NeonKtvAppContent(
                         onPrevious = { viewModel.playPreviousMusicTrack() },
                         onNext = { viewModel.playNextMusicTrack() },
                         onCyclePlayMode = { viewModel.cycleMusicPlayMode() },
-                        onSeek = { viewModel.playerController.seekTo(it) },
+                        onSeek = { viewModel.seekActivePlayback(it) },
                         onPlayQueueIndex = { viewModel.playMusicQueueIndex(it) },
                         onRemoveQueueIndex = { viewModel.removeMusicQueueIndex(it) },
                         onVoiceClick = triggerVoiceInput,

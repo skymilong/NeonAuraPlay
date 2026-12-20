@@ -78,6 +78,7 @@ class SettingsStore(private val context: Context) {
         val DYNAMIC_ISLAND_ENABLED = booleanPreferencesKey("dynamic_island_enabled")
         val STATUS_BAR_LYRIC_ENABLED = booleanPreferencesKey("status_bar_lyric_enabled")
         val LOCAL_FAVORITES_JSON = stringPreferencesKey("local_favorites_json")
+        val APP_SESSION_STATE_JSON = stringPreferencesKey("app_session_state_json")
     }
 
     val settingsFlow: Flow<AppSettings> = context.ktvDataStore.data.map { prefs ->
@@ -284,6 +285,14 @@ class SettingsStore(private val context: Context) {
 
     suspend fun updateLocalFavoritesJson(json: String) {
         context.ktvDataStore.edit { it[Keys.LOCAL_FAVORITES_JSON] = json }
+    }
+
+    suspend fun getAppSessionStateJson(): String {
+        return context.ktvDataStore.data.first()[Keys.APP_SESSION_STATE_JSON].orEmpty()
+    }
+
+    suspend fun updateAppSessionStateJson(json: String) {
+        context.ktvDataStore.edit { it[Keys.APP_SESSION_STATE_JSON] = json }
     }
 
     suspend fun applyAllSettings(settings: AppSettings) {

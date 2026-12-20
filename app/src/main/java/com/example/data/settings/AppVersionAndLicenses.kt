@@ -102,6 +102,17 @@ object AppVersionCatalog {
     fun buildHistory(currentVersionName: String = BuildConfig.VERSION_NAME): List<AppReleaseEntry> = listOf(
         AppReleaseEntry(
             versionName = "v$currentVersionName",
+            title = "退出自动恢复页面、媒体库与播放队列状态",
+            highlights = listOf(
+                "【新特性】重启自动恢复上次停留的页面、媒体库分栏（专辑/歌手/歌单/喜欢）及所选 Jellyfin 媒体库（音乐/有声书/影视）",
+                "【新特性】持久化保存每个媒体库各自的播放队列、当前曲目、精确播放进度、播放模式、倍速与有声书分页窗口，再次打开暂停还原，点击播放即无缝续播",
+                "【新特性】支持播放中每 5 秒本地进度落盘、切后台与退出即时落盘，暂停态还原后也支持直接拖动进度条",
+                "【修复】修复冷启动时自动加载媒体库早于会话恢复导致有声书库被重置为默认音乐库的竞态问题",
+                "【修复】修复音乐模式与视频模式来回切换时丢失音乐播放进度快照的问题"
+            )
+        ),
+        AppReleaseEntry(
+            versionName = "v1.0.6",
             title = "独立媒体库队列、歌单权限分区与喜欢持久化彻底修复",
             highlights = listOf(
                 "【新特性】音乐库与有声书库播放队列独立隔离：切换媒体库自动暂停播放并保存当前队列与进度，切回后保持暂停等待手动续播",

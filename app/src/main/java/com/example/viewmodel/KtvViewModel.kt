@@ -60,7 +60,11 @@ import com.example.data.network.OpenListWebDavClient
 import com.example.data.network.PlaylistPermissionException
 import com.example.data.network.ServerConnectionResult
 import com.example.data.repo.KtvRepository
+import com.example.data.settings.AppSessionStateStore
 import com.example.data.settings.LocalFavoritesStore
+import com.example.data.settings.PersistedAppSessionState
+import com.example.data.settings.PersistedAudiobookWindow
+import com.example.data.settings.PersistedLibrarySnapshot
 import com.example.data.settings.SettingsStore
 import com.example.data.subtitle.SubtitleParser
 import com.example.data.subtitle.SubtitleSearchService
@@ -77,8 +81,10 @@ import com.example.player.KtvPlayerController
 import com.example.player.PlaybackRuntimeHolder
 import com.example.player.PlayerUiState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -268,6 +274,20 @@ internal class PerLibraryQueueIsolationStore {
 
     fun getSnapshot(libraryId: String?): LibraryPlaybackSnapshot? =
         snapshots[normalizeKey(libraryId)]
+
+    fun putSnapshot(libraryId: String?, snapshot: LibraryPlaybackSnapshot) {
+        snapshots[normalizeKey(libraryId)] = snapshot
+    }
+
+    fun exportAllSnapshots(): Map<String, LibraryPlaybackSnapshot> =
+        LinkedHashMap(snapshots)
+
+    fun importAllSnapshots(restored: Map<String, LibraryPlaybackSnapshot>) {
+        snapshots.clear()
+        restored.forEach { (k, v) ->
+            snapshots[normalizeKey(k)] = v
+        }
+    }
 
     fun clearAll() {
         snapshots.clear()
@@ -466,6 +486,12 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     private val libraryQueueStore = PerLibraryQueueIsolationStore()
     private var pendingRestoredLibraryTrackId: String? = null
     private var pendingRestoredPositionMs: Long = 0L
+    private val sessionPersistMutex = Mutex()
+    private val sessionBackgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile
+    private var sessionRestoreCompleted: Boolean = false
+    private var restoreSessionJob: Job? = null
+    private var persistSessionJob: Job? = null
 
     private val _subtitleSheet = MutableStateFlow(SubtitleSheetState())
     val subtitleSheet: StateFlow<SubtitleSheetState> = _subtitleSheet.asStateFlow()
@@ -512,6 +538,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         KtvDiagnosticsLog.info(DiagCategory.UI, "应用启动初始化")
+        restoreSessionJob = viewModelScope.launch { restorePersistedSession() }
         registerAllAppCapabilities(capabilityRegistry)
         bindSystemMediaControls()
         observeStagePlaybackLifecycle()
@@ -524,6 +551,196 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         observeAudioRouteNotices()
         observeMusicPlaybackSchedule()
         observeDynamicIslandLiveLyrics()
+    }
+
+    private suspend fun restorePersistedSession() {
+        try {
+            val currentSettings = settingsStore.getCurrentSettings()
+            val rawSession = settingsStore.getAppSessionStateJson()
+            val saved = AppSessionStateStore.decode(rawSession) ?: return
+
+            _selectedTab.value = saved.selectedTab
+            _videoHubState.value = _videoHubState.value.copy(
+                activeSource = saved.videoSourceTab,
+                selectedJellyfinLibraryId = saved.selectedVideoLibraryId
+            )
+
+            val restoredSection = MusicLibrarySection.entries
+                .firstOrNull { it.name == saved.musicLibrarySectionName }
+                ?: MusicLibrarySection.ALBUMS
+
+            val cfg = currentSettings.jellyfinConfig
+            if (AppSessionStateStore.matchesAccount(saved.accountKey, cfg)) {
+                val hydratedMap = LinkedHashMap<String, LibraryPlaybackSnapshot>()
+                saved.librarySnapshots.forEach { (libKey, snap) ->
+                    val rebuiltQueue = snap.queue.map { jellyfinClient.rebuildTrackUrls(cfg, it) }
+                    val safeIdx = if (rebuiltQueue.isEmpty()) -1 else snap.currentIndex.coerceIn(0, rebuiltQueue.lastIndex)
+                    hydratedMap[libKey] = LibraryPlaybackSnapshot(
+                        queue = rebuiltQueue,
+                        currentIndex = safeIdx,
+                        playMode = snap.playMode,
+                        playbackSpeed = snap.playbackSpeed,
+                        savedPositionMs = snap.savedPositionMs,
+                        audiobookQueueWindow = snap.audiobookWindow?.let { w ->
+                            AudiobookQueueWindow(
+                                albumId = w.albumId,
+                                albumName = w.albumTitle,
+                                totalEpisodes = w.totalEpisodes,
+                                windowStartIndex = w.windowStartIndex,
+                                windowEndIndex = w.windowEndIndex
+                            )
+                        }
+                    )
+                }
+                libraryQueueStore.importAllSnapshots(hydratedMap)
+
+                val activeSnap = libraryQueueStore.getSnapshot(saved.selectedMusicLibraryId)
+                    ?: LibraryPlaybackSnapshot()
+                activeAudiobookQueueWindow = activeSnap.audiobookQueueWindow
+
+                _musicState.value = _musicState.value.copy(
+                    selectedLibraryId = saved.selectedMusicLibraryId,
+                    librarySection = restoredSection,
+                    queue = activeSnap.queue,
+                    currentIndex = activeSnap.currentIndex,
+                    playMode = activeSnap.playMode,
+                    playbackSpeed = activeSnap.playbackSpeed
+                )
+
+                val restoredTrack = activeSnap.queue.getOrNull(activeSnap.currentIndex)
+                val playerIsIdle = !playerController.exoPlayer.isPlaying &&
+                    playerController.state.value.loadedStreamUrl.isNullOrBlank()
+                if (restoredTrack != null) {
+                    if (playerIsIdle) {
+                        pendingRestoredLibraryTrackId = restoredTrack.id
+                        pendingRestoredPositionMs = activeSnap.savedPositionMs
+                        if (currentSettings.appMode == AppMode.MUSIC) {
+                            playerController.setRepeatOne(activeSnap.playMode == MusicPlayMode.LOOP_ONE)
+                            playerController.setPlaybackSpeed(activeSnap.playbackSpeed)
+                            playerController.setPausedSnapshotPosition(
+                                positionMs = activeSnap.savedPositionMs,
+                                durationMs = restoredTrack.durationMs
+                            )
+                        }
+                    }
+                    loadMusicTrackLyrics(restoredTrack)
+                }
+                KtvDiagnosticsLog.info(
+                    DiagCategory.UI,
+                    "已恢复上次会话：页面=${saved.selectedTab.name}，媒体库=${saved.selectedMusicLibraryId ?: "默认"}，队列=${activeSnap.queue.size} 首，当前=${restoredTrack?.title ?: "无"}"
+                )
+            } else {
+                _musicState.value = _musicState.value.copy(librarySection = restoredSection)
+            }
+        } catch (t: Throwable) {
+            if (t is CancellationException) throw t
+            KtvDiagnosticsLog.error(DiagCategory.UI, "恢复上次会话状态失败：${t.message}")
+        } finally {
+            sessionRestoreCompleted = true
+        }
+    }
+
+    private fun captureCurrentSessionState(): PersistedAppSessionState {
+        val st = settings.value
+        val cfg = st.jellyfinConfig
+        val music = _musicState.value
+        val video = _videoHubState.value
+        val pState = playerController.state.value
+
+        val allSnapshots = libraryQueueStore.exportAllSnapshots().toMutableMap()
+        val curTrack = music.currentTrack
+        val livePosMs = when {
+            curTrack == null -> 0L
+            pendingRestoredLibraryTrackId == curTrack.id && pState.loadedStreamUrl.isNullOrBlank() ->
+                pendingRestoredPositionMs
+            st.appMode == AppMode.MUSIC && pState.isAudioOnlyStream && pState.positionMs > 0L ->
+                pState.positionMs
+            pendingRestoredLibraryTrackId == curTrack.id ->
+                pendingRestoredPositionMs
+            else -> curTrack.playbackPositionMs
+        }
+        val activeKey = libraryQueueStore.normalizeKey(music.selectedLibraryId)
+        val activeSnapshot = LibraryPlaybackSnapshot(
+            queue = music.queue,
+            currentIndex = music.currentIndex,
+            playMode = music.playMode,
+            playbackSpeed = music.playbackSpeed,
+            savedPositionMs = livePosMs,
+            audiobookQueueWindow = activeAudiobookQueueWindow
+        )
+        if (music.queue.isNotEmpty() || music.selectedLibraryId != null) {
+            allSnapshots[activeKey] = activeSnapshot
+        } else {
+            allSnapshots.remove(activeKey)
+        }
+
+        val persistedSnapshots = LinkedHashMap<String, PersistedLibrarySnapshot>()
+        allSnapshots.forEach { (libKey, snap) ->
+            if (snap.queue.isNotEmpty() || snap.savedPositionMs > 0L) {
+                persistedSnapshots[libKey] = PersistedLibrarySnapshot(
+                    queue = snap.queue,
+                    currentIndex = snap.currentIndex,
+                    playMode = snap.playMode,
+                    playbackSpeed = snap.playbackSpeed,
+                    savedPositionMs = snap.savedPositionMs,
+                    audiobookWindow = snap.audiobookQueueWindow?.let { w ->
+                        PersistedAudiobookWindow(
+                            albumId = w.albumId,
+                            albumTitle = w.albumName,
+                            totalEpisodes = w.totalEpisodes,
+                            windowStartIndex = w.windowStartIndex,
+                            windowEndIndex = w.windowEndIndex
+                        )
+                    }
+                )
+            }
+        }
+
+        return PersistedAppSessionState(
+            accountKey = LocalFavoritesStore.accountKey(cfg),
+            selectedTab = _selectedTab.value,
+            musicLibrarySectionName = music.librarySection.name,
+            selectedMusicLibraryId = music.selectedLibraryId,
+            videoSourceTab = video.activeSource,
+            selectedVideoLibraryId = video.selectedJellyfinLibraryId,
+            librarySnapshots = persistedSnapshots,
+            updatedAtMs = System.currentTimeMillis()
+        )
+    }
+
+    internal fun schedulePersistSession(immediate: Boolean = false) {
+        if (!sessionRestoreCompleted) return
+        if (immediate) {
+            persistSessionJob?.cancel()
+            val snapshot = captureCurrentSessionState()
+            sessionBackgroundScope.launch {
+                sessionPersistMutex.withLock {
+                    runCatching {
+                        settingsStore.updateAppSessionStateJson(AppSessionStateStore.encode(snapshot))
+                    }
+                }
+            }
+        } else {
+            persistSessionJob?.cancel()
+            persistSessionJob = viewModelScope.launch {
+                delay(350L)
+                val snapshot = captureCurrentSessionState()
+                withContext(Dispatchers.IO) {
+                    sessionPersistMutex.withLock {
+                        runCatching {
+                            settingsStore.updateAppSessionStateJson(AppSessionStateStore.encode(snapshot))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun onAppBackgrounded() {
+        if (settings.value.appMode == AppMode.VIDEO) {
+            persistCurrentVideoProgress(force = true)
+        }
+        schedulePersistSession(immediate = true)
     }
 
     private fun bindSystemMediaControls() {
@@ -623,6 +840,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun observeJellyfinAutoLoadAndProgress() {
         viewModelScope.launch {
+            restoreSessionJob?.join()
             settings.collect { st ->
                 if (st.appMode == AppMode.MUSIC &&
                     st.jellyfinConfig.isConfigured &&
@@ -630,7 +848,10 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     _musicState.value.tracks.isEmpty() &&
                     !_musicState.value.isLoading
                 ) {
-                    loadJellyfinLibrary(st.jellyfinConfig)
+                    loadJellyfinLibrary(
+                        configOverride = st.jellyfinConfig,
+                        libraryIdOverride = _musicState.value.selectedLibraryId
+                    )
                 }
                 if (st.appMode == AppMode.VIDEO && st.videoSubMode == VideoSubMode.CINEMA) {
                     if (st.jellyfinConfig.isConfigured &&
@@ -648,25 +869,31 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
+            var tickCount = 0
             while (true) {
-                delay(15_000L)
+                delay(5_000L)
+                tickCount++
                 val st = settings.value
                 val track = _musicState.value.currentTrack
                 val p = playerState.value
                 if (st.appMode == AppMode.MUSIC &&
-                    st.jellyfinConfig.isConfigured &&
                     track != null &&
                     p.isAudioOnlyStream &&
                     p.isPlaying &&
                     p.positionMs > 0L
                 ) {
-                    jellyfinClient.reportPlaybackProgress(
-                        config = st.jellyfinConfig,
-                        itemId = track.id,
-                        positionMs = p.positionMs,
-                        isPaused = false,
-                        isStart = false
-                    )
+                    // Save exact playback progress locally every 5s so force-kill never loses place
+                    schedulePersistSession(immediate = false)
+                    // Report playback progress to Jellyfin server every 15s
+                    if (tickCount % 3 == 0 && st.jellyfinConfig.isConfigured) {
+                        jellyfinClient.reportPlaybackProgress(
+                            config = st.jellyfinConfig,
+                            itemId = track.id,
+                            positionMs = p.positionMs,
+                            isPaused = false,
+                            isStart = false
+                        )
+                    }
                 }
             }
         }
@@ -839,6 +1066,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectTab(tab: AppTab) {
         _selectedTab.value = tab
+        schedulePersistSession(immediate = false)
     }
 
     fun setStageFullscreen(fullscreen: Boolean) {
@@ -876,6 +1104,14 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             if (settings.value.appMode == AppMode.VIDEO) {
                 persistCurrentVideoProgress(force = true)
+            } else if (settings.value.appMode == AppMode.MUSIC) {
+                val curTrack = _musicState.value.currentTrack
+                val livePos = playerController.state.value.positionMs
+                if (curTrack != null && livePos > 0L) {
+                    pendingRestoredLibraryTrackId = curTrack.id
+                    pendingRestoredPositionMs = livePos
+                }
+                schedulePersistSession(immediate = true)
             }
             settingsStore.updateAppMode(mode)
             _isStageFullscreen.value = false
@@ -885,17 +1121,26 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 if (!playerController.state.value.isAudioOnlyStream) {
                     playerController.stopAndClear()
                 }
+                val restoredTrack = _musicState.value.currentTrack
+                if (restoredTrack != null && pendingRestoredLibraryTrackId == restoredTrack.id) {
+                    playerController.setRepeatOne(_musicState.value.playMode == MusicPlayMode.LOOP_ONE)
+                    playerController.setPlaybackSpeed(_musicState.value.playbackSpeed)
+                    playerController.setPausedSnapshotPosition(
+                        positionMs = pendingRestoredPositionMs,
+                        durationMs = restoredTrack.durationMs
+                    )
+                }
                 if (settings.value.jellyfinConfig.isConfigured) {
                     loadJellyfinLibrary()
                 }
+                schedulePersistSession(immediate = true)
                 showToast("已切换至音乐模式（Jellyfin 音乐 / 有声书）")
             } else {
                 musicSleepTimerJob?.cancel()
                 playerController.setPlaybackSpeed(settings.value.videoDefaultSpeed)
                 _musicState.value = _musicState.value.copy(
                     sleepTimerRemainingSec = 0,
-                    sleepTimerPresetMinutes = 0,
-                    playbackSpeed = 1.0f
+                    sleepTimerPresetMinutes = 0
                 )
                 if (playerController.state.value.isAudioOnlyStream) {
                     playerController.stopAndClear()
@@ -904,6 +1149,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 if (settings.value.jellyfinConfig.isConfigured) {
                     loadJellyfinVideoHub()
                 }
+                schedulePersistSession(immediate = true)
                 showToast("已切换至视频模式（支持观影 / K歌一键切换）")
             }
         }
@@ -1035,6 +1281,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     KtvDiagnosticsLog.info(DiagCategory.NETWORK, "Jellyfin 保存并验证成功：${auth.message}")
                     showToast(auth.message)
+                    if (switchedAccount) {
+                        schedulePersistSession(immediate = true)
+                    }
                     loadJellyfinLibrary(
                         configOverride = auth.resolvedConfig,
                         libraryIdOverride = if (switchedAccount) null else _musicState.value.selectedLibraryId
@@ -1301,6 +1550,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     queue = reconcileFavoriteFlags(st.queue, favIds),
                     error = loadError
                 )
+                if (activeLibId != null) {
+                    schedulePersistSession(immediate = false)
+                }
                 if (pendingScheduledAutoStart) {
                     val hasAnyTrack = _musicState.value.tracks.isNotEmpty() ||
                         _musicState.value.dailyPicks.isNotEmpty() ||
@@ -1451,6 +1703,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             playbackSpeed = nextSpeed,
             currentLyrics = nextLyrics
         )
+        schedulePersistSession(immediate = true)
         loadJellyfinLibrary(libraryIdOverride = libraryId)
     }
 
@@ -1465,6 +1718,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             selectedPlaylist = null,
             drillDownSearchQuery = ""
         )
+        schedulePersistSession(immediate = false)
         if (prevQuery.isNotBlank()) {
             updateMusicSearchQuery(prevQuery)
         } else if (targetSection == MusicLibrarySection.ARTISTS && _musicState.value.artists.isEmpty()) {
@@ -2433,6 +2687,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     fun setMusicPlaybackSpeed(speed: Float) {
         val applied = playerController.setPlaybackSpeed(speed)
         _musicState.value = _musicState.value.copy(playbackSpeed = applied)
+        schedulePersistSession(immediate = false)
         val label = if (applied == applied.toInt().toFloat()) "${applied.toInt()}.0x" else "${applied}x"
         showToast("播放倍速已切换为 $label")
     }
@@ -2988,6 +3243,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 queue = finalQueue,
                 currentIndex = finalIndex
             )
+            schedulePersistSession(immediate = false)
         }
     }
 
@@ -3026,6 +3282,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             )
             if (fresh.isNotEmpty()) {
                 _musicState.value = _musicState.value.copy(queue = curQueue + fresh)
+                schedulePersistSession(immediate = false)
             }
         }
     }
@@ -3060,6 +3317,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         }
         val nextQueue = currentQueue + track
         _musicState.value = _musicState.value.copy(queue = nextQueue)
+        schedulePersistSession(immediate = false)
         showToast("已加入播放列表：《${track.title}》")
     }
 
@@ -3087,9 +3345,14 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         _musicState.value = _musicState.value.copy(queue = q, currentIndex = nextCur)
         if (q.isEmpty()) {
             activeAudiobookQueueWindow = null
+            pendingRestoredLibraryTrackId = null
+            pendingRestoredPositionMs = 0L
             playerController.stopAndClear()
+            schedulePersistSession(immediate = true)
         } else if (index == cur) {
             startPlayingMusicTrackAt(nextCur, resumeIfAvailable = false)
+        } else {
+            schedulePersistSession(immediate = false)
         }
     }
 
@@ -3100,7 +3363,29 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         pendingRestoredPositionMs = 0L
         _musicState.value = _musicState.value.copy(queue = emptyList(), currentIndex = -1, currentLyrics = emptyList())
         playerController.stopAndClear()
+        schedulePersistSession(immediate = true)
         showToast("已清空播放列表")
+    }
+
+    /**
+     * Seeks playback cleanly, including when scrubbing a restored paused track
+     * before ExoPlayer has loaded the stream.
+     */
+    fun seekActivePlayback(positionMs: Long) {
+        val clamped = positionMs.coerceAtLeast(0L)
+        if (settings.value.appMode == AppMode.MUSIC) {
+            val pState = playerController.state.value
+            val curTrack = _musicState.value.currentTrack
+            if (curTrack != null && (pendingRestoredLibraryTrackId == curTrack.id || pState.loadedStreamUrl.isNullOrBlank())) {
+                pendingRestoredLibraryTrackId = curTrack.id
+                pendingRestoredPositionMs = clamped
+                playerController.setPausedSnapshotPosition(clamped, curTrack.durationMs)
+                schedulePersistSession(immediate = false)
+                return
+            }
+        }
+        playerController.seekTo(clamped)
+        schedulePersistSession(immediate = false)
     }
 
     /**
@@ -3128,6 +3413,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         playerController.togglePlayPause()
+        schedulePersistSession(immediate = true)
     }
 
     fun playNextMusicTrack() {
@@ -3252,6 +3538,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         val next = all[(all.indexOf(_musicState.value.playMode) + 1) % all.size]
         _musicState.value = _musicState.value.copy(playMode = next)
         playerController.setRepeatOne(next == MusicPlayMode.LOOP_ONE)
+        schedulePersistSession(immediate = false)
         showToast("播放模式：${next.label}")
     }
 
@@ -3298,6 +3585,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
         }
+        schedulePersistSession(immediate = true)
         loadMusicTrackLyrics(track)
     }
 
@@ -5477,6 +5765,7 @@ OpenList/WebDAV 媒体源：$serversSummary | 测试结果：${_serverTestResult
     }
 
     override fun onCleared() {
+        schedulePersistSession(immediate = true)
         super.onCleared()
         musicSleepTimerJob?.cancel()
         cancelActiveAiPipeline()
