@@ -109,7 +109,10 @@ public extension JellyfinLibraryView {
     var typeBadge: String { isAudiobook ? "有声书" : collectionType == "music" ? "音乐" : collectionType == "playlists" ? "歌单" : "音频库" }
 }
 public extension JellyfinVideoLibrary { var typeBadge: String { ["movies": "电影", "tvshows": "剧集", "homevideos": "视频", "musicvideos": "MV"][collectionType.lowercased()] ?? "影视" } }
-public extension JellyfinTrack { var isAudiobook: Bool { itemType.lowercased() == "audiobook" } }
+public extension JellyfinTrack {
+    var isAudiobook: Bool { itemType.lowercased() == "audiobook" }
+    var isChartPreview: Bool { itemType.lowercased() == "chartpreview" }
+}
 public extension RemoteMediaItem { var id: String { "\(serverId):\(remotePath)" } }
 extension RemoteMediaItem: Identifiable {}
 public extension SubtitleCue { var id: String { "\(startMs):\(endMs):\(text)" } }

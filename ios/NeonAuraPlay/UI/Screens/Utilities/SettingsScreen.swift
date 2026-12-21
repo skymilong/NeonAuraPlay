@@ -7,6 +7,7 @@ struct SettingsScreen: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     @State private var showingJellyfinDialog = false
+    @State private var showingChartBridgeDialog = false
     @State private var editingServer: MediaServerEntity? = nil
     @State private var showingAddServer = false
     @State private var showingAiDialog = false
@@ -56,6 +57,9 @@ struct SettingsScreen: View {
         .sheet(isPresented: $showingJellyfinDialog) {
             JellyfinConfigDialog()
         }
+        .sheet(isPresented: $showingChartBridgeDialog) {
+            ChartBridgeConfigDialog()
+        }
         .sheet(isPresented: $showingAddServer) {
             OpenListServerEditorDialog(editingServer: nil)
         }
@@ -103,6 +107,34 @@ struct SettingsScreen: View {
                 badgeColor: jfBadgeColor
             ) {
                 showingJellyfinDialog = true
+            }
+
+            let chartCfg = store.settings.chartBridgeConfig
+            let chartBadge: String = {
+                if store.chartHub.isTesting { return "连接中" }
+                if store.chartHub.testState == .ERROR { return "连接异常" }
+                if chartCfg.isConfigured {
+                    return store.chartHub.charts.isEmpty ? "已配置" : "\(store.chartHub.charts.count) 个榜单"
+                }
+                return "可选"
+            }()
+            let chartBadgeColor: Color = {
+                if store.chartHub.isTesting { return theme.secondary }
+                if store.chartHub.testState == .ERROR { return theme.error }
+                return chartCfg.isConfigured ? theme.success : theme.textMuted
+            }()
+
+            serviceRow(
+                icon: "chart.bar.doc.horizontal.fill",
+                tint: theme.tertiary,
+                title: "榜单扩展服务 (music-bridge)",
+                subtitle: chartCfg.isConfigured
+                    ? "\(chartCfg.serviceName) · \(chartCfg.baseUrl)"
+                    : "未配置 · 可选接入自建榜单与自动补全入库",
+                badge: chartBadge,
+                badgeColor: chartBadgeColor
+            ) {
+                showingChartBridgeDialog = true
             }
 
             let aiState = store.isTestingAi ? .TESTING : ServiceTestState.classifyMessage(store.aiTestMessage)

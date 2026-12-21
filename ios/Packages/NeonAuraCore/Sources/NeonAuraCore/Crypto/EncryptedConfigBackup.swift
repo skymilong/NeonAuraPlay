@@ -10,7 +10,20 @@ public struct ConfigBackupBundle: Codable, Equatable, Sendable {
     public init(settings: AppSettings = AppSettings(), servers: [MediaServerEntity] = [], exportedAt: Int64 = Date.nowMilliseconds, schemaVersion: Int = 1) {
         self.settings = settings; self.servers = servers; self.exportedAt = exportedAt; self.schemaVersion = schemaVersion
     }
-    public func buildSummary() -> String { "Jellyfin、OpenList/WebDAV \(servers.count) 个、AI、外观与全部参数" }
+    public func buildSummary() -> String {
+        var parts: [String] = []
+        if settings.jellyfinConfig.isConfigured {
+            parts.append("Jellyfin(\(settings.jellyfinConfig.serverName.trimmed.isEmpty ? "已配置" : settings.jellyfinConfig.serverName.trimmed))")
+        }
+        if settings.chartBridgeConfig.isConfigured {
+            parts.append("榜单(\(settings.chartBridgeConfig.serviceName.trimmed.isEmpty ? "music-bridge" : settings.chartBridgeConfig.serviceName.trimmed))")
+        }
+        if !servers.isEmpty {
+            parts.append("OpenList/WebDAV \(servers.count) 个")
+        }
+        parts.append("AI、外观与全部参数")
+        return parts.joined(separator: "、")
+    }
 }
 public enum EncryptedConfigBackup {
     public static let prefix = "NKCFG1:"
@@ -53,6 +66,10 @@ public enum EncryptedConfigBackup {
         normalized.styleVisualTuningJson = StyleVisualTuning.fromJson(settings.styleVisualTuningJson).toJsonString()
         let cleanRepo = settings.githubReleaseRepo.trimmed
         normalized.githubReleaseRepo = cleanRepo.isEmpty ? AppSettings.defaultGitHubReleaseRepo : cleanRepo
+        normalized.chartBridgeConfig.baseUrl = settings.chartBridgeConfig.baseUrl.trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        normalized.chartBridgeConfig.token = settings.chartBridgeConfig.token.trimmed
+        let cleanChartName = settings.chartBridgeConfig.serviceName.trimmed
+        normalized.chartBridgeConfig.serviceName = cleanChartName.isEmpty ? "热门榜单服务" : cleanChartName
         let servers = try (root["servers"] as? [[String: Any]] ?? []).filter { !($0["baseUrl"] as? String ?? "").trimmed.isEmpty }.map { object -> MediaServerEntity in
             var server = try JSONDecoder().decode(MediaServerEntity.self, from: JSONSerialization.data(withJSONObject: object))
             server.id = 0; server.protocolMode = ProtocolMode.fromStorage(server.protocolMode).rawValue

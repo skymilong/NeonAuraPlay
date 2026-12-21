@@ -15,6 +15,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     @Published public internal(set) var videoHub = VideoHubUiState()
     @Published public internal(set) var discover = DiscoverUiState()
     @Published public internal(set) var music = MusicUiState()
+    @Published public internal(set) var chartHub = ChartHubUiState()
     @Published public internal(set) var audiobookDetail = AudiobookDetailState()
     @Published public var mediaSearch = MediaSearchUiState()
     @Published public private(set) var playerState = PlayerUiState()
@@ -55,6 +56,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public let localFavoritesRepo: LocalFavoritesRepository
     public let sessionRepo: AppSessionRepository
     public let appStoreUpdateChecker: AppStoreUpdateChecker
+    public let chartBridge: ChartBridgeClient
     public let jellyfin: JellyfinApiClient
     public let openList: OpenListWebDavClient
     public let cacheManager: OfflineCacheManager
@@ -73,6 +75,8 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     internal var detailSearchTask: Task<Void, Never>?
     internal var sessionPersistTask: Task<Void, Never>?
     internal var startupUpdateTask: Task<Void, Never>?
+    internal var chartImportPollTasks: [String: Task<Void, Never>] = [:]
+    internal var chartAutoLoadKey: String?
     internal var libraryQueueStore = PerLibraryQueueIsolationStore()
     internal var pendingRestoredLibraryTrackId: String?
     internal var pendingRestoredPositionMs: Int64 = 0
@@ -94,7 +98,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public var activeSubtitleIndex: Int { SubtitleParser.findActiveCueIndex(appMode == .MUSIC ? music.currentLyrics : subtitleCues, positionMs: playerState.positionMs, offsetMs: subtitleOffsetMs) }
     public var activeSubtitleText: String { let cues = appMode == .MUSIC ? music.currentLyrics : subtitleCues; return cues.indices.contains(activeSubtitleIndex) ? cues[activeSubtitleIndex].text : "" }
     public var availableStylePacks: [KtvStylePack] { StylePackManager.allAvailablePacks(customStylePacks) }
-    public var availableTabs: [AppTab] { appMode == .MUSIC ? [.DISCOVER, .MUSIC_LIBRARY, .AI_AGENT, .SETTINGS] : videoSubMode == .KTV ? [.DISCOVER, .QUEUE, .SINGERS, .CACHE, .AI_AGENT, .SETTINGS] : [.DISCOVER, .CACHE, .AI_AGENT, .SETTINGS] }
+    public var availableTabs: [AppTab] { appMode == .MUSIC ? [.DISCOVER, .MUSIC_LIBRARY, .SETTINGS] : videoSubMode == .KTV ? [.DISCOVER, .QUEUE, .SINGERS, .CACHE, .AI_AGENT, .SETTINGS] : [.DISCOVER, .CACHE, .AI_AGENT, .SETTINGS] }
     public var visualTuning: StyleVisualTuning { StyleVisualTuning.fromJson(settings.styleVisualTuningJson) }
     public var searchHistory: [String] { SearchHistoryCodec.decode(settings.searchHistoryJson) }
     public var appVersionName: String {
@@ -131,6 +135,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         localFavoritesRepo = LocalFavoritesRepository(url: rootDirectory.appendingPathComponent("local-favorites.json"))
         sessionRepo = AppSessionRepository(url: rootDirectory.appendingPathComponent("session-state.json"))
         appStoreUpdateChecker = AppStoreUpdateChecker(transport: transport)
+        chartBridge = ChartBridgeClient(transport: transport)
         jellyfin = JellyfinApiClient(transport: transport); openList = OpenListWebDavClient(transport: transport)
         cacheManager = OfflineCacheManager(database: database, client: openList, root: rootDirectory.appendingPathComponent("Cache"))
         subtitleSearch = SubtitleSearchService(openListClient: openList, transport: transport); aiClient = CustomAiServiceClient(transport: transport)
@@ -168,11 +173,13 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
             }
         }
         ticker = Task { [weak self] in while !Task.isCancelled { try? await Task.sleep(nanoseconds: 1_000_000_000); guard !Task.isCancelled else { break }; await self?.tick() } }
+        bootstrapChartBridge()
         runStartupWhatsNewAndUpdateCheck()
         log("启动完成")
     }
     public func shutdown() {
         onAppBackgrounded()
+        cancelAllChartImportPolls()
         ticker?.cancel(); searchTask?.cancel(); suggestionSearchTask?.cancel(); catalogSearchTask?.cancel(); audiobookSearchTask?.cancel(); detailSearchTask?.cancel(); startupUpdateTask?.cancel()
         voiceEngine?.stopListening(); lanServer.stop(); playerEngine.stop()
     }
@@ -229,6 +236,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
                 playerEngine.setPausedSnapshotPosition(positionMs: pendingRestoredPositionMs, durationMs: current.durationMs)
             }
             loadMusicHub()
+            bootstrapChartBridge()
         } else {
             loadVideoHub()
         }
@@ -727,11 +735,13 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
             guard let url = URL(string: track.streamUrl) else { throw NeonError.invalid("歌曲地址无效") }
             try await self.playerEngine.load(MediaPlaybackRequest(url: url, headers: track.authHeader.map { ["Authorization": $0] } ?? [:], title: track.title, artist: track.artist, artworkURL: track.imageUrl.flatMap(URL.init(string:)), audioOnly: true, startPositionMs: startPos))
             self.playerEngine.setSpeed(self.music.playbackSpeed)
-            self.music.currentLyrics = (try? await self.jellyfin.fetchTrackLyrics(self.settings.jellyfinConfig, itemId: track.id)) ?? []
-            try? await self.jellyfin.reportPlaybackProgress(self.settings.jellyfinConfig, itemId: track.id, positionMs: startPos, paused: false, event: "Start")
+            if !track.isChartPreview {
+                self.music.currentLyrics = (try? await self.jellyfin.fetchTrackLyrics(self.settings.jellyfinConfig, itemId: track.id)) ?? []
+                try? await self.jellyfin.reportPlaybackProgress(self.settings.jellyfinConfig, itemId: track.id, positionMs: startPos, paused: false, event: "Start")
+            }
         }
     }
-    public func enqueueMusic(_ track: JellyfinTrack) { music.queue.append(track); if music.currentIndex < 0 { playMusic(track, queue: music.queue) } else { schedulePersistSession() } }
+    public func enqueueMusic(_ track: JellyfinTrack) { performEnqueueMusicNextUp(track) }
     public func removeMusicQueueItem(index: Int) { guard music.queue.indices.contains(index) else { return }; music.queue.remove(at: index); if index < music.currentIndex { music.currentIndex -= 1 } else if index == music.currentIndex { music.currentIndex = min(index, music.queue.count - 1); if music.queue.indices.contains(music.currentIndex) { playMusicQueueIndex(music.currentIndex) } else { pendingRestoredLibraryTrackId = nil; pendingRestoredPositionMs = 0; playerEngine.stop() } }; schedulePersistSession() }
     public func setMusicPlayMode(_ mode: MusicPlayMode) { music.playMode = mode; schedulePersistSession() }
     public func setSleepTimer(minutes: Int) { music.sleepTimerPresetMinutes = max(0, minutes); music.sleepTimerRemainingSec = max(0, minutes) * 60 }
@@ -804,6 +814,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         }
         try await updateSettings(bundle.settings)
         customStylePacks = (try? JSONDecoder().decode([KtvStylePack].self, from: Data(settings.customStylePacksJson.utf8))) ?? []
+        bootstrapChartBridge()
         await refreshDatabase(); toastMessage = "配置已恢复"
     }
     public func selectStylePack(id: String) { editSettings { $0.activeStylePackId = id } }
@@ -866,7 +877,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         }
         if playerState.isPlaying && second % 15 == 0 && second != lastHistorySecond { lastHistorySecond = second
             if let video = videoHub.currentVideo, appMode == .VIDEO && videoSubMode == .CINEMA { try? await database.saveHistory(VideoWatchHistoryEntity(mediaKey: video.mediaKey, sourceType: video.sourceType.rawValue, title: video.title, subtitle: video.subtitle, artworkUrl: video.artworkUrl, streamOrUri: video.contentUri ?? video.streamUrl ?? video.localFilePath ?? "", serverId: video.serverId, remotePath: video.remotePath, jellyfinItemId: video.jellyfinItemId, positionMs: playerState.positionMs, durationMs: playerState.durationMs, playbackSpeed: playerState.playbackSpeed, completed: playerState.durationMs > 0 && playerState.positionMs >= playerState.durationMs - 5000)); if let id = video.jellyfinItemId { try? await jellyfin.reportPlaybackProgress(settings.jellyfinConfig, itemId: id, positionMs: playerState.positionMs, paused: false) } }
-            if let track = music.currentTrack, appMode == .MUSIC { try? await jellyfin.reportPlaybackProgress(settings.jellyfinConfig, itemId: track.id, positionMs: playerState.positionMs, paused: false) }
+            if let track = music.currentTrack, appMode == .MUSIC, !track.isChartPreview { try? await jellyfin.reportPlaybackProgress(settings.jellyfinConfig, itemId: track.id, positionMs: playerState.positionMs, paused: false) }
         }
     }
     public func handleLANRequest(_ request: HTTPRequest) async throws -> [String: Any] {

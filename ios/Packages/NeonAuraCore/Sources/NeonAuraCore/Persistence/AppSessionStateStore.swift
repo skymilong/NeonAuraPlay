@@ -245,7 +245,7 @@ public enum AppSessionStateStore {
             return nil
         }
         guard state.schemaVersion == schemaVersion else { return nil }
-        if state.selectedTab == .AI_AGENT {
+        if state.selectedTab == .AI_AGENT || state.selectedTab == .QUEUE {
             state.selectedTab = .DISCOVER
         }
         var sanitized: [String: PersistedLibrarySnapshot] = [:]

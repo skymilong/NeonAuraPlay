@@ -51,6 +51,7 @@ public final class JellyfinApiClient {
     }
 
     public func rebuildTrackUrls(config: JellyfinConfig, track: JellyfinTrack) -> JellyfinTrack {
+        if track.isChartPreview { return track }
         var copy = track
         if let stream = try? streamURL(config: config, itemId: track.id) {
             copy.streamUrl = stream.absoluteString
@@ -67,6 +68,72 @@ public final class JellyfinApiClient {
             copy.imageUrl = img.absoluteString
         }
         return copy
+    }
+
+    public func buildDirectTrack(
+        config: JellyfinConfig,
+        itemId: String,
+        title: String,
+        artist: String,
+        album: String = "",
+        durationMs: Int64 = 0,
+        fallbackImageUrl: String? = nil,
+        isFavorite: Bool = false
+    ) -> JellyfinTrack? {
+        let cleanId = itemId.trimmed
+        let token = config.apiKey.trimmed
+        guard !cleanId.isEmpty, !token.isEmpty else { return nil }
+        guard let stream = try? streamURL(config: config, itemId: cleanId) else { return nil }
+        let fallback = fallbackImageUrl?.trimmed
+        let primaryImage = (fallback?.isEmpty == false ? fallback : nil)
+            ?? (try? imageURL(config: config, itemId: cleanId, maxWidth: 480).absoluteString)
+        return JellyfinTrack(
+            id: cleanId,
+            title: title.trimmed.isEmpty ? "未知曲目" : title.trimmed,
+            artist: artist.trimmed.isEmpty ? "未知歌手" : artist.trimmed,
+            album: album.trimmed,
+            durationMs: max(0, durationMs),
+            imageUrl: primaryImage,
+            streamUrl: stream.absoluteString,
+            authHeader: authHeaders(token: token)["Authorization"],
+            itemType: "Audio",
+            isFavorite: isFavorite
+        )
+    }
+
+    public func buildDirectTrackResolved(
+        config: JellyfinConfig,
+        itemId: String,
+        title: String,
+        artist: String,
+        album: String = "",
+        durationMs: Int64 = 0,
+        fallbackImageUrl: String? = nil,
+        isFavorite: Bool = false
+    ) async -> JellyfinTrack? {
+        if let direct = buildDirectTrack(
+            config: config,
+            itemId: itemId,
+            title: title,
+            artist: artist,
+            album: album,
+            durationMs: durationMs,
+            fallbackImageUrl: fallbackImageUrl,
+            isFavorite: isFavorite
+        ) {
+            return direct
+        }
+        guard let auth = try? await authenticateAndTest(config) else { return nil }
+        return buildDirectTrack(
+            config: auth.resolvedConfig,
+            itemId: itemId,
+            title: title,
+            artist: artist,
+            album: album,
+            durationMs: durationMs,
+            fallbackImageUrl: fallbackImageUrl,
+            isFavorite: isFavorite
+        )
     }
 
     private func sendRaw(_ config: JellyfinConfig, path: String, query: [String: String] = [:], method: String = "GET", body: [String: Any]? = nil) async throws -> HTTPResult {

@@ -14,7 +14,7 @@ struct VersionManagementCard: View {
 
     private var appVersion: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? AppSettings.defaultAppVersion
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "15"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "17"
         return "v\(short) (\(build))"
     }
 

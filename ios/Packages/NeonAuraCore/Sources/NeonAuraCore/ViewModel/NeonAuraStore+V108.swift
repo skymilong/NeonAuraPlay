@@ -38,7 +38,7 @@ extension NeonAuraStore {
             }
 
             let cfg = settings.jellyfinConfig
-            if cfg.isConfigured, let outgoingTrack, savedOutgoingPos > 0 {
+            if cfg.isConfigured, let outgoingTrack, !outgoingTrack.isChartPreview, savedOutgoingPos > 0 {
                 Task { [jellyfin] in
                     try? await jellyfin.reportPlaybackProgress(cfg, itemId: outgoingTrack.id, positionMs: savedOutgoingPos, paused: true)
                 }
@@ -151,6 +151,12 @@ extension NeonAuraStore {
     }
 
     internal func performAddToMusicPlaylist(playlistId: String, tracks: [JellyfinTrack]) {
+        if tracks.allSatisfy(\.isChartPreview) && !tracks.isEmpty {
+            toastMessage = "该曲目尚未入库 Jellyfin，点击「补全」入库后即可加入歌单"
+            return
+        }
+        let eligibleTracks = tracks.filter { !$0.isChartPreview }
+        guard !eligibleTracks.isEmpty else { return }
         let cfg = settings.jellyfinConfig
         guard cfg.isConfigured else { return }
         let playlist = music.playlists.first(where: { $0.id == playlistId })
@@ -162,7 +168,7 @@ extension NeonAuraStore {
         }
         Task {
             do {
-                try await self.jellyfin.addTracksToPlaylist(cfg, playlistId: playlistId, itemIds: tracks.map(\.id))
+                try await self.jellyfin.addTracksToPlaylist(cfg, playlistId: playlistId, itemIds: eligibleTracks.map(\.id))
                 if let refreshed = try? await self.jellyfin.fetchPlaylists(cfg, limit: 80) {
                     self.music.playlists = refreshed
                 }
@@ -316,9 +322,17 @@ extension NeonAuraStore {
 
         music.selectedLibraryId = saved.selectedMusicLibraryId
 
+        let chartBearer = ChartBridgeClient.buildBearerAuthHeader(settings.chartBridgeConfig.token)
         var restoredMap: [String: LibraryPlaybackSnapshot] = [:]
         for (libKey, snap) in saved.librarySnapshots {
-            let rebuiltQueue = snap.queue.map { jellyfin.rebuildTrackUrls(config: cfg, track: $0) }
+            let rebuiltQueue = snap.queue.map { track -> JellyfinTrack in
+                if track.isChartPreview {
+                    var copy = track
+                    copy.authHeader = chartBearer.isEmpty ? nil : chartBearer
+                    return copy
+                }
+                return jellyfin.rebuildTrackUrls(config: cfg, track: track)
+            }
             let safeIdx = rebuiltQueue.isEmpty ? -1 : min(max(0, snap.currentIndex), rebuiltQueue.count - 1)
             restoredMap[libKey] = LibraryPlaybackSnapshot(
                 queue: rebuiltQueue,
@@ -347,11 +361,13 @@ extension NeonAuraStore {
                     playerEngine.setSpeed(activeSnap.playbackSpeed)
                     playerEngine.setPausedSnapshotPosition(positionMs: activeSnap.savedPositionMs, durationMs: track.durationMs)
                 }
-                Task { [weak self, jellyfin] in
-                    let cues = (try? await jellyfin.fetchTrackLyrics(cfg, itemId: track.id)) ?? []
-                    await MainActor.run {
-                        guard let self, self.music.currentTrack?.id == track.id else { return }
-                        self.music.currentLyrics = cues
+                if !track.isChartPreview {
+                    Task { [weak self, jellyfin] in
+                        let cues = (try? await jellyfin.fetchTrackLyrics(cfg, itemId: track.id)) ?? []
+                        await MainActor.run {
+                            guard let self, self.music.currentTrack?.id == track.id else { return }
+                            self.music.currentLyrics = cues
+                        }
                     }
                 }
             }

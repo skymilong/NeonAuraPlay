@@ -609,7 +609,7 @@ struct MediaSearchScreen: View {
                                 if track.isAudiobook || isAudiobookSearchScope {
                                     store.playAudiobookEpisode(track)
                                 } else {
-                                    store.playMusic(track, queue: tracks)
+                                    store.playTrackFromSearch(track)
                                 }
                             },
                             onAddToPlaylist: { addToPlaylistTrack = track }

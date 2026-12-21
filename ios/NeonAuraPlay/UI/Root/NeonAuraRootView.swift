@@ -12,6 +12,7 @@ struct NeonAuraRootView: View {
     @State private var showingLibraryPicker = false
     @State private var showingTimerDialog = false
     @State private var showingCinemaHistory = false
+    @State private var showingAiSheet = false
 
     private var theme: ResolvedNeonTheme {
         ResolvedNeonTheme(
@@ -37,7 +38,10 @@ struct NeonAuraRootView: View {
     }
 
     private var isImmersiveSubscreenOpen: Bool {
-        store.mediaSearch.isOpen || store.audiobookDetail.album != nil
+        store.mediaSearch.isOpen
+            || store.audiobookDetail.album != nil
+            || store.chartHub.showImportTasksScreen
+            || store.chartHub.selectedChart != nil
     }
 
     var body: some View {
@@ -143,6 +147,19 @@ struct NeonAuraRootView: View {
             }
             .environment(\.neonTheme, theme)
         }
+        .sheet(isPresented: $showingAiSheet) {
+            NavigationStack {
+                AiChatScreen()
+                    .navigationTitle("AI 智能助手")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { showingAiSheet = false }
+                        }
+                    }
+            }
+            .environment(\.neonTheme, theme)
+        }
         .sheet(
             isPresented: Binding(
                 get: { store.pendingWhatsNewRelease != nil },
@@ -187,6 +204,14 @@ struct NeonAuraRootView: View {
                 MediaSearchScreen()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .transition(.opacity)
+            } else if store.chartHub.showImportTasksScreen {
+                ChartImportTasksScreen()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.move(edge: .trailing))
+            } else if store.chartHub.selectedChart != nil {
+                ChartDetailScreen()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.move(edge: .trailing))
             } else if store.audiobookDetail.album != nil {
                 AudiobookDetailScreen()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -245,12 +270,27 @@ struct NeonAuraRootView: View {
             }
 
             if store.appMode == .MUSIC {
+                if store.settings.chartBridgeConfig.isConfigured {
+                    topBarIconButton(
+                        icon: "arrow.down.circle.fill",
+                        label: "补全入库进度",
+                        highlighted: store.chartHub.activeImportCount > 0
+                    ) {
+                        store.openChartImportTasksScreen()
+                    }
+                }
                 topBarIconButton(
                     icon: "timer",
                     label: "定时与倍速",
                     highlighted: store.music.sleepTimerRemainingSec > 0 || store.settings.musicPlaybackSchedule.hasActiveRule
                 ) {
                     showingTimerDialog = true
+                }
+                topBarIconButton(
+                    icon: "sparkles",
+                    label: "AI 助手"
+                ) {
+                    showingAiSheet = true
                 }
             } else {
                 topBarIconButton(
@@ -336,6 +376,12 @@ struct NeonAuraRootView: View {
             ZStack(alignment: .bottom) {
                 if store.mediaSearch.isOpen {
                     MediaSearchScreen()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if store.chartHub.showImportTasksScreen {
+                    ChartImportTasksScreen()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if store.chartHub.selectedChart != nil {
+                    ChartDetailScreen()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if store.audiobookDetail.album != nil {
                     AudiobookDetailScreen()
@@ -497,12 +543,25 @@ struct NeonAuraRootView: View {
                         }
                     }
                     if store.appMode == .MUSIC {
+                        if store.settings.chartBridgeConfig.isConfigured {
+                            sidebarToolRow(
+                                icon: "arrow.down.circle.fill",
+                                title: "补全入库进度",
+                                badge: store.chartHub.activeImportCount > 0 ? "\(store.chartHub.activeImportCount)" : nil,
+                                badgeColor: theme.accent
+                            ) {
+                                store.openChartImportTasksScreen()
+                            }
+                        }
                         sidebarToolRow(
                             icon: "timer",
                             title: "定时与倍速",
                             badge: store.music.sleepTimerRemainingSec > 0 ? "\(store.music.sleepTimerRemainingSec / 60)m" : nil
                         ) {
                             showingTimerDialog = true
+                        }
+                        sidebarToolRow(icon: "sparkles", title: "AI 智能助手") {
+                            showingAiSheet = true
                         }
                     }
                     sidebarToolRow(

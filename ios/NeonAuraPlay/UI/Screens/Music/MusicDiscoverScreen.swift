@@ -78,13 +78,13 @@ struct MusicDiscoverScreen: View {
                         }
                         audiobookLibraryShowcaseSection
                     } else {
-                        // 1. Daily Recommendations
-                        dailyPicksSection
-
-                        // 2. Resume & Recent (including Audiobooks!)
-                        if !store.music.recentTracks.isEmpty {
-                            recentAndAudiobooksSection
+                        // 1. Optional Hot Charts (music-bridge — hidden when unconfigured)
+                        if store.settings.chartBridgeConfig.isConfigured {
+                            hotChartsSection
                         }
+
+                        // 2. Daily Recommendations
+                        dailyPicksSection
 
                         // 3. Latest Additions Albums
                         if !store.music.latestAlbums.isEmpty {
@@ -94,6 +94,11 @@ struct MusicDiscoverScreen: View {
                         // 4. Favorites Showcase
                         if !store.music.favoriteTracks.isEmpty {
                             favoritesSection
+                        }
+
+                        // 5. Resume & Recent (moved below recommendations & playlists in v1.0.9)
+                        if !store.music.recentTracks.isEmpty {
+                            recentAndAudiobooksSection
                         }
                     }
                 }
@@ -110,6 +115,132 @@ struct MusicDiscoverScreen: View {
             if store.settings.jellyfinConfig.isConfigured && store.music.dailyPicks.isEmpty && store.music.tracks.isEmpty {
                 store.loadMusicHub()
             }
+        }
+    }
+
+    // MARK: - Optional Hot Charts (music-bridge — v1.0.9 / v1.0.10)
+
+    private var hotChartsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            NeonSectionHeader(
+                title: "热门榜单",
+                subtitle: store.settings.chartBridgeConfig.serviceName,
+                icon: "chart.bar.fill"
+            ) {
+                HStack(spacing: 6) {
+                    Button {
+                        store.openChartImportTasksScreen()
+                    } label: {
+                        let active = store.chartHub.activeImportCount
+                        Label(active > 0 ? "补全进度 (\(active))" : "补全进度", systemImage: "arrow.down.circle")
+                    }
+                    .buttonStyle(
+                        NeonSecondaryButtonStyle(
+                            compact: true,
+                            tint: store.chartHub.activeImportCount > 0 ? theme.accent : theme.textSecondary
+                        )
+                    )
+
+                    Button {
+                        store.loadMusicCharts(force: true)
+                    } label: {
+                        if store.chartHub.isLoadingCharts {
+                            ProgressView().scaleEffect(0.75)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
+                    .buttonStyle(NeonSecondaryButtonStyle(compact: true))
+                }
+            }
+
+            if let err = store.chartHub.chartsError, !err.isEmpty {
+                Text(err)
+                    .font(theme.captionFont(12))
+                    .foregroundStyle(theme.error)
+                    .neonCard(padding: 10)
+            } else if store.chartHub.isLoadingCharts && store.chartHub.charts.isEmpty {
+                ProgressView("正在加载热门榜单...")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+            } else if store.chartHub.charts.isEmpty {
+                Text("暂无可用榜单，点击右上角刷新或检查榜单服务配置。")
+                    .font(theme.captionFont(12.5))
+                    .foregroundStyle(theme.textMuted)
+                    .neonCard(padding: 12)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 12) {
+                        ForEach(store.chartHub.charts) { chart in
+                            hotChartCard(chart)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func hotChartCard(_ chart: MusicChartSummary) -> some View {
+        let width: CGFloat = isRegular ? 248 : 228
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                AsyncArtworkImage(
+                    urlString: chart.coverUrl,
+                    cornerRadius: 10,
+                    placeholderIcon: "chart.bar.fill"
+                )
+                .frame(width: 52, height: 52)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(chart.name)
+                        .font(theme.bodyFont(14, weight: .bold))
+                        .foregroundStyle(theme.textPrimary)
+                        .lineLimit(1)
+
+                    HStack(spacing: 5) {
+                        if !chart.source.isEmpty {
+                            NeonStatusBadge(text: chart.source, color: theme.accent)
+                        }
+                        if !chart.updatedAt.isEmpty {
+                            Text(chart.updatedAt)
+                                .font(theme.captionFont(10.5))
+                                .foregroundStyle(theme.textMuted)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Text(chart.matchRatioText)
+                        .font(theme.captionFont(11, weight: .semibold))
+                        .foregroundStyle(theme.success)
+                }
+            }
+
+            if !chart.previewTracks.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(chart.previewTracks.prefix(3)) { preview in
+                        HStack(spacing: 5) {
+                            Text("\(preview.rank).")
+                                .font(theme.captionFont(11, weight: .bold))
+                                .foregroundStyle(theme.accent)
+                                .frame(width: 16, alignment: .leading)
+                            Text(preview.title)
+                                .font(theme.captionFont(11.5, weight: .medium))
+                                .foregroundStyle(theme.textPrimary)
+                                .lineLimit(1)
+                            Text("- \(preview.artist)")
+                                .font(theme.captionFont(11))
+                                .foregroundStyle(theme.textSecondary)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(width: width, alignment: .leading)
+        .neonCard(padding: 11)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            store.openMusicChart(chart)
         }
     }
 

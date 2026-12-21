@@ -64,6 +64,7 @@ struct DockedMiniPlayerBar: View {
 
     private var modeBadgeText: String {
         if store.appMode == .MUSIC {
+            if store.music.currentTrack?.isChartPreview == true { return "试听" }
             return store.music.currentTrack?.isAudiobook == true ? "有声书" : "音乐"
         } else if store.videoSubMode == .KTV {
             return store.playerState.vocalChannelMode.shortLabel

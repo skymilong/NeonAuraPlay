@@ -479,12 +479,13 @@ public struct AiConfig: Codable, Equatable, Sendable {
 
 public struct AppSettings: Codable, Equatable, Sendable {
     public static let defaultGitHubReleaseRepo = "skymilong/NeonAuraPlay"
-    public static let defaultAppVersion = "1.0.8"
+    public static let defaultAppVersion = "1.0.10"
     public var appMode: AppMode
     public var videoSubMode: VideoSubMode
     public var videoDefaultSpeed: Double
     public var videoAutoResume: Bool
     public var jellyfinConfig: JellyfinConfig
+    public var chartBridgeConfig: ChartBridgeConfig
     public var aiConfig: AiConfig
     public var defaultUsername: String
     public var fairRoundRobinEnabled: Bool
@@ -507,12 +508,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var statusBarLyricEnabled: Bool
     public var lastSeenWhatsNewVersion: String
     public var dismissedUpdateTag: String
-    public init(appMode: AppMode = AppMode.VIDEO, videoSubMode: VideoSubMode = VideoSubMode.CINEMA, videoDefaultSpeed: Double = 1.0, videoAutoResume: Bool = true, jellyfinConfig: JellyfinConfig = JellyfinConfig(), aiConfig: AiConfig = AiConfig(), defaultUsername: String = "房主", fairRoundRobinEnabled: Bool = true, lanServerPort: Int = 8899, lanRoomPasscode: String = "", lanAutoStart: Bool = true, subtitleFontSizeSp: Double = 24, hdForceMode: Bool = false, uiScale: Double = 0.92, themeAppearanceMode: ThemeAppearanceMode = ThemeAppearanceMode.DARK, activeStylePackId: String = "studio_default", customStylePacksJson: String = "", styleVisualTuningJson: String = "", musicPlaybackSchedule: MusicPlaybackSchedule = MusicPlaybackSchedule(), githubReleaseRepo: String = AppSettings.defaultGitHubReleaseRepo, sidebarDisplayMode: SidebarDisplayMode = .EXPANDED, videoGridLayout: Bool = true, searchHistoryJson: String = "[]", dynamicIslandEnabled: Bool = true, statusBarLyricEnabled: Bool = true, lastSeenWhatsNewVersion: String = "", dismissedUpdateTag: String = "") {
+    public var chartImportTasksJson: String
+    public init(appMode: AppMode = AppMode.VIDEO, videoSubMode: VideoSubMode = VideoSubMode.CINEMA, videoDefaultSpeed: Double = 1.0, videoAutoResume: Bool = true, jellyfinConfig: JellyfinConfig = JellyfinConfig(), chartBridgeConfig: ChartBridgeConfig = ChartBridgeConfig(), aiConfig: AiConfig = AiConfig(), defaultUsername: String = "房主", fairRoundRobinEnabled: Bool = true, lanServerPort: Int = 8899, lanRoomPasscode: String = "", lanAutoStart: Bool = true, subtitleFontSizeSp: Double = 24, hdForceMode: Bool = false, uiScale: Double = 0.92, themeAppearanceMode: ThemeAppearanceMode = ThemeAppearanceMode.DARK, activeStylePackId: String = "studio_default", customStylePacksJson: String = "", styleVisualTuningJson: String = "", musicPlaybackSchedule: MusicPlaybackSchedule = MusicPlaybackSchedule(), githubReleaseRepo: String = AppSettings.defaultGitHubReleaseRepo, sidebarDisplayMode: SidebarDisplayMode = .EXPANDED, videoGridLayout: Bool = true, searchHistoryJson: String = "[]", dynamicIslandEnabled: Bool = true, statusBarLyricEnabled: Bool = true, lastSeenWhatsNewVersion: String = "", dismissedUpdateTag: String = "", chartImportTasksJson: String = "[]") {
         self.appMode = appMode
         self.videoSubMode = videoSubMode
         self.videoDefaultSpeed = videoDefaultSpeed
         self.videoAutoResume = videoAutoResume
         self.jellyfinConfig = jellyfinConfig
+        self.chartBridgeConfig = chartBridgeConfig
         self.aiConfig = aiConfig
         self.defaultUsername = defaultUsername
         self.fairRoundRobinEnabled = fairRoundRobinEnabled
@@ -536,8 +539,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.statusBarLyricEnabled = statusBarLyricEnabled
         self.lastSeenWhatsNewVersion = lastSeenWhatsNewVersion
         self.dismissedUpdateTag = dismissedUpdateTag
+        self.chartImportTasksJson = chartImportTasksJson
     }
-    enum CodingKeys: String, CodingKey { case appMode, videoSubMode, videoDefaultSpeed, videoAutoResume, jellyfinConfig, aiConfig, defaultUsername, fairRoundRobinEnabled, lanServerPort, lanRoomPasscode, lanAutoStart, subtitleFontSizeSp, hdForceMode, uiScale, themeAppearanceMode, activeStylePackId, customStylePacksJson, styleVisualTuningJson, musicPlaybackSchedule, githubReleaseRepo, sidebarDisplayMode, videoGridLayout, searchHistoryJson, dynamicIslandEnabled, statusBarLyricEnabled, lastSeenWhatsNewVersion, dismissedUpdateTag }
+    enum CodingKeys: String, CodingKey { case appMode, videoSubMode, videoDefaultSpeed, videoAutoResume, jellyfinConfig, chartBridgeConfig, aiConfig, defaultUsername, fairRoundRobinEnabled, lanServerPort, lanRoomPasscode, lanAutoStart, subtitleFontSizeSp, hdForceMode, uiScale, themeAppearanceMode, activeStylePackId, customStylePacksJson, styleVisualTuningJson, musicPlaybackSchedule, githubReleaseRepo, sidebarDisplayMode, videoGridLayout, searchHistoryJson, dynamicIslandEnabled, statusBarLyricEnabled, lastSeenWhatsNewVersion, dismissedUpdateTag, chartImportTasksJson }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         appMode = try c.decodeIfPresent(AppMode.self, forKey: .appMode) ?? AppMode.VIDEO
@@ -545,6 +549,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         videoDefaultSpeed = try c.decodeIfPresent(Double.self, forKey: .videoDefaultSpeed) ?? 1.0
         videoAutoResume = try c.decodeIfPresent(Bool.self, forKey: .videoAutoResume) ?? true
         jellyfinConfig = try c.decodeIfPresent(JellyfinConfig.self, forKey: .jellyfinConfig) ?? JellyfinConfig()
+        chartBridgeConfig = try c.decodeIfPresent(ChartBridgeConfig.self, forKey: .chartBridgeConfig) ?? ChartBridgeConfig()
         aiConfig = try c.decodeIfPresent(AiConfig.self, forKey: .aiConfig) ?? AiConfig()
         defaultUsername = try c.decodeIfPresent(String.self, forKey: .defaultUsername) ?? "房主"
         fairRoundRobinEnabled = try c.decodeIfPresent(Bool.self, forKey: .fairRoundRobinEnabled) ?? true
@@ -568,7 +573,377 @@ public struct AppSettings: Codable, Equatable, Sendable {
         statusBarLyricEnabled = try c.decodeIfPresent(Bool.self, forKey: .statusBarLyricEnabled) ?? true
         lastSeenWhatsNewVersion = try c.decodeIfPresent(String.self, forKey: .lastSeenWhatsNewVersion) ?? ""
         dismissedUpdateTag = try c.decodeIfPresent(String.self, forKey: .dismissedUpdateTag) ?? ""
+        chartImportTasksJson = try c.decodeIfPresent(String.self, forKey: .chartImportTasksJson) ?? "[]"
     }
+}
+
+// MARK: - Optional music-bridge Chart Integration Models (v1.0.9 / v1.0.10)
+
+public struct ChartBridgeConfig: Codable, Equatable, Sendable {
+    public var baseUrl: String
+    public var token: String
+    public var serviceName: String
+
+    public var isConfigured: Bool { !baseUrl.trimmed.isEmpty }
+
+    public init(baseUrl: String = "", token: String = "", serviceName: String = "热门榜单服务") {
+        self.baseUrl = baseUrl
+        self.token = token
+        self.serviceName = serviceName
+    }
+
+    enum CodingKeys: String, CodingKey { case baseUrl, token, serviceName }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        baseUrl = try c.decodeIfPresent(String.self, forKey: .baseUrl) ?? ""
+        token = try c.decodeIfPresent(String.self, forKey: .token) ?? ""
+        let rawName = (try c.decodeIfPresent(String.self, forKey: .serviceName) ?? "").trimmed
+        serviceName = rawName.isEmpty ? "热门榜单服务" : rawName
+    }
+}
+
+public struct ChartPreviewTrack: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { "\(rank)_\(title)_\(artist)" }
+    public var rank: Int
+    public var title: String
+    public var artist: String
+
+    public init(rank: Int, title: String, artist: String) {
+        self.rank = rank
+        self.title = title
+        self.artist = artist
+    }
+}
+
+public struct MusicChartSummary: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var source: String
+    public var coverUrl: String?
+    public var updatedAt: String
+    public var trackCount: Int
+    public var matchedCount: Int
+    public var previewTracks: [ChartPreviewTrack]
+
+    public var matchRatioText: String {
+        trackCount > 0 ? "已收录 \(matchedCount) / \(trackCount) 首" : "已收录 \(matchedCount) 首"
+    }
+
+    public init(
+        id: String,
+        name: String,
+        source: String = "",
+        coverUrl: String? = nil,
+        updatedAt: String = "",
+        trackCount: Int = 0,
+        matchedCount: Int = 0,
+        previewTracks: [ChartPreviewTrack] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.source = source
+        self.coverUrl = coverUrl
+        self.updatedAt = updatedAt
+        self.trackCount = trackCount
+        self.matchedCount = matchedCount
+        self.previewTracks = previewTracks
+    }
+}
+
+public enum ChartImportStatus: String, Codable, Equatable, Sendable, CaseIterable {
+    case NONE = "none"
+    case PENDING = "pending"
+    case DOWNLOADING = "downloading"
+    case TAGGING = "tagging"
+    case MOVING = "moving"
+    case SCANNING = "scanning"
+    case DONE = "done"
+    case NEEDS_REVIEW = "needs_review"
+    case FAILED = "failed"
+
+    public var wireValue: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .NONE: return "未入库"
+        case .PENDING: return "排队中"
+        case .DOWNLOADING: return "下载中"
+        case .TAGGING: return "打标中"
+        case .MOVING: return "归档中"
+        case .SCANNING: return "扫描入库"
+        case .DONE: return "已入库"
+        case .NEEDS_REVIEW: return "待审核"
+        case .FAILED: return "补全失败"
+        }
+    }
+
+    public var stageIndex: Int {
+        switch self {
+        case .PENDING: return 0
+        case .DOWNLOADING: return 1
+        case .TAGGING: return 2
+        case .MOVING: return 3
+        case .SCANNING: return 4
+        case .DONE: return 5
+        case .NONE, .NEEDS_REVIEW, .FAILED: return -1
+        }
+    }
+
+    public var isInFlight: Bool {
+        switch self {
+        case .PENDING, .DOWNLOADING, .TAGGING, .MOVING, .SCANNING:
+            return true
+        case .NONE, .DONE, .NEEDS_REVIEW, .FAILED:
+            return false
+        }
+    }
+
+    public static func fromWire(_ raw: String?) -> ChartImportStatus {
+        let clean = raw?.trimmed.lowercased() ?? ""
+        switch clean {
+        case "pending", "queued", "waiting": return .PENDING
+        case "downloading", "running", "processing", "importing": return .DOWNLOADING
+        case "tagging", "metadata", "tag": return .TAGGING
+        case "moving", "archiving", "archive", "organizing": return .MOVING
+        case "scanning", "indexing", "jellyfin_scan": return .SCANNING
+        case "done", "already_in_library", "completed", "success", "matched", "imported": return .DONE
+        case "needs_review", "review", "manual_review", "ambiguous": return .NEEDS_REVIEW
+        case "failed", "error", "cancelled", "canceled": return .FAILED
+        default: return .NONE
+        }
+    }
+}
+
+public struct MusicChartTrack: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { uniqueKey }
+    public var rank: Int
+    public var title: String
+    public var artist: String
+    public var album: String
+    public var durationMs: Int64
+    public var coverUrl: String?
+    public var jellyfinItemId: String?
+    public var streamUrl: String?
+    public var importStatus: ChartImportStatus
+    public var sourceRef: String?
+    public var importProgress: Int?
+    public var importTaskId: String?
+    public var importMessage: String?
+
+    public var isMatchedInLibrary: Bool {
+        !(jellyfinItemId?.trimmed.isEmpty ?? true) || importStatus == .DONE
+    }
+
+    public var canPreviewStream: Bool {
+        !(streamUrl?.trimmed.isEmpty ?? true)
+    }
+
+    public var uniqueKey: String {
+        "\(rank)_\(title.trimmed)_\(artist.trimmed)"
+    }
+
+    public init(
+        rank: Int,
+        title: String,
+        artist: String,
+        album: String = "",
+        durationMs: Int64 = 0,
+        coverUrl: String? = nil,
+        jellyfinItemId: String? = nil,
+        streamUrl: String? = nil,
+        importStatus: ChartImportStatus = .NONE,
+        sourceRef: String? = nil,
+        importProgress: Int? = nil,
+        importTaskId: String? = nil,
+        importMessage: String? = nil
+    ) {
+        self.rank = rank
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.durationMs = durationMs
+        self.coverUrl = coverUrl
+        self.jellyfinItemId = jellyfinItemId
+        self.streamUrl = streamUrl
+        self.importStatus = importStatus
+        self.sourceRef = sourceRef
+        self.importProgress = importProgress
+        self.importTaskId = importTaskId
+        self.importMessage = importMessage
+    }
+}
+
+public struct MusicChartDetail: Codable, Equatable, Sendable, Identifiable {
+    public var id: String
+    public var name: String
+    public var source: String
+    public var coverUrl: String?
+    public var updatedAt: String
+    public var trackCount: Int
+    public var matchedCount: Int
+    public var tracks: [MusicChartTrack]
+
+    public var effectiveTrackCount: Int {
+        trackCount > 0 ? trackCount : tracks.count
+    }
+
+    public var effectiveMatchedCount: Int {
+        if !tracks.isEmpty {
+            return tracks.filter { !($0.jellyfinItemId?.trimmed.isEmpty ?? true) }.count
+        }
+        return matchedCount
+    }
+
+    public init(
+        id: String,
+        name: String,
+        source: String = "",
+        coverUrl: String? = nil,
+        updatedAt: String = "",
+        trackCount: Int = 0,
+        matchedCount: Int = 0,
+        tracks: [MusicChartTrack] = []
+    ) {
+        self.id = id
+        self.name = name
+        self.source = source
+        self.coverUrl = coverUrl
+        self.updatedAt = updatedAt
+        self.trackCount = trackCount
+        self.matchedCount = matchedCount
+        self.tracks = tracks
+    }
+}
+
+public struct ChartImportTaskResult: Equatable, Sendable {
+    public var taskId: String
+    public var status: ChartImportStatus
+    public var message: String
+    public var errorMessage: String
+    public var jellyfinItemId: String?
+    public var alreadyInLibrary: Bool
+
+    public init(
+        taskId: String,
+        status: ChartImportStatus,
+        message: String = "",
+        errorMessage: String = "",
+        jellyfinItemId: String? = nil,
+        alreadyInLibrary: Bool = false
+    ) {
+        self.taskId = taskId
+        self.status = status
+        self.message = message
+        self.errorMessage = errorMessage
+        self.jellyfinItemId = jellyfinItemId
+        self.alreadyInLibrary = alreadyInLibrary
+    }
+}
+
+public struct ChartImportPollResult: Equatable, Sendable {
+    public var taskId: String
+    public var status: ChartImportStatus
+    public var progress: Int?
+    public var jellyfinItemId: String?
+    public var message: String?
+    public var errorMessage: String?
+
+    public init(
+        taskId: String,
+        status: ChartImportStatus,
+        progress: Int? = nil,
+        jellyfinItemId: String? = nil,
+        message: String? = nil,
+        errorMessage: String? = nil
+    ) {
+        self.taskId = taskId
+        self.status = status
+        self.progress = progress
+        self.jellyfinItemId = jellyfinItemId
+        self.message = message
+        self.errorMessage = errorMessage
+    }
+}
+
+public struct ChartImportTaskItem: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { taskId }
+    public var taskId: String
+    public var trackKey: String
+    public var title: String
+    public var artist: String
+    public var album: String
+    public var coverUrl: String?
+    public var sourceChartId: String
+    public var sourceChartName: String
+    public var sourceRef: String?
+    public var status: ChartImportStatus
+    public var progress: Int?
+    public var message: String
+    public var errorMessage: String
+    public var jellyfinItemId: String?
+    public var createdAtMs: Int64
+    public var updatedAtMs: Int64
+
+    public var canPlayLossless: Bool { status == .DONE }
+
+    public init(
+        taskId: String,
+        trackKey: String,
+        title: String,
+        artist: String,
+        album: String = "",
+        coverUrl: String? = nil,
+        sourceChartId: String = "",
+        sourceChartName: String = "",
+        sourceRef: String? = nil,
+        status: ChartImportStatus = .PENDING,
+        progress: Int? = nil,
+        message: String = "",
+        errorMessage: String = "",
+        jellyfinItemId: String? = nil,
+        createdAtMs: Int64 = Date.nowMilliseconds,
+        updatedAtMs: Int64 = Date.nowMilliseconds
+    ) {
+        self.taskId = taskId
+        self.trackKey = trackKey
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.coverUrl = coverUrl
+        self.sourceChartId = sourceChartId
+        self.sourceChartName = sourceChartName
+        self.sourceRef = sourceRef
+        self.status = status
+        self.progress = progress
+        self.message = message
+        self.errorMessage = errorMessage
+        self.jellyfinItemId = jellyfinItemId
+        self.createdAtMs = createdAtMs
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
+public struct ChartHubUiState: Equatable, Sendable {
+    public var charts: [MusicChartSummary] = []
+    public var isLoadingCharts: Bool = false
+    public var chartsError: String? = nil
+    public var selectedChart: MusicChartDetail? = nil
+    public var isLoadingDetail: Bool = false
+    public var detailError: String? = nil
+    public var onlyMatchedFilter: Bool = false
+    public var isSyncingPlaylist: Bool = false
+    public var importTasks: [ChartImportTaskItem] = []
+    public var showImportTasksScreen: Bool = false
+    public var isRefreshingImportTasks: Bool = false
+    public var isTesting: Bool = false
+    public var testState: ServiceTestState = .IDLE
+    public var testStatus: String? = nil
+
+    public var activeImportCount: Int {
+        importTasks.filter { $0.status.isInFlight }.count
+    }
+
+    public init() {}
 }
 
 public struct JellyfinPage<T: Sendable>: Sendable {

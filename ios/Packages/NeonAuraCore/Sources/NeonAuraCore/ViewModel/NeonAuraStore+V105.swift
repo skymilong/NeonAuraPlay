@@ -122,6 +122,10 @@ extension NeonAuraStore {
     }
 
     internal func performToggleFavorite(_ track: JellyfinTrack) async {
+        if track.isChartPreview {
+            toastMessage = "当前为榜单试听流，请先点击「补全」入库后再收藏"
+            return
+        }
         let config = settings.jellyfinConfig
         let key = LocalFavoritesStore.accountKey(for: config)
         let aliases = LocalFavoritesStore.accountKeyAliases(for: config).filter { $0 != key }
