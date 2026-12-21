@@ -137,6 +137,18 @@ object AppVersionCatalog {
     fun buildHistory(currentVersionName: String = BuildConfig.VERSION_NAME): List<AppReleaseEntry> = listOf(
         AppReleaseEntry(
             versionName = "v$currentVersionName",
+            title = "可选榜单扩展服务（music-bridge）、独立补全进度页与发现页重排",
+            highlights = listOf(
+                "【新特性】设置页新增可选「榜单扩展服务 (music-bridge)」配置（未配置时完全隐藏），支持可选 Bearer Token 鉴权、?refresh=1 强制刷新、连通验证与加密配置备份同步",
+                "【新特性】全新榜单详情页支持已入库 Jellyfin 无损直连、代理试听、「仅看已入库」筛选、一键「补全」入库与一键同步为 Jellyfin 歌单",
+                "【新特性】新增独立「补全入库进度」中心页面，支持 6 阶段流水线进度条（排队→下载→打标→归档→扫描→入库）、状态筛选、一键刷新、失败重试、重启持久追踪及入库后一键无损播放",
+                "【新特性】优化音乐发现页内容排布：将「热门榜单」与「今日推荐单曲」置顶展示，「最近播放 · 续播」下移至歌单板块下方",
+                "【修复】修复榜单试听代理流在播放上报、收藏/加歌单及冷启动会话恢复时误走 Jellyfin 接口导致异常的问题",
+                "【修复】修复修改榜单服务地址时未自动清空旧 Token，以及补全中间态与跨页轮询同步问题"
+            )
+        ),
+        AppReleaseEntry(
+            versionName = "v1.0.8",
             title = "启动自动检查更新、内置更新详情选择与首页一次性更新日志",
             highlights = listOf(
                 "【新特性】每次启动应用自动静默检查 GitHub Releases 新版本，检测到新版本时在首页弹出提醒，支持「稍后再说」或「忽略此版本」",

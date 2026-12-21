@@ -129,6 +129,8 @@ import com.example.ui.components.WhatsNewDialog
 import com.example.ui.screens.AiChatScreen
 import com.example.ui.screens.AudiobookDetailScreen
 import com.example.ui.screens.CacheScreen
+import com.example.ui.screens.ChartDetailScreen
+import com.example.ui.screens.ChartImportTasksScreen
 import com.example.ui.screens.CinemaQueueAndHistoryScreen
 import com.example.ui.screens.DiscoverScreen
 import com.example.ui.screens.JellyfinMusicScreen
@@ -156,6 +158,24 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.ktvAppBackground
 import com.example.viewmodel.KtvViewModel
+import com.example.viewmodel.clearChartBridgeConfig
+import com.example.viewmodel.clearChartBridgeTestStatus
+import com.example.viewmodel.clearFinishedChartImportTasks
+import com.example.viewmodel.closeChartImportTasksScreen
+import com.example.viewmodel.closeMusicChart
+import com.example.viewmodel.loadMusicCharts
+import com.example.viewmodel.openChartImportTasksScreen
+import com.example.viewmodel.openMusicChart
+import com.example.viewmodel.playAllChartTracks
+import com.example.viewmodel.playChartTrack
+import com.example.viewmodel.playCompletedImportTask
+import com.example.viewmodel.refreshAllChartImportTasks
+import com.example.viewmodel.refreshSelectedChart
+import com.example.viewmodel.requestChartTrackImport
+import com.example.viewmodel.retryChartImportTask
+import com.example.viewmodel.syncChartMatchedToJellyfinPlaylist
+import com.example.viewmodel.testAndSaveChartBridgeConfig
+import com.example.viewmodel.toggleChartOnlyMatchedFilter
 import com.example.viewmodel.MusicLibrarySection
 import com.example.viewmodel.attachLocalSubtitleToCurrentVideo
 import com.example.viewmodel.cacheCurrentOpenListVideo
@@ -346,6 +366,7 @@ private fun NeonKtvAppContent(
     val indexStatus by viewModel.indexStatus.collectAsStateWithLifecycle()
     val discoverState by viewModel.discoverState.collectAsStateWithLifecycle()
     val musicState by viewModel.musicState.collectAsStateWithLifecycle()
+    val chartHubState by viewModel.chartHubState.collectAsStateWithLifecycle()
     val musicSearchState by viewModel.musicSearchState.collectAsStateWithLifecycle()
     val audiobookDetailState by viewModel.audiobookDetailState.collectAsStateWithLifecycle()
     val videoHubState by viewModel.videoHubState.collectAsStateWithLifecycle()
@@ -398,10 +419,17 @@ private fun NeonKtvAppContent(
         }
     }
 
-    BackHandler(enabled = showSearchScreen || isStageFullscreen || selectedTab != AppTab.DISCOVER) {
+    BackHandler(
+        enabled = showSearchScreen ||
+            isStageFullscreen ||
+            (selectedTab == AppTab.DISCOVER && (chartHubState.showImportTasksScreen || chartHubState.selectedChart != null)) ||
+            selectedTab != AppTab.DISCOVER
+    ) {
         when {
             showSearchScreen -> showSearchScreen = false
             isStageFullscreen -> viewModel.setStageFullscreen(false)
+            selectedTab == AppTab.DISCOVER && chartHubState.showImportTasksScreen -> viewModel.closeChartImportTasksScreen()
+            selectedTab == AppTab.DISCOVER && chartHubState.selectedChart != null -> viewModel.closeMusicChart()
             else -> viewModel.selectTab(AppTab.DISCOVER)
         }
     }
@@ -668,40 +696,71 @@ private fun NeonKtvAppContent(
                                         modifier = contentMod
                                     )
 
-                                    else -> MusicDiscoverScreen(
-                                        musicState = musicState,
-                                        jellyfinConfig = settings.jellyfinConfig,
-                                        onSelectLibrary = { viewModel.selectJellyfinLibrary(it) },
-                                        onRefreshLibrary = { viewModel.loadJellyfinLibrary() },
-                                        onRefreshDaily = { viewModel.refreshDailyPicks() },
-                                        onPlayTrack = { track, list ->
-                                            if (musicState.currentTrack?.id == track.id) {
-                                                viewModel.setStageFullscreen(true)
-                                            } else {
-                                                viewModel.playJellyfinTrack(track, list)
-                                            }
-                                        },
-                                        onToggleFavorite = { viewModel.toggleTrackFavorite(it) },
-                                        onStartInstantMix = { viewModel.startInstantMix() },
-                                        onOpenPlaylist = { playlist ->
-                                            viewModel.selectJellyfinPlaylist(playlist)
-                                            viewModel.selectTab(AppTab.MUSIC_LIBRARY)
-                                        },
-                                        onCreatePlaylist = { showCreatePlaylistDialog = true },
-                                        onAddToPlaylist = { addToPlaylistTargetTrack = it },
-                                        onOpenAlbum = { album ->
-                                            viewModel.selectJellyfinAlbum(album)
-                                            viewModel.selectTab(AppTab.MUSIC_LIBRARY)
-                                        },
-                                        onOpenFavoritesTab = {
-                                            viewModel.selectMusicLibrarySection(MusicLibrarySection.FAVORITES)
-                                            viewModel.selectTab(AppTab.MUSIC_LIBRARY)
-                                        },
-                                        onToggleDisplayLayout = { viewModel.toggleMusicLibraryDisplayLayout() },
-                                        onLoadMoreAlbums = { viewModel.loadMoreMusicAlbums() },
-                                        onGoToSettings = { viewModel.selectTab(AppTab.SETTINGS) },
-                                        modifier = contentMod
-                                    )
+                                    else -> when {
+                                        chartHubState.showImportTasksScreen -> ChartImportTasksScreen(
+                                            chartHubState = chartHubState,
+                                            jellyfinConfigured = settings.jellyfinConfig.isConfigured,
+                                            onBack = { viewModel.closeChartImportTasksScreen() },
+                                            onRefreshAll = { viewModel.refreshAllChartImportTasks() },
+                                            onClearFinished = { viewModel.clearFinishedChartImportTasks() },
+                                            onPlayCompleted = { viewModel.playCompletedImportTask(it) },
+                                            onRetryTask = { viewModel.retryChartImportTask(it) },
+                                            modifier = contentMod
+                                        )
+                                        chartHubState.selectedChart != null -> ChartDetailScreen(
+                                            chartHubState = chartHubState,
+                                            currentPlayingTrackId = musicState.currentTrack?.id,
+                                            jellyfinConfigured = settings.jellyfinConfig.isConfigured,
+                                            onBack = { viewModel.closeMusicChart() },
+                                            onRefresh = { viewModel.refreshSelectedChart() },
+                                            onOpenImportTasks = { viewModel.openChartImportTasksScreen() },
+                                            onToggleOnlyMatched = { viewModel.toggleChartOnlyMatchedFilter() },
+                                            onPlayAll = { viewModel.playAllChartTracks() },
+                                            onSyncPlaylist = { viewModel.syncChartMatchedToJellyfinPlaylist() },
+                                            onPlayTrack = { viewModel.playChartTrack(it) },
+                                            onRequestImport = { viewModel.requestChartTrackImport(it) },
+                                            modifier = contentMod
+                                        )
+                                        else -> MusicDiscoverScreen(
+                                            musicState = musicState,
+                                            jellyfinConfig = settings.jellyfinConfig,
+                                            chartBridgeConfig = settings.chartBridgeConfig,
+                                            chartHubState = chartHubState,
+                                            onOpenChart = { viewModel.openMusicChart(it) },
+                                            onRefreshCharts = { viewModel.loadMusicCharts(force = true) },
+                                            onOpenImportTasks = { viewModel.openChartImportTasksScreen() },
+                                            onSelectLibrary = { viewModel.selectJellyfinLibrary(it) },
+                                            onRefreshLibrary = { viewModel.loadJellyfinLibrary() },
+                                            onRefreshDaily = { viewModel.refreshDailyPicks() },
+                                            onPlayTrack = { track, list ->
+                                                if (musicState.currentTrack?.id == track.id) {
+                                                    viewModel.setStageFullscreen(true)
+                                                } else {
+                                                    viewModel.playJellyfinTrack(track, list)
+                                                }
+                                            },
+                                            onToggleFavorite = { viewModel.toggleTrackFavorite(it) },
+                                            onStartInstantMix = { viewModel.startInstantMix() },
+                                            onOpenPlaylist = { playlist ->
+                                                viewModel.selectJellyfinPlaylist(playlist)
+                                                viewModel.selectTab(AppTab.MUSIC_LIBRARY)
+                                            },
+                                            onCreatePlaylist = { showCreatePlaylistDialog = true },
+                                            onAddToPlaylist = { addToPlaylistTargetTrack = it },
+                                            onOpenAlbum = { album ->
+                                                viewModel.selectJellyfinAlbum(album)
+                                                viewModel.selectTab(AppTab.MUSIC_LIBRARY)
+                                            },
+                                            onOpenFavoritesTab = {
+                                                viewModel.selectMusicLibrarySection(MusicLibrarySection.FAVORITES)
+                                                viewModel.selectTab(AppTab.MUSIC_LIBRARY)
+                                            },
+                                            onToggleDisplayLayout = { viewModel.toggleMusicLibraryDisplayLayout() },
+                                            onLoadMoreAlbums = { viewModel.loadMoreMusicAlbums() },
+                                            onGoToSettings = { viewModel.selectTab(AppTab.SETTINGS) },
+                                            modifier = contentMod
+                                        )
+                                    }
                                 }
                             }
 
@@ -876,6 +935,10 @@ private fun NeonKtvAppContent(
                                 onRebuildKtvIndex = { viewModel.rebuildKtvIndex() },
                                 onTestAndSaveJellyfin = { viewModel.testAndSaveJellyfinConfig(it) },
                                 onClearJellyfinTest = { viewModel.clearJellyfinTestStatus() },
+                                chartHubState = chartHubState,
+                                onTestAndSaveChartBridge = { viewModel.testAndSaveChartBridgeConfig(it) },
+                                onClearChartBridge = { viewModel.clearChartBridgeConfig() },
+                                onClearChartBridgeTest = { viewModel.clearChartBridgeTestStatus() },
                                 onSaveAiConfig = { viewModel.saveAiConfig(it) },
                                 onTestAndSaveAiConfig = { viewModel.testAndSaveAiConfig(it) },
                                 onTestAiConfig = { viewModel.testAiConnection(it) },

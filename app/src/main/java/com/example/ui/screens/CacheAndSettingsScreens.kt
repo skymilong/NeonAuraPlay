@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -75,6 +76,8 @@ import com.example.data.model.AiConfig
 import com.example.data.model.AiProtocol
 import com.example.data.model.AppMode
 import com.example.data.model.AppSettings
+import com.example.data.model.ChartBridgeConfig
+import com.example.data.model.ChartHubUiState
 import com.example.data.model.DownloadStatus
 import com.example.data.model.JellyfinConfig
 import com.example.data.model.LanServerStatus
@@ -84,6 +87,7 @@ import com.example.data.model.ProtocolMode
 import com.example.data.model.VideoSubMode
 import com.example.data.network.ServerConnectionResult
 import com.example.data.network.UpdateCheckUiState
+import com.example.ui.components.ChartBridgeConfigDialog
 import com.example.viewmodel.formatVideoSpeedLabel
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldReady
@@ -252,6 +256,10 @@ fun SettingsScreen(
     onRebuildKtvIndex: () -> Unit = {},
     onTestAndSaveJellyfin: (JellyfinConfig) -> Unit = {},
     onClearJellyfinTest: () -> Unit = {},
+    chartHubState: ChartHubUiState = ChartHubUiState(),
+    onTestAndSaveChartBridge: (ChartBridgeConfig) -> Unit = {},
+    onClearChartBridge: () -> Unit = {},
+    onClearChartBridgeTest: () -> Unit = {},
     onSaveAiConfig: (AiConfig) -> Unit,
     onTestAndSaveAiConfig: ((AiConfig) -> Unit)? = null,
     onTestAiConfig: (AiConfig) -> Unit,
@@ -286,10 +294,11 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val romInfo = remember { com.example.player.DynamicIslandBridge.detectRomInfo() }
-    // Modal dialog visibility state for OpenList, Jellyfin, and AI configs
+    // Modal dialog visibility state for OpenList, Jellyfin, ChartBridge, and AI configs
     var showOpenListDialog by remember { mutableStateOf(false) }
     var editingOpenListServer by remember { mutableStateOf<MediaServerEntity?>(null) }
     var showJellyfinDialog by remember { mutableStateOf(false) }
+    var showChartBridgeDialog by remember { mutableStateOf(false) }
     var showAiDialog by remember { mutableStateOf(false) }
 
     // LAN form state
@@ -607,6 +616,109 @@ fun SettingsScreen(
                 }
             }
         } // end Jellyfin section
+
+        // Section 1.8: Optional Music Charts Extension Service (music-bridge)
+        run {
+            val chartCfg = settings.chartBridgeConfig
+            SettingsCard(
+                title = "榜单扩展服务（可选 · music-bridge）",
+                icon = Icons.Default.Leaderboard,
+                accent = ElectricCyan,
+                trailingAction = {
+                    TextButton(
+                        onClick = { showChartBridgeDialog = true },
+                        modifier = Modifier.testTag("settings_chart_bridge_edit_btn")
+                    ) {
+                        Icon(
+                            if (chartCfg.isConfigured) Icons.Default.Edit else Icons.Default.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(if (chartCfg.isConfigured) "编辑" else "配置")
+                    }
+                }
+            ) {
+                if (chartCfg.isConfigured) {
+                    val effectiveState = when {
+                        chartHubState.isTesting -> com.example.data.model.ServiceTestState.TESTING
+                        chartHubState.testState != com.example.data.model.ServiceTestState.IDLE -> chartHubState.testState
+                        !chartHubState.chartsError.isNullOrBlank() -> com.example.data.model.ServiceTestState.ERROR
+                        chartHubState.charts.isNotEmpty() -> com.example.data.model.ServiceTestState.SUCCESS
+                        else -> com.example.data.model.ServiceTestState.IDLE
+                    }
+                    val statusTint = when (effectiveState) {
+                        com.example.data.model.ServiceTestState.ERROR -> ErrorCrimson
+                        com.example.data.model.ServiceTestState.TESTING -> ElectricCyan
+                        else -> EmeraldReady
+                    }
+                    val statusBadge = when (effectiveState) {
+                        com.example.data.model.ServiceTestState.ERROR -> "连接异常"
+                        com.example.data.model.ServiceTestState.TESTING -> "连接中"
+                        com.example.data.model.ServiceTestState.SUCCESS -> "已连接"
+                        com.example.data.model.ServiceTestState.IDLE -> "已配置"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(ObsidianSurfaceElevated)
+                            .border(1.dp, ObsidianBorder, RoundedCornerShape(12.dp))
+                            .clickable { showChartBridgeDialog = true }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = statusTint,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = chartCfg.serviceName.ifBlank { "热门榜单服务" },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                CompactStatusTag(text = statusBadge, color = statusTint)
+                            }
+                            Text(
+                                text = "${chartCfg.baseUrl} · ${if (chartCfg.token.isNotBlank()) "Bearer Token 鉴权" else "无鉴权"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val detailLine = chartHubState.testStatus
+                                ?: chartHubState.chartsError
+                                ?: if (chartHubState.charts.isNotEmpty()) "已拉取 ${chartHubState.charts.size} 个精选榜单" else null
+                            if (!detailLine.isNullOrBlank()) {
+                                Text(
+                                    text = detailLine,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = statusTint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    CompactEmptyServiceRow(
+                        text = "未配置（完全隐藏）。接入自建 music-bridge 后可在音乐首页浏览精选榜单、试听与一键补全入库",
+                        onClick = { showChartBridgeDialog = true }
+                    )
+                }
+            }
+        } // end ChartBridge section
 
         // Section 2: Custom Dual-Protocol AI Service (Compact Summary + Edit Dialog)
         run {
@@ -963,6 +1075,18 @@ fun SettingsScreen(
             onDismiss = { showJellyfinDialog = false },
             onTestAndSaveJellyfin = onTestAndSaveJellyfin,
             onClearJellyfinTest = onClearJellyfinTest
+        )
+    }
+    if (showChartBridgeDialog) {
+        ChartBridgeConfigDialog(
+            initialConfig = settings.chartBridgeConfig,
+            testStatus = chartHubState.testStatus,
+            testState = chartHubState.testState,
+            isTesting = chartHubState.isTesting,
+            onDismiss = { showChartBridgeDialog = false },
+            onTestAndSave = onTestAndSaveChartBridge,
+            onClearConfig = onClearChartBridge,
+            onClearTest = onClearChartBridgeTest
         )
     }
     if (showAiDialog) {

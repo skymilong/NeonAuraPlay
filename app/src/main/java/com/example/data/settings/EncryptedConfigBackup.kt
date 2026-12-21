@@ -6,6 +6,7 @@ import com.example.data.model.AiConfig
 import com.example.data.model.AiProtocol
 import com.example.data.model.AppMode
 import com.example.data.model.AppSettings
+import com.example.data.model.ChartBridgeConfig
 import com.example.data.model.JellyfinConfig
 import com.example.data.model.MusicPlaybackSchedule
 import com.example.data.model.ProtocolMode
@@ -40,6 +41,9 @@ data class ConfigBackupBundle(
         val parts = mutableListOf<String>()
         if (settings.jellyfinConfig.isConfigured) {
             parts += "Jellyfin(${settings.jellyfinConfig.serverName.ifBlank { "已配置" }})"
+        }
+        if (settings.chartBridgeConfig.isConfigured) {
+            parts += "榜单(${settings.chartBridgeConfig.serviceName.ifBlank { "music-bridge" }})"
         }
         if (servers.isNotEmpty()) {
             parts += "OpenList/WebDAV ${servers.size} 个"
@@ -155,6 +159,7 @@ object EncryptedConfigBackup {
     internal fun serializeBundle(bundle: ConfigBackupBundle): JSONObject {
         val s = bundle.settings
         val jf = s.jellyfinConfig
+        val chart = s.chartBridgeConfig
         val ai = s.aiConfig
 
         val jfJson = JSONObject().apply {
@@ -165,6 +170,12 @@ object EncryptedConfigBackup {
             put("userId", jf.userId)
             put("serverName", jf.serverName)
             put("displayName", jf.displayName)
+        }
+
+        val chartJson = JSONObject().apply {
+            put("baseUrl", chart.baseUrl)
+            put("token", chart.token)
+            put("serviceName", chart.serviceName)
         }
 
         val aiJson = JSONObject().apply {
@@ -198,6 +209,7 @@ object EncryptedConfigBackup {
             put("videoDefaultSpeed", s.videoDefaultSpeed.toDouble())
             put("videoAutoResume", s.videoAutoResume)
             put("jellyfinConfig", jfJson)
+            put("chartBridgeConfig", chartJson)
             put("aiConfig", aiJson)
             put("defaultUsername", s.defaultUsername)
             put("fairRoundRobinEnabled", s.fairRoundRobinEnabled)
@@ -256,6 +268,13 @@ object EncryptedConfigBackup {
             displayName = jfObj.optString("displayName", "").trim()
         )
 
+        val chartObj = settingsObj.optJSONObject("chartBridgeConfig") ?: JSONObject()
+        val chartBridgeConfig = ChartBridgeConfig(
+            baseUrl = chartObj.optString("baseUrl", "").trim().trimEnd('/'),
+            token = chartObj.optString("token", "").trim(),
+            serviceName = chartObj.optString("serviceName", "热门榜单服务").ifBlank { "热门榜单服务" }
+        )
+
         val aiObj = settingsObj.optJSONObject("aiConfig") ?: JSONObject()
         val aiProtocol = runCatching {
             AiProtocol.valueOf(aiObj.optString("protocol", defaultAi.protocol.name))
@@ -307,6 +326,7 @@ object EncryptedConfigBackup {
                 .toFloat().coerceIn(0.5f, 2.0f),
             videoAutoResume = settingsObj.optBoolean("videoAutoResume", defaultSettings.videoAutoResume),
             jellyfinConfig = jellyfinConfig,
+            chartBridgeConfig = chartBridgeConfig,
             aiConfig = aiConfig,
             defaultUsername = settingsObj.optString("defaultUsername", defaultSettings.defaultUsername)
                 .trim().take(24).ifEmpty { "房主" },

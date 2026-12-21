@@ -11,6 +11,7 @@ import com.example.data.model.AiConfig
 import com.example.data.model.AiProtocol
 import com.example.data.model.AppMode
 import com.example.data.model.AppSettings
+import com.example.data.model.ChartBridgeConfig
 import com.example.data.model.JellyfinConfig
 import com.example.data.model.MusicPlaybackSchedule
 import com.example.data.model.SidebarDisplayMode
@@ -38,6 +39,10 @@ class SettingsStore(private val context: Context) {
         val JF_USER_ID = stringPreferencesKey("jf_user_id")
         val JF_SERVER_NAME = stringPreferencesKey("jf_server_name")
         val JF_DISPLAY_NAME = stringPreferencesKey("jf_display_name")
+
+        val CHART_BASE_URL = stringPreferencesKey("chart_bridge_base_url")
+        val CHART_TOKEN = stringPreferencesKey("chart_bridge_token")
+        val CHART_SERVICE_NAME = stringPreferencesKey("chart_bridge_service_name")
 
         val AI_PROTOCOL = stringPreferencesKey("ai_protocol")
         val AI_BASE_URL = stringPreferencesKey("ai_base_url")
@@ -81,6 +86,7 @@ class SettingsStore(private val context: Context) {
         val APP_SESSION_STATE_JSON = stringPreferencesKey("app_session_state_json")
         val LAST_SEEN_WHATS_NEW_VERSION = stringPreferencesKey("last_seen_whats_new_version")
         val DISMISSED_UPDATE_TAG = stringPreferencesKey("dismissed_update_tag")
+        val CHART_IMPORT_TASKS_JSON = stringPreferencesKey("chart_import_tasks_json")
     }
 
     val settingsFlow: Flow<AppSettings> = context.ktvDataStore.data.map { prefs ->
@@ -104,6 +110,11 @@ class SettingsStore(private val context: Context) {
                 userId = prefs[Keys.JF_USER_ID].orEmpty(),
                 serverName = prefs[Keys.JF_SERVER_NAME]?.ifBlank { "Jellyfin 媒体库" } ?: "Jellyfin 媒体库",
                 displayName = prefs[Keys.JF_DISPLAY_NAME].orEmpty()
+            ),
+            chartBridgeConfig = ChartBridgeConfig(
+                baseUrl = prefs[Keys.CHART_BASE_URL].orEmpty(),
+                token = prefs[Keys.CHART_TOKEN].orEmpty(),
+                serviceName = prefs[Keys.CHART_SERVICE_NAME]?.ifBlank { "热门榜单服务" } ?: "热门榜单服务"
             ),
             aiConfig = AiConfig(
                 protocol = protocol,
@@ -179,6 +190,14 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.JF_USER_ID] = config.userId.trim()
             prefs[Keys.JF_SERVER_NAME] = config.serverName.trim().ifEmpty { "Jellyfin 音乐库" }
             prefs[Keys.JF_DISPLAY_NAME] = config.displayName.trim()
+        }
+    }
+
+    suspend fun updateChartBridgeConfig(config: ChartBridgeConfig) {
+        context.ktvDataStore.edit { prefs ->
+            prefs[Keys.CHART_BASE_URL] = config.baseUrl.trim().trimEnd('/')
+            prefs[Keys.CHART_TOKEN] = config.token.trim()
+            prefs[Keys.CHART_SERVICE_NAME] = config.serviceName.trim().ifEmpty { "热门榜单服务" }
         }
     }
 
@@ -313,8 +332,17 @@ class SettingsStore(private val context: Context) {
         context.ktvDataStore.edit { it[Keys.DISMISSED_UPDATE_TAG] = tagName.trim() }
     }
 
+    suspend fun getChartImportTasksJson(): String {
+        return context.ktvDataStore.data.first()[Keys.CHART_IMPORT_TASKS_JSON].orEmpty()
+    }
+
+    suspend fun updateChartImportTasksJson(json: String) {
+        context.ktvDataStore.edit { it[Keys.CHART_IMPORT_TASKS_JSON] = json }
+    }
+
     suspend fun applyAllSettings(settings: AppSettings) {
         val jf = settings.jellyfinConfig
+        val chart = settings.chartBridgeConfig
         val ai = settings.aiConfig
         val sched = settings.musicPlaybackSchedule
         context.ktvDataStore.edit { prefs ->
@@ -330,6 +358,10 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.JF_USER_ID] = jf.userId.trim()
             prefs[Keys.JF_SERVER_NAME] = jf.serverName.trim().ifEmpty { "Jellyfin 媒体库" }
             prefs[Keys.JF_DISPLAY_NAME] = jf.displayName.trim()
+
+            prefs[Keys.CHART_BASE_URL] = chart.baseUrl.trim().trimEnd('/')
+            prefs[Keys.CHART_TOKEN] = chart.token.trim()
+            prefs[Keys.CHART_SERVICE_NAME] = chart.serviceName.trim().ifEmpty { "热门榜单服务" }
 
             prefs[Keys.AI_PROTOCOL] = ai.protocol.name
             prefs[Keys.AI_BASE_URL] = ai.baseUrl.trim()

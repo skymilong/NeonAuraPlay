@@ -163,6 +163,170 @@ data class JellyfinConfig(
         get() = displayName.trim().ifEmpty { username.trim() }
 }
 
+data class ChartBridgeConfig(
+    val baseUrl: String = "",
+    val token: String = "",
+    val serviceName: String = "热门榜单服务"
+) {
+    val isConfigured: Boolean
+        get() = baseUrl.isNotBlank()
+}
+
+data class ChartPreviewTrack(
+    val rank: Int,
+    val title: String,
+    val artist: String
+)
+
+data class MusicChartSummary(
+    val id: String,
+    val name: String,
+    val source: String = "",
+    val coverUrl: String? = null,
+    val updatedAt: String = "",
+    val trackCount: Int = 0,
+    val matchedCount: Int = 0,
+    val previewTracks: List<ChartPreviewTrack> = emptyList()
+) {
+    val matchRatioText: String
+        get() = if (trackCount > 0) "已收录 $matchedCount / $trackCount 首" else "已收录 $matchedCount 首"
+}
+
+enum class ChartImportStatus(val wireValue: String, val label: String, val stageIndex: Int) {
+    NONE("none", "未入库", -1),
+    PENDING("pending", "排队中", 0),
+    DOWNLOADING("downloading", "下载中", 1),
+    TAGGING("tagging", "打标中", 2),
+    MOVING("moving", "归档中", 3),
+    SCANNING("scanning", "扫描入库", 4),
+    DONE("done", "已入库", 5),
+    NEEDS_REVIEW("needs_review", "待审核", -1),
+    FAILED("failed", "补全失败", -1);
+
+    val isInFlight: Boolean
+        get() = this == PENDING || this == DOWNLOADING || this == TAGGING || this == MOVING || this == SCANNING
+
+    companion object {
+        fun fromWire(raw: String?): ChartImportStatus {
+            val clean = raw?.trim()?.lowercase().orEmpty()
+            return when (clean) {
+                "pending", "queued", "waiting" -> PENDING
+                "downloading", "running", "processing", "importing" -> DOWNLOADING
+                "tagging", "metadata", "tag" -> TAGGING
+                "moving", "archiving", "archive", "organizing" -> MOVING
+                "scanning", "indexing", "jellyfin_scan" -> SCANNING
+                "done", "already_in_library", "completed", "success", "matched", "imported" -> DONE
+                "needs_review", "review", "manual_review", "ambiguous" -> NEEDS_REVIEW
+                "failed", "error", "cancelled", "canceled" -> FAILED
+                else -> NONE
+            }
+        }
+    }
+}
+
+data class MusicChartTrack(
+    val rank: Int,
+    val title: String,
+    val artist: String,
+    val album: String = "",
+    val durationMs: Long = 0L,
+    val coverUrl: String? = null,
+    val jellyfinItemId: String? = null,
+    val streamUrl: String? = null,
+    val importStatus: ChartImportStatus = ChartImportStatus.NONE,
+    val sourceRef: String? = null,
+    val importProgress: Int? = null,
+    val importTaskId: String? = null,
+    val importMessage: String? = null
+) {
+    val isMatchedInLibrary: Boolean
+        get() = !jellyfinItemId.isNullOrBlank() || importStatus == ChartImportStatus.DONE
+
+    val canPreviewStream: Boolean
+        get() = !streamUrl.isNullOrBlank()
+
+    val uniqueKey: String
+        get() = "${rank}_${title.trim()}_${artist.trim()}"
+}
+
+data class MusicChartDetail(
+    val id: String,
+    val name: String,
+    val source: String = "",
+    val coverUrl: String? = null,
+    val updatedAt: String = "",
+    val trackCount: Int = 0,
+    val matchedCount: Int = 0,
+    val tracks: List<MusicChartTrack> = emptyList()
+) {
+    val effectiveTrackCount: Int
+        get() = if (trackCount > 0) trackCount else tracks.size
+
+    val effectiveMatchedCount: Int
+        get() = tracks.count { !it.jellyfinItemId.isNullOrBlank() }
+            .takeIf { tracks.isNotEmpty() } ?: matchedCount
+}
+
+data class ChartImportTaskResult(
+    val taskId: String,
+    val status: ChartImportStatus,
+    val message: String = "",
+    val errorMessage: String = "",
+    val jellyfinItemId: String? = null,
+    val alreadyInLibrary: Boolean = false
+)
+
+data class ChartImportPollResult(
+    val taskId: String,
+    val status: ChartImportStatus,
+    val progress: Int? = null,
+    val jellyfinItemId: String? = null,
+    val message: String? = null,
+    val errorMessage: String? = null
+)
+
+data class ChartImportTaskItem(
+    val taskId: String,
+    val trackKey: String,
+    val title: String,
+    val artist: String,
+    val album: String = "",
+    val coverUrl: String? = null,
+    val sourceChartId: String = "",
+    val sourceChartName: String = "",
+    val sourceRef: String? = null,
+    val status: ChartImportStatus = ChartImportStatus.PENDING,
+    val progress: Int? = null,
+    val message: String = "",
+    val errorMessage: String = "",
+    val jellyfinItemId: String? = null,
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+) {
+    val canPlayLossless: Boolean
+        get() = status == ChartImportStatus.DONE && !jellyfinItemId.isNullOrBlank()
+}
+
+data class ChartHubUiState(
+    val charts: List<MusicChartSummary> = emptyList(),
+    val isLoadingCharts: Boolean = false,
+    val chartsError: String? = null,
+    val selectedChart: MusicChartDetail? = null,
+    val isLoadingDetail: Boolean = false,
+    val detailError: String? = null,
+    val onlyMatchedFilter: Boolean = false,
+    val isSyncingPlaylist: Boolean = false,
+    val importTasks: List<ChartImportTaskItem> = emptyList(),
+    val showImportTasksScreen: Boolean = false,
+    val isRefreshingImportTasks: Boolean = false,
+    val isTesting: Boolean = false,
+    val testState: ServiceTestState = ServiceTestState.IDLE,
+    val testStatus: String? = null
+) {
+    val activeImportCount: Int
+        get() = importTasks.count { it.status.isInFlight }
+}
+
 /**
  * Single active scheduled playback task for Music Mode (at most one global schedule).
  * Whenever the player app is running, auto-starts continuous queue playback at start time
@@ -392,6 +556,9 @@ data class JellyfinTrack(
 ) {
     val isAudiobook: Boolean
         get() = itemType.equals("AudioBook", ignoreCase = true)
+
+    val isChartPreview: Boolean
+        get() = itemType.equals("ChartPreview", ignoreCase = true)
 }
 
 data class MusicSearchSuggestion(
@@ -526,6 +693,7 @@ data class AppSettings(
     val videoDefaultSpeed: Float = 1.0f,
     val videoAutoResume: Boolean = true,
     val jellyfinConfig: JellyfinConfig = JellyfinConfig(),
+    val chartBridgeConfig: ChartBridgeConfig = ChartBridgeConfig(),
     val aiConfig: AiConfig = AiConfig(),
     val defaultUsername: String = "房主",
     val fairRoundRobinEnabled: Boolean = true,

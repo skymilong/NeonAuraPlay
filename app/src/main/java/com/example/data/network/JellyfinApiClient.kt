@@ -157,6 +157,40 @@ class JellyfinApiClient {
         )
     }
 
+    /**
+     * Builds a directly playable lossless Jellyfin [JellyfinTrack] from a pre-matched Jellyfin ItemId
+     * (e.g., returned by music-bridge charts) without extra network round-trips.
+     */
+    fun buildDirectTrack(
+        config: JellyfinConfig,
+        itemId: String,
+        title: String,
+        artist: String,
+        album: String = "",
+        durationMs: Long = 0L,
+        fallbackImageUrl: String? = null,
+        isFavorite: Boolean = false
+    ): JellyfinTrack? {
+        val cleanId = itemId.trim()
+        val token = config.apiKey.trim()
+        if (cleanId.isEmpty() || token.isEmpty()) return null
+        val base = runCatching { normalizeBaseUrl(config.serverUrl) }.getOrNull() ?: return null
+        val primaryImage = fallbackImageUrl?.trim()?.takeIf { it.isNotEmpty() }
+            ?: buildImageUrl(base, cleanId, token, maxWidth = 480)
+        return JellyfinTrack(
+            id = cleanId,
+            title = title.trim().ifEmpty { "未知曲目" },
+            artist = artist.trim().ifEmpty { "未知歌手" },
+            album = album.trim(),
+            durationMs = durationMs.coerceAtLeast(0L),
+            imageUrl = primaryImage,
+            streamUrl = buildStreamUrl(base, cleanId, token),
+            authHeader = buildEmbyAuthHeader(token),
+            itemType = "Audio",
+            isFavorite = isFavorite
+        )
+    }
+
     private fun authedGet(url: String, token: String): Request = Request.Builder()
         .url(url)
         .applyJellyfinAuth(token)

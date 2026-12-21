@@ -29,11 +29,13 @@ import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
@@ -63,12 +65,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.ChartBridgeConfig
+import com.example.data.model.ChartHubUiState
 import com.example.data.model.JellyfinAlbum
 import com.example.data.model.JellyfinConfig
 import com.example.data.model.JellyfinLibraryView
 import com.example.data.model.JellyfinPlaylist
 import com.example.data.model.JellyfinTrack
 import com.example.data.model.MediaFileParser
+import com.example.data.model.MusicChartSummary
+import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.EmeraldReady
 import com.example.ui.theme.KtvTheme
 import com.example.viewmodel.MusicUiState
 import java.util.Calendar
@@ -87,6 +94,11 @@ import java.util.Calendar
 fun MusicDiscoverScreen(
     musicState: MusicUiState,
     jellyfinConfig: JellyfinConfig,
+    chartBridgeConfig: ChartBridgeConfig = ChartBridgeConfig(),
+    chartHubState: ChartHubUiState = ChartHubUiState(),
+    onOpenChart: (MusicChartSummary) -> Unit = {},
+    onRefreshCharts: () -> Unit = {},
+    onOpenImportTasks: () -> Unit = {},
     onSelectLibrary: (String?) -> Unit,
     onRefreshLibrary: () -> Unit,
     onRefreshDaily: () -> Unit,
@@ -327,140 +339,122 @@ fun MusicDiscoverScreen(
             }
         }
 
-        // 3. Continue Listening / Audiobook Resume & Recently Played
-        if (musicState.recentTracks.isNotEmpty()) {
-            item(key = "recent_header") {
-                SectionHeaderRow(
-                    title = if (musicState.selectedLibrary?.isAudiobook == true) "继续收听" else "最近播放 · 续播",
-                    subtitle = "同步 Jellyfin 播放进度"
-                )
-            }
-            item(key = "recent_row") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(musicState.recentTracks.take(12), key = { "recent_${it.id}" }) { track ->
-                        val hasResume = track.playbackPositionMs > 3_000L && track.durationMs > 0L
-                        val progress = if (hasResume) (track.playbackPositionMs.toFloat() / track.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-                        Column(
-                            modifier = Modifier
-                                .width(136.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(tokens.surface)
-                                .border(tokens.borderWidth, tokens.border, RoundedCornerShape(12.dp))
-                                .clickable { onPlayTrack(track, musicState.recentTracks) }
-                                .padding(8.dp)
+        // 3. Hot Charts (ONLY shown when optional music-bridge service is configured)
+        if (chartBridgeConfig.isConfigured) {
+            item(key = "hot_charts_header") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SectionHeaderRow(
+                        title = "热门榜单",
+                        subtitle = chartBridgeConfig.serviceName.ifBlank { "服务端预匹配 · 秒开无损" }
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedButton(
+                            onClick = onOpenImportTasks,
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("discover_import_progress_btn")
                         ) {
-                            AlbumArtThumb(imageUrl = track.imageUrl, sizeDp = 120, cornerDp = 8)
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                text = track.title,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = tokens.textPrimary,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            Icon(
+                                Icons.Default.CloudDownload,
+                                contentDescription = null,
+                                tint = if (chartHubState.activeImportCount > 0) ElectricCyan else tokens.accent,
+                                modifier = Modifier.size(15.dp)
                             )
+                            Spacer(Modifier.width(4.dp))
                             Text(
-                                text = if (hasResume) "续播 ${MediaFileParser.formatDurationMs(track.playbackPositionMs)}" else track.artist,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (hasResume) tokens.accent else tokens.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = if (chartHubState.activeImportCount > 0) {
+                                    "进度 ${chartHubState.activeImportCount}"
+                                } else {
+                                    "补全进度"
+                                },
+                                style = MaterialTheme.typography.labelMedium
                             )
-                            if (hasResume) {
-                                Spacer(Modifier.height(4.dp))
-                                LinearProgressIndicator(
-                                    progress = { progress },
-                                    modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(RoundedCornerShape(999.dp)),
-                                    color = tokens.accent,
-                                    trackColor = tokens.surfaceElevated
+                        }
+                        OutlinedButton(
+                            onClick = onRefreshCharts,
+                            shape = RoundedCornerShape(999.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.testTag("discover_refresh_charts_btn")
+                        ) {
+                            if (chartHubState.isLoadingCharts) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                            } else {
+                                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                            }
+                            Spacer(Modifier.width(4.dp))
+                            Text("刷新", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                }
+            }
+
+            when {
+                chartHubState.charts.isNotEmpty() -> {
+                    item(key = "hot_charts_row") {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.testTag("discover_hot_charts_row")
+                        ) {
+                            items(chartHubState.charts, key = { "chart_${it.id}" }) { chart ->
+                                DiscoverChartCard(
+                                    chart = chart,
+                                    onClick = { onOpenChart(chart) }
                                 )
                             }
+                        }
+                    }
+                }
+                chartHubState.isLoadingCharts -> {
+                    item(key = "hot_charts_loading") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(tokens.cardCorner))
+                                .background(tokens.surface)
+                                .border(tokens.borderWidth, tokens.border, RoundedCornerShape(tokens.cardCorner))
+                                .padding(horizontal = 14.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = tokens.accent)
+                            Text("正在拉取精选榜单与曲库匹配状态...", style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
+                        }
+                    }
+                }
+                !chartHubState.chartsError.isNullOrBlank() -> {
+                    item(key = "hot_charts_error") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(tokens.cardCorner))
+                                .background(tokens.surface)
+                                .border(tokens.borderWidth, tokens.border, RoundedCornerShape(tokens.cardCorner))
+                                .clickable(onClick = onRefreshCharts)
+                                .padding(horizontal = 14.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Default.Leaderboard, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(20.dp))
+                            Text(
+                                text = "${chartHubState.chartsError}（点击重试）",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = tokens.textSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
                 }
             }
         }
 
-        // 4. Personal Playlists ("我的歌单") & Shared Playlists ("共享歌单" below)
-        val myPlaylists = musicState.playlists.filterNot { it.isSharedSection }
-        val sharedPlaylists = musicState.playlists.filter { it.isSharedSection }
-
-        item(key = "playlists_header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                SectionHeaderRow(
-                    title = "我的歌单",
-                    subtitle = "${myPlaylists.size} 个私有歌单"
-                )
-                OutlinedButton(
-                    onClick = onCreatePlaylist,
-                    shape = RoundedCornerShape(999.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.testTag("discover_create_playlist_btn")
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(3.dp))
-                    Text("新建歌单", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-        }
-        if (myPlaylists.isEmpty()) {
-            item(key = "playlists_empty") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(tokens.cardCorner))
-                        .background(tokens.surface)
-                        .border(tokens.borderWidth, tokens.border, RoundedCornerShape(tokens.cardCorner))
-                        .clickable { onCreatePlaylist() }
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Icon(Icons.Default.QueueMusic, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(22.dp))
-                    Text(
-                        text = "还没有私有歌单，点击创建并同步到 Jellyfin 服务器",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.textSecondary
-                    )
-                }
-            }
-        } else {
-            item(key = "playlists_row") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(myPlaylists, key = { "pl_${it.id}" }) { playlist ->
-                        DiscoverPlaylistCard(
-                            playlist = playlist,
-                            onClick = { onOpenPlaylist(playlist) }
-                        )
-                    }
-                }
-            }
-        }
-
-        if (sharedPlaylists.isNotEmpty()) {
-            item(key = "shared_playlists_header") {
-                SectionHeaderRow(
-                    title = "共享歌单",
-                    subtitle = "${sharedPlaylists.size} 个服务器共享歌单"
-                )
-            }
-            item(key = "shared_playlists_row") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(sharedPlaylists, key = { "spl_${it.id}" }) { playlist ->
-                        DiscoverPlaylistCard(
-                            playlist = playlist,
-                            onClick = { onOpenPlaylist(playlist) }
-                        )
-                    }
-                }
-            }
-        }
-
-        // 5. Daily Pick Song List (NetEase-Style compact daily list with Refresh button)
+        // 4. Daily Pick Song List (Promoted above playlists & recent plays for quick discovery)
         if (musicState.dailyPicks.isNotEmpty()) {
             item(key = "daily_list_header") {
                 Row(
@@ -469,7 +463,7 @@ fun MusicDiscoverScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     SectionHeaderRow(
-                        title = if (musicState.selectedLibrary?.isAudiobook == true) "为你推荐 · 有声书" else "今日推荐单曲",
+                        title = "今日推荐单曲",
                         subtitle = "点击播放整组推荐"
                     )
                     OutlinedButton(
@@ -559,6 +553,139 @@ fun MusicDiscoverScreen(
             }
         }
 
+        // 5. Personal Playlists ("我的歌单") & Shared Playlists ("共享歌单" below)
+        val myPlaylists = musicState.playlists.filterNot { it.isSharedSection }
+        val sharedPlaylists = musicState.playlists.filter { it.isSharedSection }
+
+        item(key = "playlists_header") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SectionHeaderRow(
+                    title = "我的歌单",
+                    subtitle = "${myPlaylists.size} 个私有歌单"
+                )
+                OutlinedButton(
+                    onClick = onCreatePlaylist,
+                    shape = RoundedCornerShape(999.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.testTag("discover_create_playlist_btn")
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(3.dp))
+                    Text("新建歌单", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+        if (myPlaylists.isEmpty()) {
+            item(key = "playlists_empty") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(tokens.cardCorner))
+                        .background(tokens.surface)
+                        .border(tokens.borderWidth, tokens.border, RoundedCornerShape(tokens.cardCorner))
+                        .clickable { onCreatePlaylist() }
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(Icons.Default.QueueMusic, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(22.dp))
+                    Text(
+                        text = "还没有私有歌单，点击创建并同步到 Jellyfin 服务器",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textSecondary
+                    )
+                }
+            }
+        } else {
+            item(key = "playlists_row") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(myPlaylists, key = { "pl_${it.id}" }) { playlist ->
+                        DiscoverPlaylistCard(
+                            playlist = playlist,
+                            onClick = { onOpenPlaylist(playlist) }
+                        )
+                    }
+                }
+            }
+        }
+
+        if (sharedPlaylists.isNotEmpty()) {
+            item(key = "shared_playlists_header") {
+                SectionHeaderRow(
+                    title = "共享歌单",
+                    subtitle = "${sharedPlaylists.size} 个服务器共享歌单"
+                )
+            }
+            item(key = "shared_playlists_row") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(sharedPlaylists, key = { "spl_${it.id}" }) { playlist ->
+                        DiscoverPlaylistCard(
+                            playlist = playlist,
+                            onClick = { onOpenPlaylist(playlist) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 6. Recently Played / Continue Listening (Placed below discovery recommendations & playlists)
+        if (musicState.recentTracks.isNotEmpty()) {
+            item(key = "recent_header") {
+                SectionHeaderRow(
+                    title = "最近播放 · 续播",
+                    subtitle = "同步 Jellyfin 播放进度"
+                )
+            }
+            item(key = "recent_row") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(musicState.recentTracks.take(12), key = { "recent_${it.id}" }) { track ->
+                        val hasResume = track.playbackPositionMs > 3_000L && track.durationMs > 0L
+                        val progress = if (hasResume) (track.playbackPositionMs.toFloat() / track.durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+                        Column(
+                            modifier = Modifier
+                                .width(136.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(tokens.surface)
+                                .border(tokens.borderWidth, tokens.border, RoundedCornerShape(12.dp))
+                                .clickable { onPlayTrack(track, musicState.recentTracks) }
+                                .padding(8.dp)
+                        ) {
+                            AlbumArtThumb(imageUrl = track.imageUrl, sizeDp = 120, cornerDp = 8)
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = track.title,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = tokens.textPrimary,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (hasResume) "续播 ${MediaFileParser.formatDurationMs(track.playbackPositionMs)}" else track.artist,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (hasResume) tokens.accent else tokens.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (hasResume) {
+                                Spacer(Modifier.height(4.dp))
+                                LinearProgressIndicator(
+                                    progress = { progress },
+                                    modifier = Modifier.fillMaxWidth().height(2.5.dp).clip(RoundedCornerShape(999.dp)),
+                                    color = tokens.accent,
+                                    trackColor = tokens.surfaceElevated
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // 6. Latest Albums / New Additions (/Items/Latest)
         val latestList = musicState.latestAlbums.ifEmpty { musicState.albums }
         if (latestList.isNotEmpty()) {
@@ -601,6 +728,114 @@ fun MusicDiscoverScreen(
         }
 
         item { Spacer(Modifier.height(12.dp)) }
+    }
+}
+
+@Composable
+private fun DiscoverChartCard(
+    chart: MusicChartSummary,
+    onClick: () -> Unit
+) {
+    val tokens = KtvTheme.tokens
+    Column(
+        modifier = Modifier
+            .width(236.dp)
+            .clip(RoundedCornerShape(tokens.cardCorner))
+            .background(tokens.surface)
+            .border(tokens.borderWidth, tokens.border, RoundedCornerShape(tokens.cardCorner))
+            .clickable(onClick = onClick)
+            .padding(12.dp)
+            .testTag("discover_chart_card_${chart.id}"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            AlbumArtThumb(imageUrl = chart.coverUrl, sizeDp = 54, cornerDp = 10)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = chart.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = tokens.textPrimary,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (chart.source.isNotBlank()) {
+                        Text(
+                            text = chart.source,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.accent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(tokens.accentSoft)
+                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                    Text(
+                        text = chart.matchRatioText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = EmeraldReady,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        if (chart.previewTracks.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                chart.previewTracks.take(3).forEachIndexed { idx, preview ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "${preview.rank}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (idx == 0) tokens.accent else tokens.textMuted,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = preview.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Text(
+                            text = "- ${preview.artist}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = "点击查看完整榜单 · 无损播放与一键补全",
+                style = MaterialTheme.typography.labelSmall,
+                color = tokens.textSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 

@@ -26,6 +26,7 @@ import com.example.data.model.AiProtocol
 import com.example.data.model.AppMode
 import com.example.data.model.AppSettings
 import com.example.data.model.AppTab
+import com.example.data.model.ChartHubUiState
 import com.example.data.model.UnifiedVideoItem
 import com.example.data.model.VideoSourceTab
 import com.example.data.model.VideoSourceType
@@ -309,6 +310,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     internal val settingsStore = SettingsStore(application)
     private val openListClient = OpenListWebDavClient()
     internal val jellyfinClient = JellyfinApiClient()
+    internal val chartBridgeClient = com.example.data.network.ChartBridgeClient()
     internal val subtitleSearchService = SubtitleSearchService(openListClient)
 
     val repository = KtvRepository(
@@ -474,8 +476,13 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     internal val _videoHubState = MutableStateFlow(VideoHubUiState())
     val videoHubState: StateFlow<VideoHubUiState> = _videoHubState.asStateFlow()
 
-    private val _musicState = MutableStateFlow(MusicUiState())
+    internal val _musicState = MutableStateFlow(MusicUiState())
     val musicState: StateFlow<MusicUiState> = _musicState.asStateFlow()
+
+    internal val _chartHubState = MutableStateFlow(ChartHubUiState())
+    val chartHubState: StateFlow<ChartHubUiState> = _chartHubState.asStateFlow()
+    internal val chartImportPollJobs = mutableMapOf<String, Job>()
+    internal var chartAutoLoadKey: String? = null
 
     private val _musicSearchState = MutableStateFlow(MusicSearchUiState())
     val musicSearchState: StateFlow<MusicSearchUiState> = _musicSearchState.asStateFlow()
@@ -557,6 +564,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         observeAudioRouteNotices()
         observeMusicPlaybackSchedule()
         observeDynamicIslandLiveLyrics()
+        observeChartBridgeAutoLoad()
         runStartupWhatsNewAndUpdateCheck()
     }
 
@@ -618,7 +626,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             if (AppSessionStateStore.matchesAccount(saved.accountKey, cfg)) {
                 val hydratedMap = LinkedHashMap<String, LibraryPlaybackSnapshot>()
                 saved.librarySnapshots.forEach { (libKey, snap) ->
-                    val rebuiltQueue = snap.queue.map { jellyfinClient.rebuildTrackUrls(cfg, it) }
+                    val rebuiltQueue = snap.queue.map { track ->
+                        if (track.isChartPreview) track else jellyfinClient.rebuildTrackUrls(cfg, track)
+                    }
                     val safeIdx = if (rebuiltQueue.isEmpty()) -1 else snap.currentIndex.coerceIn(0, rebuiltQueue.lastIndex)
                     hydratedMap[libKey] = LibraryPlaybackSnapshot(
                         queue = rebuiltQueue,
@@ -929,8 +939,8 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 ) {
                     // Save exact playback progress locally every 5s so force-kill never loses place
                     schedulePersistSession(immediate = false)
-                    // Report playback progress to Jellyfin server every 15s
-                    if (tickCount % 3 == 0 && st.jellyfinConfig.isConfigured) {
+                    // Report playback progress to Jellyfin server every 15s (skip non-Jellyfin preview streams)
+                    if (tickCount % 3 == 0 && st.jellyfinConfig.isConfigured && !track.isChartPreview) {
                         jellyfinClient.reportPlaybackProgress(
                             config = st.jellyfinConfig,
                             itemId = track.id,
@@ -1678,7 +1688,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 playerController.stopAndClear()
             }
             val cfg = settings.value.jellyfinConfig
-            if (cfg.isConfigured && outgoingTrack != null && savedOutgoingPosMs > 0L) {
+            if (cfg.isConfigured && outgoingTrack != null && !outgoingTrack.isChartPreview && savedOutgoingPosMs > 0L) {
                 viewModelScope.launch {
                     jellyfinClient.reportPlaybackProgress(
                         config = cfg,
@@ -2443,6 +2453,10 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleTrackFavorite(track: JellyfinTrack) {
+        if (track.isChartPreview) {
+            showToast("当前为榜单试听流，请先点击「补全」入库后再收藏")
+            return
+        }
         val cfg = settings.value.jellyfinConfig
         if (!cfg.isConfigured) return
         val currentlyFav = track.isFavorite || _musicState.value.favoriteTracks.any { it.id == track.id }
@@ -2590,6 +2604,10 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addTrackToJellyfinPlaylist(playlist: JellyfinPlaylist, track: JellyfinTrack) {
+        if (track.isChartPreview) {
+            showToast("该曲目尚未入库 Jellyfin，点击「补全」入库后即可加入歌单")
+            return
+        }
         val cfg = settings.value.jellyfinConfig
         if (!cfg.isConfigured) return
         if (!playlist.canEdit) {
@@ -3619,7 +3637,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         if (canResume && explicitResumePositionMs == null) {
             showToast("已从 ${MediaFileParser.formatDurationMs(desiredResumeMs)} 继续收听")
         }
-        if (cfg.isConfigured) {
+        if (cfg.isConfigured && !track.isChartPreview) {
             viewModelScope.launch {
                 jellyfinClient.reportPlaybackProgress(
                     config = cfg,
@@ -3638,7 +3656,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         musicLyricsJob?.cancel()
         musicLyricsJob = viewModelScope.launch {
             val cfg = settings.value.jellyfinConfig
-            var cues = if (cfg.isConfigured) {
+            var cues = if (cfg.isConfigured && !track.isChartPreview) {
                 jellyfinClient.fetchTrackLyrics(cfg, track.id)
             } else emptyList()
 
@@ -5831,6 +5849,7 @@ OpenList/WebDAV 媒体源：$serversSummary | 测试结果：${_serverTestResult
         schedulePersistSession(immediate = true)
         super.onCleared()
         musicSleepTimerJob?.cancel()
+        cancelAllChartImportPolls()
         cancelActiveAiPipeline()
         lanServer.stop()
         voiceEngine.release()
