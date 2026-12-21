@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -185,7 +186,6 @@ fun MediaSearchScreen(
     onSearchExternalTracks: (String) -> Unit = {},
     onPlayExternalTrack: (MusicChartTrack) -> Unit = {},
     onRequestExternalTrackImport: (MusicChartTrack) -> Unit = {},
-    onRequestDirectKeywordImport: (String) -> Unit = {},
     onOpenImportTasks: () -> Unit = {},
     // Video callbacks
     onPlayJellyfinVideo: (JellyfinVideoItem, List<JellyfinVideoItem>) -> Unit,
@@ -501,7 +501,7 @@ fun MediaSearchScreen(
                                         onClick = { executeSearch(label) },
                                         shape = RoundedCornerShape(999.dp),
                                         color = accentSoft,
-                                        modifier = Modifier.border(1.dp, accent.copy(alpha = 0.25f), RoundedCornerShape(999.dp))
+                                        border = BorderStroke(1.dp, accent.copy(alpha = 0.25f))
                                     ) {
                                         Text(
                                             text = label,
@@ -676,7 +676,6 @@ fun MediaSearchScreen(
                         onPlayExternalTrack(extTrack)
                     },
                     onRequestExternalTrackImport = onRequestExternalTrackImport,
-                    onRequestDirectKeywordImport = { onRequestDirectKeywordImport(cleanQuery) },
                     onOpenImportTasks = onOpenImportTasks,
                     onPlayTrack = { track ->
                         if (isAudiobookLibraryMode) {
@@ -919,7 +918,6 @@ private fun MusicSearchResultsBody(
     onSearchExternalTracks: () -> Unit,
     onPlayExternalTrack: (MusicChartTrack) -> Unit,
     onRequestExternalTrackImport: (MusicChartTrack) -> Unit,
-    onRequestDirectKeywordImport: () -> Unit,
     onOpenImportTasks: () -> Unit,
     onPlayTrack: (JellyfinTrack) -> Unit,
     onToggleFavorite: (JellyfinTrack) -> Unit,
@@ -1206,13 +1204,12 @@ private fun MusicSearchResultsBody(
                         }
                         externalSearchAttempted -> {
                             item(key = "grid_ext_fallback", span = { GridItemSpan(maxLineSpan) }) {
-                                ExternalSearchFallbackCard(
+                                ExternalSearchEmptyStateCard(
                                     query = query,
                                     serviceName = externalServiceName,
                                     isEndpointUnsupported = externalSearchUnsupported,
                                     errorMessage = externalSearchError,
-                                    onRetrySearch = onSearchExternalTracks,
-                                    onSubmitDirectImport = onRequestDirectKeywordImport
+                                    onRetrySearch = onSearchExternalTracks
                                 )
                             }
                         }
@@ -1419,13 +1416,12 @@ private fun MusicSearchResultsBody(
                     }
                     externalSearchAttempted -> {
                         item(key = "list_ext_fallback") {
-                            ExternalSearchFallbackCard(
+                            ExternalSearchEmptyStateCard(
                                 query = query,
                                 serviceName = externalServiceName,
                                 isEndpointUnsupported = externalSearchUnsupported,
                                 errorMessage = externalSearchError,
-                                onRetrySearch = onSearchExternalTracks,
-                                onSubmitDirectImport = onRequestDirectKeywordImport
+                                onRetrySearch = onSearchExternalTracks
                             )
                         }
                     }

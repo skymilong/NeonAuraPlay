@@ -172,8 +172,25 @@ class ChartBridgeClient {
                 val req = Request.Builder().url(url).applyBearerAuth(config.token).get().build()
                 client.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
+                    val trimmedBody = body.trim()
                     if (resp.isSuccessful) {
-                        return@runCatching parseExternalSearchJson(body, base)
+                        val isJsonBody = trimmedBody.startsWith("{") || trimmedBody.startsWith("[")
+                        if (isJsonBody) {
+                            return@runCatching parseExternalSearchJson(trimmedBody, base)
+                        }
+                        // Non-JSON 200 response (e.g. SPA index.html catch-all) means search route is not implemented
+                        lastCode = 404
+                        lastBody = body
+                        if (idx == candidates.lastIndex && allNotImplemented) {
+                            KtvDiagnosticsLog.info(
+                                DiagCategory.NETWORK,
+                                "ChartBridge 外部搜索返回非 JSON 响应 ($lastUrl)，判定为暂未开放外部搜索接口"
+                            )
+                            throw ExternalSearchEndpointUnavailableException(
+                                "当前扩展服务暂未提供外部搜索接口"
+                            )
+                        }
+                        continue
                     }
                     lastCode = resp.code
                     lastBody = body
@@ -186,7 +203,7 @@ class ChartBridgeClient {
                     if (idx == candidates.lastIndex && allNotImplemented) {
                         KtvDiagnosticsLog.info(
                             DiagCategory.NETWORK,
-                            "ChartBridge 外部搜索接口未启用 (HTTP $lastCode: $lastUrl)，已降级为直接关键词补全入口"
+                            "ChartBridge 外部搜索接口未启用 (HTTP $lastCode: $lastUrl)"
                         )
                         throw ExternalSearchEndpointUnavailableException(
                             "当前扩展服务暂未提供外部搜索接口 (HTTP $lastCode)"

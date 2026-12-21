@@ -180,7 +180,6 @@ import com.example.viewmodel.playExternalSearchTrack
 import com.example.viewmodel.refreshAllChartImportTasks
 import com.example.viewmodel.refreshSelectedChart
 import com.example.viewmodel.requestChartTrackImport
-import com.example.viewmodel.requestDirectKeywordImport
 import com.example.viewmodel.requestExternalTrackImport
 import com.example.viewmodel.retryChartImportTask
 import com.example.viewmodel.searchExternalMusicTracks
@@ -1543,9 +1542,6 @@ private fun NeonKtvAppContent(
                     },
                     onRequestExternalTrackImport = { extTrack ->
                         viewModel.requestExternalTrackImport(extTrack)
-                    },
-                    onRequestDirectKeywordImport = { q ->
-                        viewModel.requestDirectKeywordImport(q)
                     },
                     onOpenImportTasks = {
                         showSearchScreen = false

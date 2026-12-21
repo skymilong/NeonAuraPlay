@@ -161,6 +161,32 @@ object ChartTrackMatchHelper {
         }
         return if (bestScore >= 60) bestTrack else null
     }
+
+    /**
+     * Returns an existing import task that should block duplicate submission for the same song
+     * (in-flight, already done, or pending manual review). Failed tasks do NOT block retries.
+     */
+    fun findBlockingExistingImportTask(
+        tasks: List<ChartImportTaskItem>,
+        title: String,
+        artist: String,
+        sourceRef: String? = null
+    ): ChartImportTaskItem? {
+        val targetNorm = MediaFileParser.normalizeSongKey(title, artist)
+        val cleanRef = sourceRef?.trim().orEmpty()
+        return tasks.firstOrNull { task ->
+            val blocksDuplicate = task.status.isInFlight ||
+                task.status == ChartImportStatus.DONE ||
+                task.status == ChartImportStatus.NEEDS_REVIEW
+            if (!blocksDuplicate) return@firstOrNull false
+            val matchesRef = cleanRef.isNotEmpty() &&
+                !task.sourceRef.isNullOrBlank() &&
+                task.sourceRef.trim().equals(cleanRef, ignoreCase = true)
+            val matchesSong = targetNorm.isNotBlank() &&
+                MediaFileParser.normalizeSongKey(task.title, task.artist) == targetNorm
+            matchesRef || matchesSong
+        }
+    }
 }
 
 /**
@@ -966,7 +992,66 @@ private fun KtvViewModel.submitChartImportInternal(
         return
     }
     if (inFlightStatus != null) {
-        showToast("《$title》正在${inFlightStatus.label}，可在「补全进度」页查看详情")
+        showToast("《$title》正在${inFlightStatus.label}，请勿重复提交")
+        return
+    }
+
+    // 1. Block duplicate submission if already tracked in importTasks (in-flight / done / needs_review)
+    if (replaceTaskId == null) {
+        val existingTask = ChartTrackMatchHelper.findBlockingExistingImportTask(
+            tasks = _chartHubState.value.importTasks,
+            title = title,
+            artist = artist,
+            sourceRef = sourceRef
+        )
+        if (existingTask != null) {
+            updateChartTrackInSelected(trackKey, title, artist) { cur ->
+                cur.copy(
+                    jellyfinItemId = existingTask.jellyfinItemId ?: cur.jellyfinItemId,
+                    importStatus = existingTask.status,
+                    importProgress = existingTask.progress ?: cur.importProgress,
+                    importTaskId = existingTask.taskId,
+                    importMessage = existingTask.message.takeIf { it.isNotBlank() } ?: cur.importMessage
+                )
+            }
+            val msg = when {
+                existingTask.status == ChartImportStatus.DONE ->
+                    "《$title》已补全入库，无需重复提交"
+                existingTask.status == ChartImportStatus.NEEDS_REVIEW ->
+                    "《$title》已提交且等待服务端审核，请在「补全进度」查看"
+                else ->
+                    "《$title》已在补全队列中（${existingTask.status.label}），请勿重复提交"
+            }
+            showToast(msg)
+            return
+        }
+
+        // 2. Block duplicate submission if already present in loaded Jellyfin library
+        val knownLocalTracks = (
+            _musicSearchState.value.tracks +
+                _musicState.value.tracks +
+                _musicState.value.favoriteTracks +
+                _musicState.value.dailyPicks
+            ).filter { !it.isChartPreview }
+        val localMatch = ChartTrackMatchHelper.findBestJellyfinMatch(title, artist, knownLocalTracks)
+        if (localMatch != null) {
+            backfillResolvedJellyfinId(
+                trackKey = trackKey,
+                title = title,
+                artist = artist,
+                jellyfinItemId = localMatch.id
+            )
+            showToast("《$title》已在 Jellyfin 曲库中，无需重复补全")
+            return
+        }
+    }
+
+    // 3. Atomic in-memory lock to block rapid double-tap duplicate POSTs
+    val submitLockKey = MediaFileParser.normalizeSongKey(title, artist)
+        .ifBlank { sourceRef?.trim().orEmpty() }
+        .ifBlank { trackKey }
+    if (!inFlightImportSubmitKeys.add(submitLockKey)) {
+        showToast("《$title》正在提交中，请勿重复点击")
         return
     }
 
@@ -975,95 +1060,99 @@ private fun KtvViewModel.submitChartImportInternal(
     }
 
     viewModelScope.launch {
-        chartBridgeClient.requestTrackImport(
-            config = cfg,
-            title = title,
-            artist = artist,
-            album = album.takeIf { it.isNotBlank() },
-            sourceRef = sourceRef
-        ).fold(
-            onSuccess = { result ->
-                val resolvedTaskId = result.taskId.ifBlank {
-                    replaceTaskId ?: "local_${System.currentTimeMillis()}_${title.hashCode()}"
-                }
-                val now = System.currentTimeMillis()
-                val taskItem = ChartImportTaskItem(
-                    taskId = resolvedTaskId,
-                    trackKey = trackKey,
-                    title = title,
-                    artist = artist,
-                    album = album,
-                    coverUrl = coverUrl,
-                    sourceChartId = sourceChartId,
-                    sourceChartName = sourceChartName,
-                    sourceRef = sourceRef,
-                    status = result.status,
-                    progress = if (result.status == ChartImportStatus.DONE) 100 else null,
-                    message = result.message.ifBlank {
-                        if (result.alreadyInLibrary) "曲库已收录，可直接无损播放" else "已提交后台补全入库"
-                    },
-                    errorMessage = result.errorMessage,
-                    jellyfinItemId = result.jellyfinItemId,
-                    createdAtMs = now,
-                    updatedAtMs = now
-                )
-                upsertChartImportTask(taskItem, replaceTaskId = replaceTaskId)
-
-                updateChartTrackInSelected(trackKey, title, artist) { cur ->
-                    cur.copy(
-                        jellyfinItemId = result.jellyfinItemId ?: cur.jellyfinItemId,
-                        importStatus = result.status,
-                        importTaskId = resolvedTaskId,
-                        importMessage = result.errorMessage.ifBlank { result.message }.takeIf { it.isNotBlank() }
-                    )
-                }
-
-                val isImmediatelyDone = result.alreadyInLibrary || result.status == ChartImportStatus.DONE
-                val autoSwitched = if (isImmediatelyDone) {
-                    resolveCompletedImportAndAutoUpgrade(
+        try {
+            chartBridgeClient.requestTrackImport(
+                config = cfg,
+                title = title,
+                artist = artist,
+                album = album.takeIf { it.isNotBlank() },
+                sourceRef = sourceRef
+            ).fold(
+                onSuccess = { result ->
+                    val resolvedTaskId = result.taskId.ifBlank {
+                        replaceTaskId ?: "local_${System.currentTimeMillis()}_${title.hashCode()}"
+                    }
+                    val now = System.currentTimeMillis()
+                    val taskItem = ChartImportTaskItem(
                         taskId = resolvedTaskId,
                         trackKey = trackKey,
                         title = title,
                         artist = artist,
                         album = album,
                         coverUrl = coverUrl,
-                        preferredItemId = result.jellyfinItemId,
-                        maxAttempts = 1
+                        sourceChartId = sourceChartId,
+                        sourceChartName = sourceChartName,
+                        sourceRef = sourceRef,
+                        status = result.status,
+                        progress = if (result.status == ChartImportStatus.DONE) 100 else null,
+                        message = result.message.ifBlank {
+                            if (result.alreadyInLibrary) "曲库已收录，可直接无损播放" else "已提交后台补全入库"
+                        },
+                        errorMessage = result.errorMessage,
+                        jellyfinItemId = result.jellyfinItemId,
+                        createdAtMs = now,
+                        updatedAtMs = now
                     )
-                } else {
-                    false
-                }
+                    upsertChartImportTask(taskItem, replaceTaskId = replaceTaskId)
 
-                val toastText = when {
-                    autoSwitched ->
-                        "《$title》已在曲库中，已自动切换为无损音源"
-                    isImmediatelyDone ->
-                        "《$title》已在曲库中，现在可直接无损播放"
-                    result.status == ChartImportStatus.NEEDS_REVIEW ->
-                        result.message.ifBlank { "《$title》需人工审核确认（已记录到补全进度）" }
-                    result.status == ChartImportStatus.FAILED ->
-                        "《$title》补全失败：${result.errorMessage.ifBlank { result.message }}"
-                    else ->
-                        result.message.ifBlank { "已提交《$title》补全任务，入库完成后若正在试听将自动切无损" }
-                }
-                showToast(toastText)
+                    updateChartTrackInSelected(trackKey, title, artist) { cur ->
+                        cur.copy(
+                            jellyfinItemId = result.jellyfinItemId ?: cur.jellyfinItemId,
+                            importStatus = result.status,
+                            importTaskId = resolvedTaskId,
+                            importMessage = result.errorMessage.ifBlank { result.message }.takeIf { it.isNotBlank() }
+                        )
+                    }
 
-                if (result.taskId.isNotBlank() && result.status.isInFlight) {
-                    startPollingChartImportTask(
-                        config = cfg,
-                        taskId = result.taskId,
-                        trackKey = trackKey,
-                        trackTitle = title
-                    )
+                    val isImmediatelyDone = result.alreadyInLibrary || result.status == ChartImportStatus.DONE
+                    val autoSwitched = if (isImmediatelyDone) {
+                        resolveCompletedImportAndAutoUpgrade(
+                            taskId = resolvedTaskId,
+                            trackKey = trackKey,
+                            title = title,
+                            artist = artist,
+                            album = album,
+                            coverUrl = coverUrl,
+                            preferredItemId = result.jellyfinItemId,
+                            maxAttempts = 1
+                        )
+                    } else {
+                        false
+                    }
+
+                    val toastText = when {
+                        autoSwitched ->
+                            "《$title》已在曲库中，已自动切换为无损音源"
+                        isImmediatelyDone ->
+                            "《$title》已在曲库中，现在可直接无损播放"
+                        result.status == ChartImportStatus.NEEDS_REVIEW ->
+                            result.message.ifBlank { "《$title》需人工审核确认（已记录到补全进度）" }
+                        result.status == ChartImportStatus.FAILED ->
+                            "《$title》补全失败：${result.errorMessage.ifBlank { result.message }}"
+                        else ->
+                            result.message.ifBlank { "已提交《$title》补全任务，入库完成后若正在试听将自动切无损" }
+                    }
+                    showToast(toastText)
+
+                    if (result.taskId.isNotBlank() && result.status.isInFlight) {
+                        startPollingChartImportTask(
+                            config = cfg,
+                            taskId = result.taskId,
+                            trackKey = trackKey,
+                            trackTitle = title
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    updateChartTrackInSelected(trackKey, title, artist) {
+                        it.copy(importStatus = ChartImportStatus.NONE, importProgress = null, importMessage = null)
+                    }
+                    showToast("提交补全失败：${err.message ?: "请稍后重试"}")
                 }
-            },
-            onFailure = { err ->
-                updateChartTrackInSelected(trackKey, title, artist) {
-                    it.copy(importStatus = ChartImportStatus.NONE, importProgress = null, importMessage = null)
-                }
-                showToast("提交补全失败：${err.message ?: "请稍后重试"}")
-            }
-        )
+            )
+        } finally {
+            inFlightImportSubmitKeys.remove(submitLockKey)
+        }
     }
 }
 
@@ -1479,27 +1568,6 @@ fun KtvViewModel.requestExternalTrackImport(chartTrack: MusicChartTrack) {
         sourceRef = chartTrack.sourceRef,
         alreadyMatched = chartTrack.isMatchedInLibrary,
         inFlightStatus = chartTrack.importStatus.takeIf { it.isInFlight }
-    )
-}
-
-/**
- * Submits a raw search keyword directly to music-bridge `POST /api/v1/requests`
- * when external search returns empty or the server has not enabled `/api/v1/search` yet.
- */
-fun KtvViewModel.requestDirectKeywordImport(rawQuery: String) {
-    val (title, artist) = ChartBridgeClient.parseDirectImportQuery(rawQuery)
-    if (title.isBlank()) return
-    submitChartImportInternal(
-        trackKey = "direct_${title}_${artist}",
-        title = title,
-        artist = artist.ifBlank { "未知歌手" },
-        album = "",
-        coverUrl = null,
-        sourceChartId = "external_search_direct",
-        sourceChartName = "搜索直提补全",
-        sourceRef = null,
-        alreadyMatched = false,
-        inFlightStatus = null
     )
 }
 

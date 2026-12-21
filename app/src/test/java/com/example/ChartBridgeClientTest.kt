@@ -366,4 +366,71 @@ class ChartBridgeClientTest {
         assertEquals("http://192.168.1.100:5290", ChartBridgeClient.normalizeBaseUrl("http://192.168.1.100:5290/api/v1/search/"))
         assertEquals("http://192.168.1.100:5290", ChartBridgeClient.normalizeBaseUrl("http://192.168.1.100:5290/api/v1/charts/search"))
     }
+
+    @Test
+    fun findBlockingExistingImportTask_blocksDuplicatesButAllowsRetryingFailed() {
+        val tasks = listOf(
+            ChartImportTaskItem(
+                taskId = "t-downloading",
+                trackKey = "1_我的未来式_郭采洁",
+                title = "我的未来式",
+                artist = "郭采洁",
+                sourceRef = "gma:migu:1001",
+                status = ChartImportStatus.DOWNLOADING
+            ),
+            ChartImportTaskItem(
+                taskId = "t-done",
+                trackKey = "2_晴天_周杰伦",
+                title = "晴天",
+                artist = "周杰伦",
+                status = ChartImportStatus.DONE,
+                jellyfinItemId = "jf-1"
+            ),
+            ChartImportTaskItem(
+                taskId = "t-failed",
+                trackKey = "3_失败曲目_歌手",
+                title = "失败曲目",
+                artist = "歌手",
+                status = ChartImportStatus.FAILED
+            )
+        )
+
+        // Blocks duplicate by song key or sourceRef while in-flight
+        assertEquals(
+            "t-downloading",
+            com.example.viewmodel.ChartTrackMatchHelper.findBlockingExistingImportTask(
+                tasks = tasks,
+                title = "我的未来式",
+                artist = "郭采洁"
+            )?.taskId
+        )
+        assertEquals(
+            "t-downloading",
+            com.example.viewmodel.ChartTrackMatchHelper.findBlockingExistingImportTask(
+                tasks = tasks,
+                title = "我的未来式 (Live)",
+                artist = "未知歌手",
+                sourceRef = "gma:migu:1001"
+            )?.taskId
+        )
+
+        // Blocks duplicate when already DONE
+        assertEquals(
+            "t-done",
+            com.example.viewmodel.ChartTrackMatchHelper.findBlockingExistingImportTask(
+                tasks = tasks,
+                title = "晴天",
+                artist = "周杰伦"
+            )?.taskId
+        )
+
+        // Allows re-submitting a previously FAILED track
+        assertNull(
+            com.example.viewmodel.ChartTrackMatchHelper.findBlockingExistingImportTask(
+                tasks = tasks,
+                title = "失败曲目",
+                artist = "歌手"
+            )
+        )
+    }
 }

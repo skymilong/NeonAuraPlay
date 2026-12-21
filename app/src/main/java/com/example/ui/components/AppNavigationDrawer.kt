@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -434,12 +435,11 @@ private fun DrawerModeChip(
         onClick = onClick,
         shape = RoundedCornerShape(14.dp),
         color = if (selected) tokens.accentSoft else ObsidianSurfaceElevated.copy(alpha = 0.55f),
+        border = BorderStroke(
+            width = if (selected) 1.2.dp else 0.6.dp,
+            color = if (selected) accent else ObsidianBorder
+        ),
         modifier = modifier
-            .border(
-                width = if (selected) 1.2.dp else 0.6.dp,
-                color = if (selected) accent else ObsidianBorder,
-                shape = RoundedCornerShape(14.dp)
-            )
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp),

@@ -488,6 +488,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     internal val _chartHubState = MutableStateFlow(ChartHubUiState())
     val chartHubState: StateFlow<ChartHubUiState> = _chartHubState.asStateFlow()
     internal val chartImportPollJobs = mutableMapOf<String, Job>()
+    internal val inFlightImportSubmitKeys = mutableSetOf<String>()
     internal var chartAutoLoadKey: String? = null
 
     internal val _musicSearchState = MutableStateFlow(MusicSearchUiState())

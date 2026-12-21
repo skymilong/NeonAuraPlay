@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -148,9 +149,8 @@ fun PlaybackQueueBottomSheet(
                                 onClick = onCycleMusicPlayMode,
                                 shape = RoundedCornerShape(999.dp),
                                 color = ObsidianSurfaceElevated,
-                                modifier = Modifier
-                                    .border(0.8.dp, ObsidianBorder, RoundedCornerShape(999.dp))
-                                    .testTag("queue_sheet_play_mode_btn")
+                                border = BorderStroke(0.8.dp, ObsidianBorder),
+                                modifier = Modifier.testTag("queue_sheet_play_mode_btn")
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),

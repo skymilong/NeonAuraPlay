@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,15 +16,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.TaskAlt
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material.icons.filled.SearchOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,21 +44,19 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.ChartImportStatus
 import com.example.data.model.MediaFileParser
 import com.example.data.model.MusicChartTrack
-import com.example.data.network.ChartBridgeClient
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldReady
 import com.example.ui.theme.KtvTheme
 import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianSurface
-import com.example.ui.theme.ObsidianSurfaceElevated
 import com.example.ui.theme.SpotlightGold
 import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
 /**
- * Compact source indicator badge shown on Jellyfin sections when external search is active,
- * visually separating open-source Jellyfin local library results from external bridge results.
+ * Compact source indicator badge separating open-source Jellyfin local library results
+ * from optional self-hosted external extension results.
  */
 @Composable
 internal fun LibrarySourceBadge(
@@ -70,7 +67,8 @@ internal fun LibrarySourceBadge(
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = tint.copy(alpha = 0.14f),
-        modifier = modifier.border(0.75.dp, tint.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
+        border = BorderStroke(0.75.dp, tint.copy(alpha = 0.35f)),
+        modifier = modifier
     ) {
         Text(
             text = label,
@@ -105,7 +103,7 @@ internal fun JellyfinNoMatchFallbackNotice(
     ) {
         LibrarySourceBadge(label = "Jellyfin 曲库", tint = EmeraldReady)
         Text(
-            text = "本地曲库未找到「$query」，已自动展示外部扩展源结果",
+            text = "本地曲库未找到「$query」，已自动检索外部扩展源",
             style = MaterialTheme.typography.bodySmall,
             color = TextSecondary,
             maxLines = 2,
@@ -153,7 +151,7 @@ internal fun ExternalSearchSectionHeader(
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = if (resultCount > 0) "外部扩展源 ($resultCount)" else "外部扩展源",
+                    text = if (resultCount > 0) "外部扩展结果 ($resultCount)" else "外部扩展结果",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = TextPrimary,
@@ -178,7 +176,8 @@ internal fun ExternalSearchSectionHeader(
                         text = if (activeImportCount > 0) "补全进度 ($activeImportCount)" else "补全进度",
                         color = tokens.accent,
                         style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
                     )
                 }
                 IconButton(
@@ -196,7 +195,7 @@ internal fun ExternalSearchSectionHeader(
             }
         }
         Text(
-            text = "由自建扩展服务「${serviceName.ifBlank { "外部曲库扩展" }}」提供 · 与 Jellyfin 本地无损库独立区分，支持试听与一键补全入库",
+            text = "由自建扩展服务「${serviceName.ifBlank { "外部曲库扩展" }}」提供 · 与 Jellyfin 本地无损库独立区分",
             style = MaterialTheme.typography.labelSmall,
             color = TextMuted,
             maxLines = 2,
@@ -260,7 +259,7 @@ internal fun ExternalSearchPromptBanner(
             }
             Spacer(Modifier.height(2.dp))
             Text(
-                text = "通过「${serviceName.ifBlank { "自建扩展服务" }}」搜索「$query」并一键补全入库",
+                text = "通过「${serviceName.ifBlank { "自建扩展服务" }}」搜索「$query」并选择曲目补全入库",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextSecondary,
                 maxLines = 2,
@@ -270,7 +269,7 @@ internal fun ExternalSearchPromptBanner(
         Surface(
             shape = RoundedCornerShape(999.dp),
             color = tokens.accentSoft,
-            modifier = Modifier.border(0.75.dp, tokens.accent.copy(alpha = 0.35f), RoundedCornerShape(999.dp))
+            border = BorderStroke(0.75.dp, tokens.accent.copy(alpha = 0.35f))
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -300,14 +299,13 @@ internal fun ExternalSearchLoadingCard(
     serviceName: String,
     modifier: Modifier = Modifier
 ) {
-    val tokens = KtvTheme.tokens
-    val shape = RoundedCornerShape(tokens.cardCorner)
+    val shape = RoundedCornerShape(KtvTheme.tokens.cardCorner)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(ObsidianSurface)
-            .border(tokens.borderWidth, ObsidianBorder, shape)
+            .border(KtvTheme.tokens.borderWidth, ObsidianBorder, shape)
             .padding(horizontal = 16.dp, vertical = 18.dp)
             .testTag("search_external_loading"),
         verticalAlignment = Alignment.CenterVertically,
@@ -336,7 +334,7 @@ internal fun ExternalSearchLoadingCard(
 
 /**
  * Individual external search result row with explicit platform badge, library status pill,
- * preview/lossless tap-to-play, and one-tap import ("补全") with live stage feedback.
+ * preview/lossless tap-to-play, and duplicate-safe one-tap import ("补全") with live stage feedback.
  */
 @Composable
 internal fun ExternalSearchTrackRow(
@@ -349,6 +347,7 @@ internal fun ExternalSearchTrackRow(
     val cardShape = RoundedCornerShape(tokens.cardCorner)
     val isMatched = track.isMatchedInLibrary
     val isInFlight = track.importStatus.isInFlight
+    val isNeedsReview = track.importStatus == ChartImportStatus.NEEDS_REVIEW
     val sourceBadgeText = track.source.trim().ifEmpty { "外部源" }
     val statusBadgeText = when {
         isMatched -> "已入库·无损"
@@ -356,7 +355,7 @@ internal fun ExternalSearchTrackRow(
             val pct = track.importProgress?.takeIf { it in 1..99 }?.let { " $it%" }.orEmpty()
             "${track.importStatus.label}$pct"
         }
-        track.importStatus == ChartImportStatus.NEEDS_REVIEW -> "待审核"
+        isNeedsReview -> "待审核"
         track.importStatus == ChartImportStatus.FAILED -> "补全失败"
         track.canPreviewStream -> "外部试听"
         else -> "未入库"
@@ -365,7 +364,7 @@ internal fun ExternalSearchTrackRow(
         isMatched -> EmeraldReady
         isInFlight -> tokens.accent
         track.importStatus == ChartImportStatus.FAILED -> MaterialTheme.colorScheme.error
-        track.importStatus == ChartImportStatus.NEEDS_REVIEW -> SpotlightGold
+        isNeedsReview -> SpotlightGold
         track.canPreviewStream -> ElectricCyan
         else -> TextMuted
     }
@@ -461,16 +460,43 @@ internal fun ExternalSearchTrackRow(
                 }
             }
             isInFlight -> {
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .padding(horizontal = 6.dp),
-                    contentAlignment = Alignment.Center
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = tokens.accentSoft.copy(alpha = 0.7f),
+                    border = BorderStroke(0.75.dp, tokens.accent.copy(alpha = 0.30f))
                 ) {
-                    CircularProgressIndicator(
-                        color = tokens.accent,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(20.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = tokens.accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = track.importStatus.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.accent,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            isNeedsReview -> {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = SpotlightGold.copy(alpha = 0.15f),
+                    border = BorderStroke(0.75.dp, SpotlightGold.copy(alpha = 0.35f))
+                ) {
+                    Text(
+                        text = "待审核",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SpotlightGold,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
             }
@@ -517,23 +543,20 @@ internal fun ExternalSearchTrackRow(
 }
 
 /**
- * Fallback card allowing direct keyword import submission via `POST /api/v1/requests`
- * when external search returns empty, errors out, or the server hasn't enabled `/api/v1/search` yet.
+ * Clean empty/unsupported/error card for external search — no blind direct-submit action;
+ * users always pick a verified external track result to import.
  */
 @Composable
-internal fun ExternalSearchFallbackCard(
+internal fun ExternalSearchEmptyStateCard(
     query: String,
     serviceName: String,
     isEndpointUnsupported: Boolean,
     errorMessage: String?,
     onRetrySearch: () -> Unit,
-    onSubmitDirectImport: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val tokens = KtvTheme.tokens
     val shape = RoundedCornerShape(tokens.cardCorner)
-    val (parsedTitle, parsedArtist) = ChartBridgeClient.parseDirectImportQuery(query)
-    val targetLabel = if (parsedArtist.isNotBlank()) "$parsedTitle · $parsedArtist" else parsedTitle
 
     Column(
         modifier = modifier
@@ -541,8 +564,8 @@ internal fun ExternalSearchFallbackCard(
             .clip(shape)
             .background(ObsidianSurface)
             .border(tokens.borderWidth, ObsidianBorder, shape)
-            .padding(14.dp)
-            .testTag("search_external_fallback_card"),
+            .padding(16.dp)
+            .testTag("search_external_empty_card"),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
@@ -550,74 +573,52 @@ internal fun ExternalSearchFallbackCard(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Icon(
-                imageVector = if (isEndpointUnsupported) Icons.Default.CloudDone else Icons.Default.TaskAlt,
+                imageVector = if (errorMessage != null || isEndpointUnsupported) {
+                    Icons.Default.ErrorOutline
+                } else {
+                    Icons.Default.SearchOff
+                },
                 contentDescription = null,
-                tint = ElectricCyan,
-                modifier = Modifier.size(18.dp)
+                tint = if (errorMessage != null) MaterialTheme.colorScheme.error else ElectricCyan,
+                modifier = Modifier.size(19.dp)
             )
             Text(
                 text = when {
-                    errorMessage != null -> "外部扩展源检索遇到异常"
-                    isEndpointUnsupported -> "当前服务暂未开启外部搜索列表"
-                    else -> "外部扩展源暂无列表匹配"
+                    errorMessage != null -> "外部扩展源检索失败"
+                    isEndpointUnsupported -> "扩展服务暂未开放外部搜索接口"
+                    else -> "外部扩展源未找到「$query」"
                 },
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = TextPrimary
+                color = TextPrimary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
         Text(
             text = when {
-                errorMessage != null ->
-                    "$errorMessage。你也可以直接提交关键词，由后端「${serviceName.ifBlank { "music-bridge" }}」自动检索并补全入库。"
+                errorMessage != null -> errorMessage
                 isEndpointUnsupported ->
-                    "服务端尚未开放 GET /api/v1/search?q=... 接口，仍可直接将「$targetLabel」提交至 POST /api/v1/requests 由后台自动找源补全入库（支持「歌名 - 歌手」格式）。"
+                    "当前服务「${serviceName.ifBlank { "music-bridge" }}」尚未提供 GET /api/v1/search?q=... 搜索接口，服务端上线后刷新即可展示可试听与补全的外部结果。"
                 else ->
-                    "未从外部搜索接口返回匹配项，可直接提交「$targetLabel」让后台按网盘/多平台兜底补全入库。"
+                    "未从外部扩展服务检索到与「$query」匹配的歌曲，请尝试更准确的歌名或歌手名后重试。"
             },
             style = MaterialTheme.typography.bodySmall,
             color = TextSecondary
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
+        OutlinedButton(
+            onClick = onRetrySearch,
+            modifier = Modifier.testTag("search_external_retry_btn")
         ) {
-            if (!isEndpointUnsupported) {
-                OutlinedButton(
-                    onClick = onRetrySearch,
-                    modifier = Modifier.testTag("search_external_retry_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text("重试搜索")
-                }
-            }
-            Button(
-                onClick = onSubmitDirectImport,
-                colors = ButtonDefaults.buttonColors(containerColor = tokens.accent),
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("search_external_direct_import_btn")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.CloudDownload,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = "提交「$targetLabel」补全入库",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            Icon(
+                imageVector = Icons.Default.Refresh,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text("重新搜索")
         }
     }
 }
