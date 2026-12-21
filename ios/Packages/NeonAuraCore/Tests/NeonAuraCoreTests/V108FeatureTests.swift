@@ -225,7 +225,41 @@ final class V108FeatureTests: XCTestCase {
         XCTAssertFalse(history.first?.bugFixHighlights.isEmpty ?? true)
     }
 
-    // MARK: - End-to-End Store: Session Restore, Paused Seek, Silent Update Check
+    // MARK: - App Store / TestFlight Update Checker (Route B)
+
+    func testAppStoreUpdateCheckerPublishedAndTestFlightStates() async throws {
+        // 1. TestFlight / unreleased (resultCount == 0) must not throw and must not flag update
+        let unreleasedChecker = AppStoreUpdateChecker(transport: V108MockTransport { _ in
+            HTTPResult(data: Data(#"{"resultCount":0,"results":[]}"#.utf8), status: 200, headers: ["Content-Type": "application/json"])
+        })
+        let tfInfo = try await unreleasedChecker.checkLatestVersion(
+            bundleId: "com.aistudio.neonauraplay.ios",
+            currentVersionName: "1.0.8",
+            preferredRegionCode: "CN"
+        )
+        XCTAssertFalse(tfInfo.isPublishedOnAppStore)
+        XCTAssertFalse(tfInfo.hasUpdate)
+        XCTAssertTrue(AppStoreUpdateChecker.isTestFlightReceipt(lastPathComponent: "sandboxReceipt"))
+        XCTAssertFalse(AppStoreUpdateChecker.isTestFlightReceipt(lastPathComponent: "receipt"))
+
+        // 2. Published on App Store with newer version
+        let publishedChecker = AppStoreUpdateChecker(transport: V108MockTransport { _ in
+            let body = #"{"resultCount":1,"results":[{"trackId":6740000001,"version":"1.2.0","releaseNotes":"性能优化与新特性","trackViewUrl":"https://apps.apple.com/cn/app/id6740000001","currentVersionReleaseDate":"2026-12-28T08:00:00Z"}]}"#
+            return HTTPResult(data: Data(body.utf8), status: 200, headers: ["Content-Type": "application/json"])
+        })
+        let liveInfo = try await publishedChecker.checkLatestVersion(
+            bundleId: "com.aistudio.neonauraplay.ios",
+            currentVersionName: "1.0.8",
+            preferredRegionCode: "CN"
+        )
+        XCTAssertTrue(liveInfo.isPublishedOnAppStore)
+        XCTAssertTrue(liveInfo.hasUpdate)
+        XCTAssertEqual(liveInfo.version, "1.2.0")
+        XCTAssertEqual(liveInfo.trackId, 6740000001)
+        XCTAssertEqual(liveInfo.storeUrl, "https://apps.apple.com/cn/app/id6740000001")
+    }
+
+    // MARK: - End-to-End Store: Session Restore, Paused Seek, App Store Silent Update
 
     @MainActor
     func testStoreSessionRestorePausedSeekAndSilentUpdate() async throws {
@@ -234,8 +268,8 @@ final class V108FeatureTests: XCTestCase {
 
         let mockTransport = V108MockTransport { req in
             let url = req.url?.absoluteString ?? ""
-            if url.contains("/releases/latest") {
-                let body = #"{"tag_name":"v1.1.0","name":"NeonAuraPlay v1.1.0","body":"New release notes","html_url":"https://github.com/skymilong/NeonAuraPlay/releases/tag/v1.1.0","published_at":"2026-12-25T00:00:00Z","prerelease":false,"assets":[{"name":"NeonAuraPlay-unsigned.ipa","size":16000000,"browser_download_url":"https://github.com/skymilong/NeonAuraPlay/releases/download/v1.1.0/NeonAuraPlay-unsigned.ipa"}]}"#
+            if url.contains("itunes.apple.com/lookup") {
+                let body = #"{"resultCount":1,"results":[{"trackId":6740000001,"version":"1.1.0","releaseNotes":"App Store 正式版更新说明","trackViewUrl":"https://apps.apple.com/app/id6740000001","currentVersionReleaseDate":"2026-12-25T00:00:00Z"}]}"#
                 return HTTPResult(data: Data(body.utf8), status: 200, headers: ["Content-Type": "application/json"])
             }
             return HTTPResult(data: Data(#"{"Items":[],"TotalRecordCount":0}"#.utf8), status: 200, headers: ["Content-Type": "application/json"])
@@ -276,20 +310,20 @@ final class V108FeatureTests: XCTestCase {
         XCTAssertFalse(store2.playerState.isPlaying)
         XCTAssertEqual(store2.playerState.positionMs, 95_000)
 
-        // Check What's New & silent update check
+        // Check What's New & App Store silent update check
         XCTAssertNotNil(store2.pendingWhatsNewRelease)
         store2.dismissWhatsNewAndMarkSeen()
         XCTAssertNil(store2.pendingWhatsNewRelease)
 
         let rel = await store2.checkForUpdatesAsync(silent: true)
-        XCTAssertEqual(rel?.tagName, "v1.1.0")
-        XCTAssertEqual(store2.pendingUpdatePromptRelease?.tagName, "v1.1.0")
+        XCTAssertEqual(rel?.version, "1.1.0")
+        XCTAssertEqual(store2.pendingUpdatePromptRelease?.version, "1.1.0")
 
-        store2.ignoreUpdatePromptVersion("v1.1.0")
+        store2.ignoreUpdatePromptVersion("1.1.0")
         XCTAssertNil(store2.pendingUpdatePromptRelease)
         let relAgain = await store2.checkForUpdatesAsync(silent: true)
-        XCTAssertEqual(relAgain?.tagName, "v1.1.0")
-        // Ignored tag must NOT re-prompt on silent check
+        XCTAssertEqual(relAgain?.version, "1.1.0")
+        // Ignored version must NOT re-prompt on silent check
         XCTAssertNil(store2.pendingUpdatePromptRelease)
         store2.shutdown()
     }

@@ -5,12 +5,12 @@ import NeonAuraCore
 struct VersionManagementCard: View {
     @EnvironmentObject private var store: NeonAuraStore
     @Environment(\.neonTheme) private var theme
+    @Environment(\.openURL) private var openURL
 
-    @State private var repoInput = ""
     @State private var showingDiagnostics = false
     @State private var shareDiagnosticsText: String? = nil
     @State private var showingVersionHistory = false
-    @State private var inspectingUpdateRelease: GitHubReleaseInfo? = nil
+    @State private var inspectingUpdateRelease: AppStoreUpdateInfo? = nil
 
     private var appVersion: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? AppSettings.defaultAppVersion
@@ -18,13 +18,8 @@ struct VersionManagementCard: View {
         return "v\(short) (\(build))"
     }
 
-    private var effectiveRepo: String {
-        let clean = repoInput.trimmed
-        return clean.isEmpty ? AppSettings.defaultGitHubReleaseRepo : clean
-    }
-
-    private var isUsingDefaultRepo: Bool {
-        effectiveRepo.caseInsensitiveCompare(AppSettings.defaultGitHubReleaseRepo) == .orderedSame
+    private var distributionBadgeText: String {
+        store.isTestFlightBuild ? "TestFlight" : "App Store"
     }
 
     var body: some View {
@@ -35,63 +30,42 @@ struct VersionManagementCard: View {
                 icon: "arrow.triangle.2.circlepath.circle.fill"
             )
 
-            // Device & Version Summary
-            HStack(spacing: 10) {
+            // Device, Distribution Channel & Version Summary
+            HStack(spacing: 8) {
                 NeonStatusBadge(text: UIDevice.current.model, color: theme.secondary, icon: "iphone.and.ipad")
                 NeonStatusBadge(text: "iOS \(UIDevice.current.systemVersion)", color: theme.accent, icon: "cpu")
+                NeonStatusBadge(text: distributionBadgeText, color: theme.success)
                 Spacer()
                 Text(appVersion)
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
                     .foregroundStyle(theme.textSecondary)
             }
 
-            // GitHub Release Repo + Check Button
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 6) {
-                    Text("GitHub 更新源")
-                        .font(theme.captionFont(12, weight: .semibold))
+            // App Store / TestFlight Update Channel Row
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("官方商店更新通道")
+                        .font(theme.bodyFont(13.5, weight: .semibold))
+                        .foregroundStyle(theme.textPrimary)
+                    Text("正式版通过 App Store 检查更新，测试版由 TestFlight 推送")
+                        .font(theme.captionFont(11.5))
                         .foregroundStyle(theme.textSecondary)
-                    if isUsingDefaultRepo {
-                        NeonStatusBadge(text: "内置默认", color: theme.success)
-                    }
-                    Spacer()
-                    if !isUsingDefaultRepo {
-                        Button("恢复默认") {
-                            repoInput = AppSettings.defaultGitHubReleaseRepo
-                            store.editSettings { $0.githubReleaseRepo = AppSettings.defaultGitHubReleaseRepo }
-                            store.toastMessage = "已恢复默认更新源"
-                        }
-                        .font(theme.captionFont(11.5, weight: .semibold))
-                        .foregroundStyle(theme.accent)
-                        .buttonStyle(.plain)
+                }
+                Spacer(minLength: 8)
+                Button {
+                    store.checkForUpdates()
+                } label: {
+                    if case .checking = store.updateState {
+                        ProgressView().tint(theme.onAccent)
+                    } else {
+                        Text("检查更新")
                     }
                 }
-
-                HStack(spacing: 8) {
-                    TextField(AppSettings.defaultGitHubReleaseRepo, text: $repoInput)
-                        .font(theme.bodyFont(13.5))
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(theme.surfaceElevated))
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.border.opacity(0.7), lineWidth: 0.8))
-
-                    Button {
-                        let target = effectiveRepo
-                        repoInput = target
-                        store.editSettings { $0.githubReleaseRepo = target }
-                        store.checkForUpdates()
-                    } label: {
-                        if case .checking = store.updateState {
-                            ProgressView().tint(theme.onAccent)
-                        } else {
-                            Text("检查新版本")
-                        }
-                    }
-                    .buttonStyle(NeonPrimaryButtonStyle(compact: true))
-                }
+                .buttonStyle(NeonPrimaryButtonStyle(compact: true))
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: 10).fill(theme.surfaceElevated))
 
             updateStatusView
 
@@ -185,9 +159,6 @@ struct VersionManagementCard: View {
             }
         }
         .neonCard()
-        .onAppear {
-            repoInput = store.settings.githubReleaseRepo
-        }
         .sheet(
             isPresented: Binding(
                 get: { shareDiagnosticsText != nil },
@@ -227,31 +198,53 @@ struct VersionManagementCard: View {
         case .checking:
             HStack(spacing: 8) {
                 ProgressView().tint(theme.accent)
-                Text("正在查询 GitHub Latest Release...")
+                Text("正在查询 App Store 版本信息...")
                     .font(theme.captionFont(12))
                     .foregroundStyle(theme.textSecondary)
             }
-        case .upToDate(let rel):
+        case .upToDate(let info):
             HStack(spacing: 8) {
                 Image(systemName: "checkmark.circle.fill").foregroundStyle(theme.success)
-                Text("当前已是最新版本（线上最新: \(rel.tagName)）")
+                Text("当前已是 App Store 最新版本（v\(info.version)）")
                     .font(theme.captionFont(12.5, weight: .semibold))
                     .foregroundStyle(theme.success)
             }
-        case .updateAvailable(let rel):
+        case .testFlightOrUnreleased(let currentVersion):
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Image(systemName: "airplane.circle.fill")
+                        .foregroundStyle(theme.secondary)
+                    Text("TestFlight / 预发布通道（v\(currentVersion)）")
+                        .font(theme.bodyFont(13, weight: .bold))
+                        .foregroundStyle(theme.textPrimary)
+                    Spacer()
+                    if let tfUrl = URL(string: "itms-beta://") {
+                        Button("打开 TestFlight") {
+                            openURL(tfUrl)
+                        }
+                        .buttonStyle(NeonSecondaryButtonStyle(compact: true, tint: theme.secondary))
+                    }
+                }
+                Text("当前应用尚未在 App Store 公开上架，请直接在 TestFlight 中获取测试更新；正式上架后将自动通过 App Store 检查更新。")
+                    .font(theme.captionFont(11.5))
+                    .foregroundStyle(theme.textSecondary)
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 10).fill(theme.surfaceElevated))
+        case .updateAvailable(let info):
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Label("发现新版本 \(rel.tagName)", systemImage: "sparkles")
+                    Label("App Store 已有新版本 v\(info.version)", systemImage: "sparkles")
                         .font(theme.bodyFont(13.5, weight: .bold))
                         .foregroundStyle(theme.accent)
                     Spacer()
-                    Button("查看更新与下载") {
-                        inspectingUpdateRelease = rel
+                    Button("查看更新详情") {
+                        inspectingUpdateRelease = info
                     }
                     .buttonStyle(NeonPrimaryButtonStyle(compact: true))
                 }
-                if !rel.body.isEmpty {
-                    Text(rel.body)
+                if !info.releaseNotes.isEmpty {
+                    Text(info.releaseNotes)
                         .font(theme.captionFont(11.5))
                         .foregroundStyle(theme.textSecondary)
                         .lineLimit(4)

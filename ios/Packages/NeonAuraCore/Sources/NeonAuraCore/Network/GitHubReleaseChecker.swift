@@ -25,7 +25,45 @@ public struct GitHubReleaseInfo: Codable, Equatable, Sendable {
         self.hasUpdate = hasUpdate
     }
 }
-public enum UpdateCheckUiState: Equatable, Sendable { case idle, checking, upToDate(GitHubReleaseInfo), updateAvailable(GitHubReleaseInfo), error(String) }
+public struct AppStoreUpdateInfo: Codable, Equatable, Sendable {
+    public var bundleId: String
+    public var trackId: Int64
+    public var version: String
+    public var releaseNotes: String
+    public var storeUrl: String
+    public var releaseDate: String
+    public var hasUpdate: Bool
+    public var isPublishedOnAppStore: Bool
+
+    public init(
+        bundleId: String,
+        trackId: Int64 = 0,
+        version: String,
+        releaseNotes: String = "",
+        storeUrl: String = "",
+        releaseDate: String = "",
+        hasUpdate: Bool = false,
+        isPublishedOnAppStore: Bool = false
+    ) {
+        self.bundleId = bundleId
+        self.trackId = trackId
+        self.version = version
+        self.releaseNotes = releaseNotes
+        self.storeUrl = storeUrl
+        self.releaseDate = releaseDate
+        self.hasUpdate = hasUpdate
+        self.isPublishedOnAppStore = isPublishedOnAppStore
+    }
+}
+
+public enum UpdateCheckUiState: Equatable, Sendable {
+    case idle
+    case checking
+    case upToDate(AppStoreUpdateInfo)
+    case updateAvailable(AppStoreUpdateInfo)
+    case testFlightOrUnreleased(currentVersion: String)
+    case error(String)
+}
 
 public struct AppReleaseEntry: Equatable, Identifiable, Sendable {
     public var versionName: String
@@ -84,13 +122,13 @@ public enum AppVersionCatalog {
         return [
             AppReleaseEntry(
                 versionName: currentTag,
-                title: "启动静默检查更新、应用内更新详情与一次性版本更新说明",
-                date: "2026-12-20",
+                title: "App Store / TestFlight 版本更新检查与一次性版本更新说明",
+                date: "2026-12-21",
                 highlights: [
-                    "【新特性】应用启动自动静默检查 GitHub 新版本并弹出更新提醒（支持「稍后再说」与「忽略此版本」）。",
-                    "【新特性】内置更新详情与下载页：可直接浏览 Release 更新日志、复制直链或前往下载页面。",
-                    "【新特性】新增首页一次性「版本更新说明」弹窗，升级后自动展示本次新特性与重点问题修复。",
-                    "【修复】静默检查更新在离线或 GitHub API 限流时完全静默降级，不打扰正常听歌观影。"
+                    "【新特性】接入官方 App Store 版本检查（iTunes Lookup API），应用正式上架后启动自动静默提醒并支持跳转 App Store 更新。",
+                    "【新特性】智能识别 TestFlight / 预发布通道：测试版自动静默，设置页可一键跳转 TestFlight 获取测试更新。",
+                    "【新特性】新增首页一次性「版本更新说明」弹窗与设置页完整版本更新记录，升级后清晰展示新特性与问题修复。",
+                    "【修复】静默检查更新在离线或商店查询异常时完全静默降级，不打扰正常听歌观影。"
                 ]
             ),
             AppReleaseEntry(
@@ -150,6 +188,95 @@ public final class GitHubReleaseChecker {
         try response.requireSuccess(); let json = try response.json()
         let assets = json.array("assets").map { ReleaseAssetInfo(name: $0.string("name"), sizeBytes: $0.int64("size"), downloadUrl: $0.string("browser_download_url")) }, tag = json.string("tag_name")
         return GitHubReleaseInfo(repoSlug: slug, tagName: tag, releaseName: json.string("name", tag), body: json.string("body"), htmlUrl: json.string("html_url"), publishedAt: String(json.string("published_at").prefix(10)), isPrerelease: json["prerelease"] as? Bool ?? false, assets: assets, recommendedAsset: assets.first { $0.name.lowercased().hasSuffix(".ipa") }, hasUpdate: Self.compareVersions(tag, currentVersionName) > 0)
+    }
+}
+
+public final class AppStoreUpdateChecker {
+    private let transport: HTTPTransport
+    public init(transport: HTTPTransport = URLSessionTransport()) { self.transport = transport }
+
+    public static func isTestFlightReceipt(lastPathComponent: String?) -> Bool {
+        lastPathComponent?.caseInsensitiveCompare("sandboxReceipt") == .orderedSame
+    }
+
+    public func checkLatestVersion(
+        bundleId: String,
+        currentVersionName: String = AppSettings.defaultAppVersion,
+        preferredRegionCode: String? = Locale.current.region?.identifier
+    ) async throws -> AppStoreUpdateInfo {
+        let cleanBundleId = bundleId.trimmed
+        guard !cleanBundleId.isEmpty else {
+            throw NeonError.invalid("应用 Bundle ID 不能为空")
+        }
+
+        // Query region-specific storefront first (e.g. CN / US), then fall back to global lookup.
+        var candidateQueries: [[String: String]] = []
+        if let region = preferredRegionCode?.trimmed.lowercased(), region.count == 2 {
+            candidateQueries.append(["bundleId": cleanBundleId, "country": region])
+        }
+        candidateQueries.append(["bundleId": cleanBundleId])
+        if candidateQueries.first?["country"] != "cn" {
+            candidateQueries.append(["bundleId": cleanBundleId, "country": "cn"])
+        }
+
+        var lastError: Error?
+        var anyLookupSucceeded = false
+        for query in candidateQueries {
+            do {
+                let url = try HTTPUtilities.url(base: "https://itunes.apple.com", path: "/lookup", query: query)
+                let req = try HTTPUtilities.request(
+                    url: url,
+                    headers: [
+                        "Accept": "application/json",
+                        "User-Agent": "NeonAuraPlay-iOS/\(currentVersionName)"
+                    ]
+                )
+                let response = try await transport.send(req)
+                try response.requireSuccess()
+                let json = try response.json()
+                anyLookupSucceeded = true
+                let results = json.array("results")
+                if let first = results.first {
+                    let storeVersion = first.string("version").trimmed
+                    let trackId = first.int64("trackId")
+                    let rawUrl = first.string("trackViewUrl").trimmed
+                    let storeUrl = rawUrl.isEmpty && trackId > 0
+                        ? "https://apps.apple.com/app/id\(trackId)"
+                        : rawUrl
+                    let notes = first.string("releaseNotes").trimmed
+                    let releaseDate = String(first.string("currentVersionReleaseDate").prefix(10))
+                    let hasUpdate = !storeVersion.isEmpty && GitHubReleaseChecker.compareVersions(storeVersion, currentVersionName) > 0
+                    return AppStoreUpdateInfo(
+                        bundleId: cleanBundleId,
+                        trackId: trackId,
+                        version: storeVersion.isEmpty ? currentVersionName : storeVersion,
+                        releaseNotes: notes,
+                        storeUrl: storeUrl,
+                        releaseDate: releaseDate,
+                        hasUpdate: hasUpdate,
+                        isPublishedOnAppStore: true
+                    )
+                }
+            } catch {
+                lastError = error
+            }
+        }
+
+        if !anyLookupSucceeded, let lastError {
+            throw lastError
+        }
+
+        // Lookup succeeded with 0 results -> TestFlight / not yet live on the App Store.
+        return AppStoreUpdateInfo(
+            bundleId: cleanBundleId,
+            trackId: 0,
+            version: currentVersionName,
+            releaseNotes: "",
+            storeUrl: "",
+            releaseDate: "",
+            hasUpdate: false,
+            isPublishedOnAppStore: false
+        )
     }
 }
 public struct OpenSourceProjectInfo: Identifiable, Sendable {

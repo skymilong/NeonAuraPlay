@@ -167,7 +167,7 @@ struct NeonAuraRootView: View {
                     release: release,
                     allowIgnoreVersion: true,
                     onLater: { store.dismissUpdatePromptForSession() },
-                    onIgnoreVersion: { store.ignoreUpdatePromptVersion(release.tagName) }
+                    onIgnoreVersion: { store.ignoreUpdatePromptVersion(release.version) }
                 )
                 .environment(\.neonTheme, theme)
             }

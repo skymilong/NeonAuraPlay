@@ -38,7 +38,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     @Published public private(set) var diagnostics: [DiagnosticsEntry] = []
     @Published public internal(set) var updateState: UpdateCheckUiState = .idle
     @Published public internal(set) var pendingWhatsNewRelease: AppReleaseEntry?
-    @Published public internal(set) var pendingUpdatePromptRelease: GitHubReleaseInfo?
+    @Published public internal(set) var pendingUpdatePromptRelease: AppStoreUpdateInfo?
     @Published public private(set) var cacheSizeBytes: Int64 = 0
     @Published public private(set) var isReady = false
     @Published public var isFullscreen = false
@@ -54,7 +54,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public let settingsStore: SettingsStore
     public let localFavoritesRepo: LocalFavoritesRepository
     public let sessionRepo: AppSessionRepository
-    public let releaseChecker: GitHubReleaseChecker
+    public let appStoreUpdateChecker: AppStoreUpdateChecker
     public let jellyfin: JellyfinApiClient
     public let openList: OpenListWebDavClient
     public let cacheManager: OfflineCacheManager
@@ -106,6 +106,16 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         }
         return AppSettings.defaultAppVersion
     }
+    public var appBundleIdentifier: String {
+        if let bundleId = Bundle.main.bundleIdentifier,
+           bundleId.lowercased().contains("neonauraplay") {
+            return bundleId
+        }
+        return "com.aistudio.neonauraplay.ios"
+    }
+    public var isTestFlightBuild: Bool {
+        AppStoreUpdateChecker.isTestFlightReceipt(lastPathComponent: Bundle.main.appStoreReceiptURL?.lastPathComponent)
+    }
     public func themeTokens(systemDark: Bool) -> KtvThemeTokens {
         StylePackManager.resolveTokens(
             activePackId: settings.activeStylePackId,
@@ -120,7 +130,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         settingsStore = try SettingsStore(url: rootDirectory.appendingPathComponent("settings.json"))
         localFavoritesRepo = LocalFavoritesRepository(url: rootDirectory.appendingPathComponent("local-favorites.json"))
         sessionRepo = AppSessionRepository(url: rootDirectory.appendingPathComponent("session-state.json"))
-        releaseChecker = GitHubReleaseChecker(transport: transport)
+        appStoreUpdateChecker = AppStoreUpdateChecker(transport: transport)
         jellyfin = JellyfinApiClient(transport: transport); openList = OpenListWebDavClient(transport: transport)
         cacheManager = OfflineCacheManager(database: database, client: openList, root: rootDirectory.appendingPathComponent("Cache"))
         subtitleSearch = SubtitleSearchService(openListClient: openList, transport: transport); aiClient = CustomAiServiceClient(transport: transport)

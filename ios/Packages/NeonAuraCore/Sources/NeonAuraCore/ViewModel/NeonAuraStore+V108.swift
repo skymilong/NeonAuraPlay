@@ -411,11 +411,11 @@ extension NeonAuraStore {
         pendingUpdatePromptRelease = nil
     }
 
-    public func ignoreUpdatePromptVersion(_ tagName: String) {
-        let clean = AppVersionCatalog.normalizeVersionTag(tagName)
+    public func ignoreUpdatePromptVersion(_ version: String) {
+        let clean = AppVersionCatalog.normalizeVersionTag(version)
         pendingUpdatePromptRelease = nil
         editSettings { $0.dismissedUpdateTag = clean }
-        toastMessage = "已忽略 \(tagName) 的更新提醒"
+        toastMessage = "已忽略 v\(clean) 的更新提醒"
     }
 
     internal func performCheckForUpdates(silent: Bool) {
@@ -425,27 +425,37 @@ extension NeonAuraStore {
     }
 
     @discardableResult
-    public func checkForUpdatesAsync(repoOverride: String? = nil, silent: Bool = false) async -> GitHubReleaseInfo? {
+    public func checkForUpdatesAsync(bundleIdOverride: String? = nil, silent: Bool = false) async -> AppStoreUpdateInfo? {
         if !silent {
             updateState = .checking
         }
-        let rawRepo = (repoOverride ?? settings.githubReleaseRepo).trimmed
-        let repo = rawRepo.isEmpty ? AppSettings.defaultGitHubReleaseRepo : rawRepo
+        let targetBundleId = (bundleIdOverride ?? appBundleIdentifier).trimmed
         let version = appVersionName
         do {
-            let release = try await releaseChecker.fetchLatestRelease(repoInput: repo, currentVersionName: version)
-            updateState = release.hasUpdate ? .updateAvailable(release) : .upToDate(release)
-            if release.hasUpdate {
-                if !silent || AppVersionCatalog.shouldPromptUpdate(hasUpdate: release.hasUpdate, releaseTag: release.tagName, dismissedTag: settings.dismissedUpdateTag) {
-                    pendingUpdatePromptRelease = release
+            let info = try await appStoreUpdateChecker.checkLatestVersion(
+                bundleId: targetBundleId,
+                currentVersionName: version
+            )
+            if !info.isPublishedOnAppStore {
+                updateState = .testFlightOrUnreleased(currentVersion: version)
+                return info
+            }
+            updateState = info.hasUpdate ? .updateAvailable(info) : .upToDate(info)
+            if info.hasUpdate {
+                if !silent || AppVersionCatalog.shouldPromptUpdate(
+                    hasUpdate: info.hasUpdate,
+                    releaseTag: info.version,
+                    dismissedTag: settings.dismissedUpdateTag
+                ) {
+                    pendingUpdatePromptRelease = info
                 }
             }
-            return release
+            return info
         } catch {
             if !silent {
                 updateState = .error(error.localizedDescription)
             }
-            log("检查更新失败(\(silent ? "静默" : "手动")): \(error.localizedDescription)", level: silent ? "INFO" : "WARN")
+            log("App Store 检查更新失败(\(silent ? "静默" : "手动")): \(error.localizedDescription)", level: silent ? "INFO" : "WARN")
             return nil
         }
     }

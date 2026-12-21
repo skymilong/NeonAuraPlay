@@ -109,27 +109,17 @@ struct WhatsNewSheet: View {
     }
 }
 
-// MARK: - Update Prompt & Asset Details Sheet (v1.0.8)
+// MARK: - App Store Update Prompt Sheet (App Store / TestFlight Compliant)
 
 struct AppUpdatePromptSheet: View {
     @EnvironmentObject private var store: NeonAuraStore
     @Environment(\.neonTheme) private var theme
     @Environment(\.openURL) private var openURL
 
-    let release: GitHubReleaseInfo
+    let release: AppStoreUpdateInfo
     var allowIgnoreVersion: Bool = true
     let onLater: () -> Void
     var onIgnoreVersion: (() -> Void)? = nil
-
-    private var prioritizedAssets: [ReleaseAssetInfo] {
-        let ipa = release.assets.filter { $0.name.lowercased().hasSuffix(".ipa") }
-        let others = release.assets.filter { !$0.name.lowercased().hasSuffix(".ipa") }
-        return ipa + others
-    }
-
-    private var formattedDate: String {
-        String(release.publishedAt.prefix(10))
-    }
 
     var body: some View {
         NavigationStack {
@@ -138,27 +128,19 @@ struct AppUpdatePromptSheet: View {
                     // Header Card
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
-                            Image(systemName: "arrow.down.circle.fill")
+                            Image(systemName: "arrow.down.app.fill")
                                 .font(.system(size: 22))
                                 .foregroundStyle(theme.accent)
-                            Text("发现新版本 \(release.tagName)")
+                            Text("App Store 发现新版本 v\(release.version)")
                                 .font(theme.headlineFont(18, weight: .bold))
                                 .foregroundStyle(theme.textPrimary)
                             Spacer()
-                            if release.isPrerelease {
-                                NeonStatusBadge(text: "预发布", color: theme.secondary)
-                            }
-                        }
-
-                        if !release.releaseName.isEmpty && release.releaseName != release.tagName {
-                            Text(release.releaseName)
-                                .font(theme.bodyFont(14, weight: .semibold))
-                                .foregroundStyle(theme.textPrimary)
+                            NeonStatusBadge(text: "App Store", color: theme.accent)
                         }
 
                         HStack(spacing: 10) {
-                            if !formattedDate.isEmpty {
-                                Text("发布于 \(formattedDate)")
+                            if !release.releaseDate.isEmpty {
+                                Text("发布于 \(release.releaseDate)")
                             }
                             Text("当前版本 v\(store.appVersionName)")
                         }
@@ -168,74 +150,17 @@ struct AppUpdatePromptSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .neonCard()
 
-                    // Release Notes
-                    if !release.body.trimmed.isEmpty {
+                    // Official App Store Release Notes
+                    if !release.releaseNotes.trimmed.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("更新日志")
+                            Text("版本更新内容")
                                 .font(theme.bodyFont(14, weight: .bold))
                                 .foregroundStyle(theme.textPrimary)
-                            Text(release.body.trimmed)
+                            Text(release.releaseNotes.trimmed)
                                 .font(theme.bodyFont(13))
                                 .foregroundStyle(theme.textSecondary)
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .neonCard()
-                    }
-
-                    // Release Assets (iOS-friendly: prioritize IPA, allow browser download or copy URL)
-                    if !prioritizedAssets.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("发行安装包与附件")
-                                .font(theme.bodyFont(14, weight: .bold))
-                                .foregroundStyle(theme.textPrimary)
-
-                            ForEach(prioritizedAssets) { asset in
-                                let isIpa = asset.name.lowercased().hasSuffix(".ipa")
-                                HStack(spacing: 10) {
-                                    Image(systemName: isIpa ? "app.gift.fill" : "doc.zipper")
-                                        .font(.system(size: 16))
-                                        .foregroundStyle(isIpa ? theme.accent : theme.textSecondary)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 6) {
-                                            Text(asset.name)
-                                                .font(theme.bodyFont(13, weight: .semibold))
-                                                .foregroundStyle(theme.textPrimary)
-                                                .lineLimit(1)
-                                            if isIpa {
-                                                NeonStatusBadge(text: "iOS", color: theme.accent)
-                                            }
-                                        }
-                                        if asset.sizeBytes > 0 {
-                                            Text(formatByteSize(asset.sizeBytes))
-                                                .font(theme.captionFont(11.5))
-                                                .foregroundStyle(theme.textSecondary)
-                                        }
-                                    }
-                                    Spacer()
-                                    Button {
-                                        UIPasteboard.general.string = asset.downloadUrl
-                                        store.toastMessage = "已复制下载链接"
-                                    } label: {
-                                        Image(systemName: "doc.on.doc")
-                                    }
-                                    .buttonStyle(NeonSecondaryButtonStyle(compact: true))
-                                    .accessibilityLabel("复制链接")
-
-                                    if let url = URL(string: asset.downloadUrl) {
-                                        Button {
-                                            openURL(url)
-                                        } label: {
-                                            Image(systemName: "arrow.down.to.line")
-                                        }
-                                        .buttonStyle(NeonPrimaryButtonStyle(compact: true))
-                                        .accessibilityLabel("在浏览器中下载")
-                                    }
-                                }
-                                .padding(10)
-                                .background(RoundedRectangle(cornerRadius: 10).fill(theme.surfaceElevated))
-                            }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .neonCard()
@@ -246,11 +171,11 @@ struct AppUpdatePromptSheet: View {
             .background(theme.background.ignoresSafeArea())
             .safeAreaInset(edge: .bottom) {
                 VStack(spacing: 8) {
-                    if let url = URL(string: release.htmlUrl) {
+                    if let url = URL(string: release.storeUrl), !release.storeUrl.isEmpty {
                         Button {
                             openURL(url)
                         } label: {
-                            Label("前往 GitHub Release 页面", systemImage: "safari")
+                            Label("前往 App Store 更新", systemImage: "bag.fill")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(NeonPrimaryButtonStyle())
@@ -272,7 +197,7 @@ struct AppUpdatePromptSheet: View {
                 .padding(.vertical, 12)
                 .background(theme.surface.opacity(0.95))
             }
-            .navigationTitle("版本更新详情")
+            .navigationTitle("App Store 更新")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -280,13 +205,6 @@ struct AppUpdatePromptSheet: View {
                 }
             }
         }
-    }
-
-    private func formatByteSize(_ bytes: Int64) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.allowedUnits = [.useMB, .useKB, .useGB]
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: bytes)
     }
 }
 
