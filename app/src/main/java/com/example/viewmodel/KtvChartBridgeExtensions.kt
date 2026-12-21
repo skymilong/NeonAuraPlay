@@ -13,6 +13,7 @@ import com.example.data.model.MusicChartSummary
 import com.example.data.model.MusicChartTrack
 import com.example.data.model.ServiceTestState
 import com.example.data.network.ChartBridgeClient
+import com.example.data.network.ExternalSearchEndpointUnavailableException
 import com.example.diagnostics.DiagCategory
 import com.example.diagnostics.KtvDiagnosticsLog
 import kotlinx.coroutines.delay
@@ -1251,28 +1252,254 @@ private fun KtvViewModel.updateChartTrackInSelected(
     artist: String,
     transform: (MusicChartTrack) -> MusicChartTrack
 ) {
-    val curDetail = _chartHubState.value.selectedChart ?: return
     val targetNorm = MediaFileParser.normalizeSongKey(title, artist)
-    val updatedTracks = curDetail.tracks.map { track ->
-        val matches = track.uniqueKey == trackKey ||
-            (targetNorm.isNotBlank() && MediaFileParser.normalizeSongKey(track.title, track.artist) == targetNorm)
-        if (matches) transform(track) else track
+
+    val curDetail = _chartHubState.value.selectedChart
+    if (curDetail != null) {
+        val updatedTracks = curDetail.tracks.map { track ->
+            val matches = track.uniqueKey == trackKey ||
+                (targetNorm.isNotBlank() && MediaFileParser.normalizeSongKey(track.title, track.artist) == targetNorm)
+            if (matches) transform(track) else track
+        }
+        val nextMatched = updatedTracks.count { !it.jellyfinItemId.isNullOrBlank() }
+        val updatedDetail = curDetail.copy(
+            tracks = updatedTracks,
+            matchedCount = maxOf(curDetail.matchedCount, nextMatched)
+        )
+        val updatedSummaries = _chartHubState.value.charts.map { summary ->
+            if (summary.id == updatedDetail.id) {
+                summary.copy(matchedCount = updatedDetail.effectiveMatchedCount)
+            } else {
+                summary
+            }
+        }
+        _chartHubState.value = _chartHubState.value.copy(
+            charts = updatedSummaries,
+            selectedChart = updatedDetail
+        )
     }
-    val nextMatched = updatedTracks.count { !it.jellyfinItemId.isNullOrBlank() }
-    val updatedDetail = curDetail.copy(
-        tracks = updatedTracks,
-        matchedCount = maxOf(curDetail.matchedCount, nextMatched)
-    )
-    val updatedSummaries = _chartHubState.value.charts.map { summary ->
-        if (summary.id == updatedDetail.id) {
-            summary.copy(matchedCount = updatedDetail.effectiveMatchedCount)
-        } else {
-            summary
+
+    // Keep external music search results in live sync with import progress & Jellyfin ID backfill
+    val curExternal = _musicSearchState.value.externalTracks
+    if (curExternal.isNotEmpty()) {
+        var externalChanged = false
+        val updatedExternal = curExternal.map { track ->
+            val matches = track.uniqueKey == trackKey ||
+                (targetNorm.isNotBlank() && MediaFileParser.normalizeSongKey(track.title, track.artist) == targetNorm)
+            if (matches) {
+                externalChanged = true
+                transform(track)
+            } else {
+                track
+            }
+        }
+        if (externalChanged) {
+            _musicSearchState.value = _musicSearchState.value.copy(externalTracks = updatedExternal)
         }
     }
-    _chartHubState.value = _chartHubState.value.copy(
-        charts = updatedSummaries,
-        selectedChart = updatedDetail
+}
+
+/**
+ * Searches external music sources through the optional user-configured music-bridge service.
+ * Strictly gated behind `chartBridgeConfig.isConfigured` to keep open-source mode pure Jellyfin.
+ */
+fun KtvViewModel.searchExternalMusicTracks(
+    rawQuery: String = _musicSearchState.value.query,
+    force: Boolean = false
+) {
+    val cleanQuery = rawQuery.trim()
+    if (cleanQuery.isEmpty()) return
+    if (isSelectedLibrarySpecificallyAudiobook()) return
+    val cfg = settings.value.chartBridgeConfig
+    if (!cfg.isConfigured) return
+
+    val cur = _musicSearchState.value
+    if (!force && cur.isSearchingExternal && cur.query.trim() == cleanQuery) return
+
+    externalMusicSearchJob?.cancel()
+    _musicSearchState.value = cur.copy(
+        isSearchingExternal = true,
+        externalSearchAttempted = true,
+        externalSearchError = null,
+        externalSearchUnsupported = false
+    )
+
+    externalMusicSearchJob = viewModelScope.launch {
+        chartBridgeClient.searchExternalTracks(
+            config = cfg,
+            query = cleanQuery,
+            limit = 25
+        ).fold(
+            onSuccess = { rawTracks ->
+                val latest = _musicSearchState.value
+                if (latest.query.trim() != cleanQuery) return@fold
+
+                val tasksByKey = _chartHubState.value.importTasks.associateBy {
+                    MediaFileParser.normalizeSongKey(it.title, it.artist)
+                }
+                val knownJellyfinTracks = (
+                    latest.tracks +
+                        _musicState.value.tracks +
+                        _musicState.value.favoriteTracks +
+                        _musicState.value.dailyPicks
+                    ).filter { !it.isChartPreview }
+
+                val hydrated = rawTracks.map { track ->
+                    val songKey = MediaFileParser.normalizeSongKey(track.title, track.artist)
+                    val matchedTask = tasksByKey[songKey]
+                    val localMatchId = if (track.jellyfinItemId.isNullOrBlank()) {
+                        ChartTrackMatchHelper.findBestJellyfinMatch(
+                            targetTitle = track.title,
+                            targetArtist = track.artist,
+                            candidates = knownJellyfinTracks
+                        )?.id
+                    } else {
+                        null
+                    }
+                    val resolvedJfId = track.jellyfinItemId?.takeIf { it.isNotBlank() }
+                        ?: matchedTask?.jellyfinItemId?.takeIf { it.isNotBlank() }
+                        ?: localMatchId
+                    val resolvedStatus = when {
+                        !resolvedJfId.isNullOrBlank() -> ChartImportStatus.DONE
+                        matchedTask != null && matchedTask.status != ChartImportStatus.NONE -> matchedTask.status
+                        else -> track.importStatus
+                    }
+                    track.copy(
+                        jellyfinItemId = resolvedJfId,
+                        importStatus = resolvedStatus,
+                        importProgress = matchedTask?.progress ?: track.importProgress,
+                        importTaskId = matchedTask?.taskId ?: track.importTaskId,
+                        importMessage = matchedTask?.errorMessage?.ifBlank { matchedTask.message }
+                            ?.takeIf { it.isNotBlank() } ?: track.importMessage
+                    )
+                }
+
+                _musicSearchState.value = latest.copy(
+                    externalTracks = hydrated,
+                    isSearchingExternal = false,
+                    externalSearchAttempted = true,
+                    externalSearchError = null,
+                    externalSearchUnsupported = false
+                )
+            },
+            onFailure = { err ->
+                val latest = _musicSearchState.value
+                if (latest.query.trim() != cleanQuery) return@fold
+                if (err is ExternalSearchEndpointUnavailableException) {
+                    _musicSearchState.value = latest.copy(
+                        externalTracks = emptyList(),
+                        isSearchingExternal = false,
+                        externalSearchAttempted = true,
+                        externalSearchError = null,
+                        externalSearchUnsupported = true
+                    )
+                } else {
+                    _musicSearchState.value = latest.copy(
+                        isSearchingExternal = false,
+                        externalSearchAttempted = true,
+                        externalSearchError = err.message ?: "外部扩展源检索失败",
+                        externalSearchUnsupported = false
+                    )
+                }
+            }
+        )
+    }
+}
+
+/**
+ * Plays a track from external search results using mainstream single-track playback
+ * (inserting into the current queue without wiping it):
+ * - Direct Jellyfin lossless playback if already matched in library.
+ * - Proxy preview stream if `streamUrl` is available (auto-upgrades to lossless once import completes).
+ */
+fun KtvViewModel.playExternalSearchTrack(chartTrack: MusicChartTrack) {
+    val resolvedTarget = resolvePlayableChartTrack(chartTrack)
+    if (resolvedTarget != null) {
+        playTrackFromSearch(
+            track = resolvedTarget,
+            resumeIfAvailable = false
+        )
+        if (resolvedTarget.isChartPreview) {
+            showToast("正在试听外部音源《${chartTrack.title}》· 点「补全」可入库无损版")
+        }
+        return
+    }
+
+    val jfCfg = settings.value.jellyfinConfig
+    if (!jfCfg.isConfigured) {
+        showToast(
+            if (chartTrack.isMatchedInLibrary) "请先在设置中连接 Jellyfin 服务，即可无损直连播放"
+            else "《${chartTrack.title}》暂未入库，请点击右侧「补全」提交下载入库"
+        )
+        return
+    }
+
+    if (!chartTrack.isMatchedInLibrary) {
+        showToast("《${chartTrack.title}》暂未入库，请点击右侧「补全」提交下载入库")
+        return
+    }
+
+    viewModelScope.launch {
+        val found = resolveTrackFromJellyfinServer(
+            title = chartTrack.title,
+            artist = chartTrack.artist,
+            album = chartTrack.album,
+            durationMs = chartTrack.durationMs,
+            coverUrl = chartTrack.coverUrl,
+            preferredItemId = chartTrack.jellyfinItemId
+        )
+        if (found != null) {
+            backfillResolvedJellyfinId(
+                trackKey = chartTrack.uniqueKey,
+                title = chartTrack.title,
+                artist = chartTrack.artist,
+                jellyfinItemId = found.id,
+                taskId = chartTrack.importTaskId
+            )
+            playTrackFromSearch(track = found, resumeIfAvailable = false)
+        } else {
+            showToast("《${chartTrack.title}》刚完成入库，Jellyfin 媒体库仍在刷新索引，请稍后重试")
+        }
+    }
+}
+
+/**
+ * Submits an external search result track to music-bridge for lossless library import.
+ */
+fun KtvViewModel.requestExternalTrackImport(chartTrack: MusicChartTrack) {
+    val sourceLabel = chartTrack.source.trim().ifEmpty { "外部扩展搜索" }
+    submitChartImportInternal(
+        trackKey = chartTrack.uniqueKey,
+        title = chartTrack.title,
+        artist = chartTrack.artist,
+        album = chartTrack.album,
+        coverUrl = chartTrack.coverUrl,
+        sourceChartId = "external_search",
+        sourceChartName = "搜索 · $sourceLabel",
+        sourceRef = chartTrack.sourceRef,
+        alreadyMatched = chartTrack.isMatchedInLibrary,
+        inFlightStatus = chartTrack.importStatus.takeIf { it.isInFlight }
+    )
+}
+
+/**
+ * Submits a raw search keyword directly to music-bridge `POST /api/v1/requests`
+ * when external search returns empty or the server has not enabled `/api/v1/search` yet.
+ */
+fun KtvViewModel.requestDirectKeywordImport(rawQuery: String) {
+    val (title, artist) = ChartBridgeClient.parseDirectImportQuery(rawQuery)
+    if (title.isBlank()) return
+    submitChartImportInternal(
+        trackKey = "direct_${title}_${artist}",
+        title = title,
+        artist = artist.ifBlank { "未知歌手" },
+        album = "",
+        coverUrl = null,
+        sourceChartId = "external_search_direct",
+        sourceChartName = "搜索直提补全",
+        sourceRef = null,
+        alreadyMatched = false,
+        inFlightStatus = null
     )
 }
 

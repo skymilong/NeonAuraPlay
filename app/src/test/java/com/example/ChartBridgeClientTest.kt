@@ -309,4 +309,61 @@ class ChartBridgeClientTest {
         assertEquals("jf-lossless-yuai", result.queue[1].id)
         assertFalse(result.queue[1].isChartPreview)
     }
+
+    @Test
+    fun parseExternalSearchJson_resolvesSourceLabelsAndFlexiblePayloads() {
+        val base = "http://192.168.1.100:5290"
+        val json = """
+            {
+              "tracks": [
+                {
+                  "title": "雨爱",
+                  "artist": "杨丞琳",
+                  "album": "Rainie & Love...?",
+                  "durationMs": 259000,
+                  "source": "migu",
+                  "sourceName": "咪咕音乐",
+                  "streamUrl": "/api/v1/charts/stream?id=123&source=migu",
+                  "importStatus": "none",
+                  "sourceRef": "gma:migu:123"
+                },
+                {
+                  "title": "晴天",
+                  "artist": "周杰伦",
+                  "source": "netease",
+                  "jellyfinItemId": "jf-qingtian-1",
+                  "importStatus": "none"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val tracks = ChartBridgeClient.parseExternalSearchJson(json, base)
+        assertEquals(2, tracks.size)
+
+        assertEquals("咪咕音乐", tracks[0].source)
+        assertEquals("http://192.168.1.100:5290/api/v1/charts/stream?id=123&source=migu", tracks[0].streamUrl)
+        assertTrue(tracks[0].canPreviewStream)
+        assertFalse(tracks[0].isMatchedInLibrary)
+
+        assertEquals("网易云音乐", tracks[1].source)
+        assertTrue(tracks[1].isMatchedInLibrary)
+        assertEquals(ChartImportStatus.DONE, tracks[1].importStatus)
+
+        // Nested data.results wrapper also supported
+        val nested = """{"data":{"results":[{"name":"夜曲","artist":"周杰伦","platform":"qq"}]}}"""
+        val nestedTracks = ChartBridgeClient.parseExternalSearchJson(nested, base)
+        assertEquals(1, nestedTracks.size)
+        assertEquals("夜曲", nestedTracks[0].title)
+        assertEquals("QQ音乐", nestedTracks[0].source)
+    }
+
+    @Test
+    fun parseDirectImportQuery_andSearchUrlNormalization() {
+        assertEquals("晴天" to "周杰伦", ChartBridgeClient.parseDirectImportQuery("晴天 - 周杰伦"))
+        assertEquals("兰亭序" to "周杰伦", ChartBridgeClient.parseDirectImportQuery("兰亭序 / 周杰伦"))
+        assertEquals("I Did Something Bad" to "", ChartBridgeClient.parseDirectImportQuery("I Did Something Bad"))
+        assertEquals("http://192.168.1.100:5290", ChartBridgeClient.normalizeBaseUrl("http://192.168.1.100:5290/api/v1/search/"))
+        assertEquals("http://192.168.1.100:5290", ChartBridgeClient.normalizeBaseUrl("http://192.168.1.100:5290/api/v1/charts/search"))
+    }
 }

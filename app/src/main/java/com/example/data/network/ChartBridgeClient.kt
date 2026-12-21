@@ -26,10 +26,17 @@ import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 
 /**
- * Client for the live music-bridge Chart Service protocol:
+ * Thrown when the configured music-bridge service responds with 404/405/501 on all
+ * external search endpoints (so the UI can cleanly offer direct keyword import fallback).
+ */
+class ExternalSearchEndpointUnavailableException(message: String) : IllegalStateException(message)
+
+/**
+ * Client for the optional music-bridge extension service protocol:
  * - Optional Authorization: Bearer <token>
  * - GET  /api/v1/charts[?refresh=1]
  * - GET  /api/v1/charts/{id}[?refresh=1]
+ * - GET  /api/v1/search?q={query}&limit={limit} (with fallback to /api/v1/charts/search and /search on 404)
  * - POST /api/v1/requests   (with fallback to /api/v1/charts/requests and /requests on 404)
  * - GET  /api/v1/requests/{taskId} (with fallback to /api/v1/charts/requests/{taskId} and /requests/{taskId} on 404)
  */
@@ -131,6 +138,64 @@ class ChartBridgeClient {
                 actionLabel = "查询补全进度"
             )
             parseImportPollJson(body, fallbackTaskId = taskId)
+        }
+    }
+
+    /**
+     * Queries external music sources via the user-configured music-bridge service.
+     * Supports `/api/v1/search?q=...`, `/api/v1/charts/search?q=...`, and `/search?q=...`.
+     */
+    suspend fun searchExternalTracks(
+        config: ChartBridgeConfig,
+        query: String,
+        limit: Int = 25
+    ): Result<List<MusicChartTrack>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanQuery = query.trim()
+            if (cleanQuery.isEmpty()) return@runCatching emptyList()
+            val base = normalizeBaseUrl(config.baseUrl)
+            val encodedQuery = URLEncoder.encode(cleanQuery, "UTF-8").replace("+", "%20")
+            val safeLimit = limit.coerceIn(1, 50)
+            val candidates = listOf(
+                "$base/api/v1/search?q=$encodedQuery&limit=$safeLimit",
+                "$base/api/v1/charts/search?q=$encodedQuery&limit=$safeLimit",
+                "$base/search?q=$encodedQuery&limit=$safeLimit"
+            ).distinct()
+
+            var lastCode = 0
+            var lastBody = ""
+            var lastUrl = candidates.first()
+            var allNotImplemented = true
+
+            for ((idx, url) in candidates.withIndex()) {
+                lastUrl = url
+                val req = Request.Builder().url(url).applyBearerAuth(config.token).get().build()
+                client.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.isSuccessful) {
+                        return@runCatching parseExternalSearchJson(body, base)
+                    }
+                    lastCode = resp.code
+                    lastBody = body
+                    val isMissingRoute = resp.code == 404 || resp.code == 405 || resp.code == 501
+                    if (!isMissingRoute) {
+                        allNotImplemented = false
+                        logHttpError("外部扩展搜索", url, resp.code, body)
+                        error(buildHttpErrorMessage("外部扩展搜索", resp.code, body))
+                    }
+                    if (idx == candidates.lastIndex && allNotImplemented) {
+                        KtvDiagnosticsLog.info(
+                            DiagCategory.NETWORK,
+                            "ChartBridge 外部搜索接口未启用 (HTTP $lastCode: $lastUrl)，已降级为直接关键词补全入口"
+                        )
+                        throw ExternalSearchEndpointUnavailableException(
+                            "当前扩展服务暂未提供外部搜索接口 (HTTP $lastCode)"
+                        )
+                    }
+                }
+            }
+            logHttpError("外部扩展搜索", lastUrl, lastCode, lastBody)
+            error(buildHttpErrorMessage("外部扩展搜索", lastCode, lastBody))
         }
     }
 
@@ -246,10 +311,13 @@ class ChartBridgeClient {
             cleaned = cleaned.trimEnd('/')
             val lower = cleaned.lowercase()
             cleaned = when {
+                lower.endsWith("/api/v1/charts/search") -> cleaned.dropLast("/api/v1/charts/search".length)
                 lower.endsWith("/api/v1/charts") -> cleaned.dropLast("/api/v1/charts".length)
                 lower.endsWith("/api/v1/requests") -> cleaned.dropLast("/api/v1/requests".length)
+                lower.endsWith("/api/v1/search") -> cleaned.dropLast("/api/v1/search".length)
                 lower.endsWith("/api/v1") -> cleaned.dropLast("/api/v1".length)
                 lower.endsWith("/charts") -> cleaned.dropLast("/charts".length)
+                lower.endsWith("/search") -> cleaned.dropLast("/search".length)
                 else -> cleaned
             }.trimEnd('/')
             return cleaned
@@ -393,6 +461,109 @@ class ChartBridgeClient {
             }
         }
 
+        private fun parseChartTrackObject(
+            obj: JSONObject,
+            index: Int,
+            baseUrl: String,
+            defaultSource: String = ""
+        ): MusicChartTrack? {
+            val title = obj.optString("title").ifBlank { obj.optString("name") }.trim()
+            if (title.isEmpty()) return null
+            val rawJfId = obj.optString("jellyfinItemId")
+                .ifBlank { obj.optString("jellyfin_item_id") }
+                .trim()
+                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            val rawStream = resolveUrl(
+                baseUrl,
+                obj.optString("streamUrl").ifBlank { obj.optString("stream_url") }
+            )
+            val rawStatus = ChartImportStatus.fromWire(
+                obj.optString("importStatus").ifBlank { obj.optString("import_status") }
+            )
+            val effectiveStatus = if (!rawJfId.isNullOrBlank()) ChartImportStatus.DONE else rawStatus
+            val rawDurationMs = when {
+                obj.has("durationMs") -> obj.optLong("durationMs", 0L)
+                obj.has("duration_ms") -> obj.optLong("duration_ms", 0L)
+                obj.has("duration") -> {
+                    val d = obj.optLong("duration", 0L)
+                    if (d in 1..10_000L) d * 1000L else d
+                }
+                else -> 0L
+            }.coerceAtLeast(0L)
+            val trackSource = resolveSourceDisplayName(
+                sourceName = obj.optString("sourceName").ifBlank { obj.optString("source_name") },
+                source = obj.optString("source").ifBlank { obj.optString("platform") }
+            ).ifBlank { defaultSource }
+
+            return MusicChartTrack(
+                rank = obj.optInt("rank", index + 1).coerceAtLeast(1),
+                title = title,
+                artist = obj.optString("artist").trim().ifEmpty { "未知歌手" },
+                album = obj.optString("album").trim(),
+                durationMs = rawDurationMs,
+                coverUrl = resolveUrl(
+                    baseUrl,
+                    obj.optString("coverUrl").ifBlank { obj.optString("cover_url") }
+                ),
+                jellyfinItemId = rawJfId,
+                streamUrl = rawStream,
+                importStatus = effectiveStatus,
+                sourceRef = obj.optString("sourceRef")
+                    .ifBlank { obj.optString("source_ref") }
+                    .trim()
+                    .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) },
+                source = trackSource
+            )
+        }
+
+        fun parseExternalSearchJson(body: String, baseUrl: String): List<MusicChartTrack> {
+            val trimmed = body.trim()
+            if (trimmed.isEmpty()) return emptyList()
+            val array: JSONArray = if (trimmed.startsWith("[")) {
+                JSONArray(trimmed)
+            } else {
+                val root = JSONObject(trimmed)
+                val dataObj = root.optJSONObject("data")
+                root.optJSONArray("tracks")
+                    ?: root.optJSONArray("results")
+                    ?: root.optJSONArray("items")
+                    ?: root.optJSONArray("songs")
+                    ?: dataObj?.optJSONArray("tracks")
+                    ?: dataObj?.optJSONArray("results")
+                    ?: dataObj?.optJSONArray("items")
+                    ?: dataObj?.optJSONArray("songs")
+                    ?: root.optJSONArray("data")
+                    ?: JSONArray()
+            }
+            return buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    parseChartTrackObject(obj = obj, index = i, baseUrl = baseUrl)?.let { add(it) }
+                }
+            }
+        }
+
+        /**
+         * Splits a raw user search query into `(title, artist)` when explicit separators
+         * like `" - "` or `" / "` are present, preserving plain song titles with spaces intact.
+         */
+        fun parseDirectImportQuery(rawQuery: String): Pair<String, String> {
+            val clean = rawQuery.trim()
+            if (clean.isEmpty()) return "" to ""
+            val delimiters = listOf(" - ", " — ", " – ", " / ", " | ", "｜")
+            for (sep in delimiters) {
+                val idx = clean.indexOf(sep)
+                if (idx > 0 && idx + sep.length < clean.length) {
+                    val left = clean.substring(0, idx).trim()
+                    val right = clean.substring(idx + sep.length).trim()
+                    if (left.isNotEmpty() && right.isNotEmpty()) {
+                        return left to right
+                    }
+                }
+            }
+            return clean to ""
+        }
+
         fun parseChartDetailJson(
             body: String,
             baseUrl: String,
@@ -402,61 +573,23 @@ class ChartBridgeClient {
             val root = rawObj.optJSONObject("data")
                 ?.takeIf { it.has("tracks") || it.has("id") }
                 ?: rawObj
-            val tracksArr = root.optJSONArray("tracks") ?: root.optJSONArray("items") ?: JSONArray()
-            val tracks = buildList {
-                for (i in 0 until tracksArr.length()) {
-                    val obj = tracksArr.optJSONObject(i) ?: continue
-                    val title = obj.optString("title").trim()
-                    if (title.isEmpty()) continue
-                    val rawJfId = obj.optString("jellyfinItemId")
-                        .ifBlank { obj.optString("jellyfin_item_id") }
-                        .trim()
-                        .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
-                    val rawStream = resolveUrl(
-                        baseUrl,
-                        obj.optString("streamUrl").ifBlank { obj.optString("stream_url") }
-                    )
-                    val rawStatus = ChartImportStatus.fromWire(
-                        obj.optString("importStatus").ifBlank { obj.optString("import_status") }
-                    )
-                    val effectiveStatus = if (!rawJfId.isNullOrBlank()) ChartImportStatus.DONE else rawStatus
-                    val rawDurationMs = when {
-                        obj.has("durationMs") -> obj.optLong("durationMs", 0L)
-                        obj.has("duration_ms") -> obj.optLong("duration_ms", 0L)
-                        obj.has("duration") -> {
-                            val d = obj.optLong("duration", 0L)
-                            if (d in 1..10_000L) d * 1000L else d
-                        }
-                        else -> 0L
-                    }.coerceAtLeast(0L)
-
-                    add(
-                        MusicChartTrack(
-                            rank = obj.optInt("rank", i + 1).coerceAtLeast(1),
-                            title = title,
-                            artist = obj.optString("artist").trim().ifEmpty { "未知歌手" },
-                            album = obj.optString("album").trim(),
-                            durationMs = rawDurationMs,
-                            coverUrl = resolveUrl(
-                                baseUrl,
-                                obj.optString("coverUrl").ifBlank { obj.optString("cover_url") }
-                            ),
-                            jellyfinItemId = rawJfId,
-                            streamUrl = rawStream,
-                            importStatus = effectiveStatus,
-                            sourceRef = obj.optString("sourceRef")
-                                .ifBlank { obj.optString("source_ref") }
-                                .trim()
-                                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
-                        )
-                    )
-                }
-            }
-            val matchedFromTracks = tracks.count { !it.jellyfinItemId.isNullOrBlank() }
             val displaySource = resolveSourceDisplayName(
                 sourceName = root.optString("sourceName").ifBlank { root.optString("source_name") },
                 source = root.optString("source")
             )
+            val tracksArr = root.optJSONArray("tracks") ?: root.optJSONArray("items") ?: JSONArray()
+            val tracks = buildList {
+                for (i in 0 until tracksArr.length()) {
+                    val obj = tracksArr.optJSONObject(i) ?: continue
+                    parseChartTrackObject(
+                        obj = obj,
+                        index = i,
+                        baseUrl = baseUrl,
+                        defaultSource = displaySource
+                    )?.let { add(it) }
+                }
+            }
+            val matchedFromTracks = tracks.count { !it.jellyfinItemId.isNullOrBlank() }
             return MusicChartDetail(
                 id = root.optString("id").trim().ifEmpty { fallbackId },
                 name = root.optString("name").trim().ifEmpty { "热门榜单" },

@@ -305,7 +305,7 @@ fun MusicDiscoverScreen(
                         }
                         Column(modifier = Modifier.weight(1f)) {
                             Text("私人漫游", style = MaterialTheme.typography.titleSmall, color = tokens.textPrimary, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                            Text("相似风格无限续播", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary, maxLines = 1)
+                            Text("相似曲风 · 无限播", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
 
@@ -347,9 +347,16 @@ fun MusicDiscoverScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val chartSubtitle = chartBridgeConfig.serviceName.trim().let { name ->
+                        if (name.isBlank() || name == "热门榜单" || name == "热门榜单服务") {
+                            "曲库预匹配 · 无损秒开"
+                        } else {
+                            name
+                        }
+                    }
                     SectionHeaderRow(
                         title = "热门榜单",
-                        subtitle = chartBridgeConfig.serviceName.ifBlank { "服务端预匹配 · 秒开无损" }
+                        subtitle = chartSubtitle
                     )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -737,9 +744,14 @@ private fun DiscoverChartCard(
     onClick: () -> Unit
 ) {
     val tokens = KtvTheme.tokens
+    val compactMatchText = if (chart.trackCount > 0) {
+        "已收录 ${chart.matchedCount}/${chart.trackCount}"
+    } else {
+        "已收录 ${chart.matchedCount}首"
+    }
     Column(
         modifier = Modifier
-            .width(236.dp)
+            .width(256.dp)
             .clip(RoundedCornerShape(tokens.cardCorner))
             .background(tokens.surface)
             .border(tokens.borderWidth, tokens.border, RoundedCornerShape(tokens.cardCorner))
@@ -756,7 +768,7 @@ private fun DiscoverChartCard(
             AlbumArtThumb(imageUrl = chart.coverUrl, sizeDp = 54, cornerDp = 10)
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
                     text = chart.name,
@@ -767,29 +779,31 @@ private fun DiscoverChartCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (chart.source.isNotBlank()) {
                         Text(
                             text = chart.source,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                             color = tokens.accent,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
+                                .weight(1f, fill = false)
                                 .clip(RoundedCornerShape(5.dp))
                                 .background(tokens.accentSoft)
-                                .padding(horizontal = 5.dp, vertical = 1.dp)
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                     Text(
-                        text = chart.matchRatioText,
-                        style = MaterialTheme.typography.labelSmall,
+                        text = compactMatchText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                         color = EmeraldReady,
-                        fontWeight = FontWeight.Medium,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = false
                     )
                 }
             }

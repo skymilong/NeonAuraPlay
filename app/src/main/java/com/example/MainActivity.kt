@@ -176,10 +176,14 @@ import com.example.viewmodel.openMusicChart
 import com.example.viewmodel.playAllChartTracks
 import com.example.viewmodel.playChartTrack
 import com.example.viewmodel.playCompletedImportTask
+import com.example.viewmodel.playExternalSearchTrack
 import com.example.viewmodel.refreshAllChartImportTasks
 import com.example.viewmodel.refreshSelectedChart
 import com.example.viewmodel.requestChartTrackImport
+import com.example.viewmodel.requestDirectKeywordImport
+import com.example.viewmodel.requestExternalTrackImport
 import com.example.viewmodel.retryChartImportTask
+import com.example.viewmodel.searchExternalMusicTracks
 import com.example.viewmodel.syncChartMatchedToJellyfinPlaylist
 import com.example.viewmodel.testAndSaveChartBridgeConfig
 import com.example.viewmodel.toggleChartOnlyMatchedFilter
@@ -1093,7 +1097,11 @@ private fun NeonKtvAppContent(
                             snackbarHost = { SnackbarHost(snackbarHostState) },
                             bottomBar = {
                                 if (!isWideLayout && !isSettingsOpen && !isAiOpen && !isAudiobookDetailOpen) {
-                                    Column(modifier = Modifier.navigationBarsPadding()) {
+                                    Column(
+                                        modifier = Modifier
+                                            .background(ObsidianSurface)
+                                            .navigationBarsPadding()
+                                    ) {
                                         if (showMiniPlayerBar) {
                                             dockedMiniPlayer()
                                         }
@@ -1523,6 +1531,26 @@ private fun NeonKtvAppContent(
                     onOpenMusicPlaylist = { playlist ->
                         viewModel.selectJellyfinPlaylist(playlist)
                         viewModel.selectTab(AppTab.MUSIC_LIBRARY)
+                    },
+                    isExternalBridgeConfigured = settings.chartBridgeConfig.isConfigured,
+                    externalBridgeServiceName = settings.chartBridgeConfig.serviceName,
+                    activeExternalImportCount = chartHubState.activeImportCount,
+                    onSearchExternalTracks = { q ->
+                        viewModel.searchExternalMusicTracks(rawQuery = q, force = true)
+                    },
+                    onPlayExternalTrack = { extTrack ->
+                        viewModel.playExternalSearchTrack(extTrack)
+                    },
+                    onRequestExternalTrackImport = { extTrack ->
+                        viewModel.requestExternalTrackImport(extTrack)
+                    },
+                    onRequestDirectKeywordImport = { q ->
+                        viewModel.requestDirectKeywordImport(q)
+                    },
+                    onOpenImportTasks = {
+                        showSearchScreen = false
+                        viewModel.selectTab(AppTab.DISCOVER)
+                        viewModel.openChartImportTasksScreen()
                     },
                     onPlayJellyfinVideo = { item, list ->
                         viewModel.playJellyfinVideo(item, list)
@@ -2212,6 +2240,7 @@ private fun PlanBBottomNavBar(
     NavigationBar(
         containerColor = ObsidianSurface,
         contentColor = TextPrimary,
+        windowInsets = WindowInsets(0, 0, 0, 0),
         modifier = Modifier.testTag("bottom_nav_bar")
     ) {
         tabs.forEach { tab ->

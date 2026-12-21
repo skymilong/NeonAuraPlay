@@ -332,10 +332,13 @@ fun MusicFullscreenStage(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    val isTrackFav = track != null && (
+                        musicState.favoriteTracks.any { it.id == track.id } || track.isFavorite
+                        )
                     StageUtilityDeckButton(
-                        icon = if (track?.isFavorite == true) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        label = if (track?.isFavorite == true) "已喜欢" else "喜欢",
-                        active = track?.isFavorite == true,
+                        icon = if (isTrackFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        label = if (isTrackFav) "已喜欢" else "喜欢",
+                        active = isTrackFav,
                         activeTint = Color(0xFFFF6B7A),
                         enabled = track != null,
                         onClick = { track?.let(onToggleFavorite) },

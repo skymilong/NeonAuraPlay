@@ -27,6 +27,7 @@ import com.example.data.model.AppMode
 import com.example.data.model.AppSettings
 import com.example.data.model.AppTab
 import com.example.data.model.ChartHubUiState
+import com.example.data.model.MusicChartTrack
 import com.example.data.model.UnifiedVideoItem
 import com.example.data.model.VideoSourceTab
 import com.example.data.model.VideoSourceType
@@ -201,7 +202,12 @@ data class MusicSearchUiState(
     val albums: List<JellyfinAlbum> = emptyList(),
     val albumsTotalCount: Int = 0,
     val playlists: List<JellyfinPlaylist> = emptyList(),
-    val error: String? = null
+    val error: String? = null,
+    val externalTracks: List<MusicChartTrack> = emptyList(),
+    val isSearchingExternal: Boolean = false,
+    val externalSearchAttempted: Boolean = false,
+    val externalSearchError: String? = null,
+    val externalSearchUnsupported: Boolean = false
 ) {
     val hasMoreTracks: Boolean
         get() = tracks.isNotEmpty() && tracks.size < tracksTotalCount
@@ -484,9 +490,10 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     internal val chartImportPollJobs = mutableMapOf<String, Job>()
     internal var chartAutoLoadKey: String? = null
 
-    private val _musicSearchState = MutableStateFlow(MusicSearchUiState())
+    internal val _musicSearchState = MutableStateFlow(MusicSearchUiState())
     val musicSearchState: StateFlow<MusicSearchUiState> = _musicSearchState.asStateFlow()
     private var globalMusicSearchJob: Job? = null
+    internal var externalMusicSearchJob: Job? = null
     private var searchSuggestionJob: Job? = null
     private var drillDownSearchJob: Job? = null
 
@@ -653,10 +660,15 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     ?: LibraryPlaybackSnapshot()
                 activeAudiobookQueueWindow = activeSnap.audiobookQueueWindow
 
+                val hydratedFavs = hydrateLocalFavoritesImmediately(cfg)
+                val hydratedFavIds = hydratedFavs.map { it.id }.toSet()
+                val reconciledActiveQueue = reconcileFavoriteFlags(activeSnap.queue, hydratedFavIds)
+
                 _musicState.value = _musicState.value.copy(
                     selectedLibraryId = saved.selectedMusicLibraryId,
                     librarySection = restoredSection,
-                    queue = activeSnap.queue,
+                    favoriteTracks = hydratedFavs.ifEmpty { _musicState.value.favoriteTracks },
+                    queue = reconciledActiveQueue,
                     currentIndex = activeSnap.currentIndex,
                     playMode = activeSnap.playMode,
                     playbackSpeed = activeSnap.playbackSpeed
@@ -1359,6 +1371,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val favoritesMutex = Mutex()
+    private val favoriteMutationSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
     private fun reconcileFavoriteFlags(
         tracks: List<JellyfinTrack>,
@@ -1375,6 +1388,13 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         _musicState.value.favoriteTracks.map { it.id }.toSet()
 
     private fun reconcileFavoriteFlagsEverywhere(favIds: Set<String>) {
+        val cur = _musicState.value
+        _musicState.value = cur.copy(
+            tracks = reconcileFavoriteFlags(cur.tracks, favIds),
+            dailyPicks = reconcileFavoriteFlags(cur.dailyPicks, favIds),
+            recentTracks = reconcileFavoriteFlags(cur.recentTracks, favIds),
+            queue = reconcileFavoriteFlags(cur.queue, favIds)
+        )
         val ms = _musicSearchState.value
         if (ms.tracks.isNotEmpty()) {
             _musicSearchState.value = ms.copy(tracks = reconcileFavoriteFlags(ms.tracks, favIds))
@@ -1516,6 +1536,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 col == "books" || col == "audiobooks" || col == "mixed" || lib.name.contains("书") || lib.name.contains("听")
             } == true
 
+            val favSeqAtStart = favoriteMutationSeq.get()
             coroutineScope {
                 val playlistsDeferred = async { jellyfinClient.fetchPlaylists(cfg, limit = 80) }
                 val dailyDeferred = async { jellyfinClient.fetchDailyRecommendations(cfg, parentId = activeLibId, limit = 20) }
@@ -1569,18 +1590,23 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 val albumsRes = albumsDeferred.await()
                 val tracksRes = tracksDeferred.await()
 
-                val favIds = mergedFavorites.map { it.id }.toSet()
+                val st = _musicState.value
+                val effectiveFavorites = if (favoriteMutationSeq.get() != favSeqAtStart) {
+                    st.favoriteTracks
+                } else {
+                    mergedFavorites
+                }
+                val favIds = effectiveFavorites.map { it.id }.toSet()
                 val artistsPage = artistsRes.getOrNull()
                 val albumsPage = albumsRes.getOrNull()
                 val tracksPage = tracksRes.getOrNull()
-                val st = _musicState.value
                 val loadError = tracksRes.exceptionOrNull()?.message ?: viewsRes.exceptionOrNull()?.message
                 if (loadError != null) {
                     KtvDiagnosticsLog.error(DiagCategory.NETWORK, "加载 Jellyfin 媒体库异常：$loadError")
                 } else {
                     KtvDiagnosticsLog.info(
                         DiagCategory.NETWORK,
-                        "已加载 Jellyfin 媒体库(${resolvedViews.firstOrNull { it.id == activeLibId }?.name ?: "默认"})：视图=${resolvedViews.size}，歌手=${artistsPage?.items?.size ?: 0}/${artistsPage?.totalCount ?: 0}，专辑=${albumsPage?.items?.size ?: 0}/${albumsPage?.totalCount ?: 0}，曲目=${tracksPage?.items?.size ?: 0}/${tracksPage?.totalCount ?: 0}，收藏=${mergedFavorites.size}"
+                        "已加载 Jellyfin 媒体库(${resolvedViews.firstOrNull { it.id == activeLibId }?.name ?: "默认"})：视图=${resolvedViews.size}，歌手=${artistsPage?.items?.size ?: 0}/${artistsPage?.totalCount ?: 0}，专辑=${albumsPage?.items?.size ?: 0}/${albumsPage?.totalCount ?: 0}，曲目=${tracksPage?.items?.size ?: 0}/${tracksPage?.totalCount ?: 0}，收藏=${effectiveFavorites.size}"
                     )
                 }
                 _musicState.value = st.copy(
@@ -1595,7 +1621,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     dailyPicks = reconcileFavoriteFlags(dailyRes.getOrDefault(st.dailyPicks), favIds),
                     recentTracks = reconcileFavoriteFlags(recentRes.getOrDefault(emptyList()), favIds),
                     latestAlbums = latestRes.getOrDefault(emptyList()),
-                    favoriteTracks = mergedFavorites,
+                    favoriteTracks = effectiveFavorites,
                     artists = artistsPage?.items ?: emptyList(),
                     artistsTotalCount = artistsPage?.totalCount ?: 0,
                     albums = albumsPage?.items ?: emptyList(),
@@ -1629,7 +1655,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             lib.name.contains("书") || lib.name.contains("听")
     }
 
-    private fun isSelectedLibrarySpecificallyAudiobook(libId: String? = _musicState.value.selectedLibraryId): Boolean {
+    internal fun isSelectedLibrarySpecificallyAudiobook(libId: String? = _musicState.value.selectedLibraryId): Boolean {
         if (libId.isNullOrBlank()) return false
         val lib = _musicState.value.libraries.firstOrNull { it.id == libId } ?: return false
         return lib.isAudiobook || lib.name.contains("书") || lib.name.contains("听")
@@ -1794,7 +1820,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             val cfg = settings.value.jellyfinConfig
             if (cfg.isConfigured) {
                 viewModelScope.launch {
+                    val seqAtStart = favoriteMutationSeq.get()
                     val mergedFavorites = syncAndMergeFavorites(cfg)
+                    if (favoriteMutationSeq.get() != seqAtStart) return@launch
                     val favIds = mergedFavorites.map { it.id }.toSet()
                     val cur = _musicState.value
                     _musicState.value = cur.copy(
@@ -2453,24 +2481,35 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleTrackFavorite(track: JellyfinTrack) {
-        if (track.isChartPreview) {
+        val cleanId = track.id.trim()
+        if (track.isChartPreview || cleanId.startsWith("chart_preview:")) {
             showToast("当前为榜单试听流，请先点击「补全」入库后再收藏")
             return
         }
+        if (cleanId.isEmpty()) {
+            showToast("当前曲目缺少有效 Jellyfin ID，无法收藏")
+            return
+        }
         val cfg = settings.value.jellyfinConfig
-        if (!cfg.isConfigured) return
-        val currentlyFav = track.isFavorite || _musicState.value.favoriteTracks.any { it.id == track.id }
+        if (!cfg.isConfigured) {
+            showToast("请先在设置中配置 Jellyfin 媒体服务")
+            return
+        }
+        // Use favoriteTracks as authoritative source of truth so stale track.isFavorite flags
+        // (e.g. from restored sessions or cached lists) can never invert POST into DELETE.
+        val currentlyFav = _musicState.value.favoriteTracks.any { it.id == cleanId }
         val nextFav = !currentlyFav
+        favoriteMutationSeq.incrementAndGet()
         val accountKey = LocalFavoritesStore.accountKey(cfg)
         val aliases = LocalFavoritesStore.accountKeyAliases(cfg).filterNot { it == accountKey }
 
         fun applyFavoriteLocally(targetFav: Boolean) {
-            fun List<JellyfinTrack>.patchFav() = map { if (it.id == track.id) it.copy(isFavorite = targetFav) else it }
+            fun List<JellyfinTrack>.patchFav() = map { if (it.id == cleanId) it.copy(isFavorite = targetFav) else it }
             val cur = _musicState.value
             val updatedFavList = if (targetFav) {
-                (listOf(track.copy(isFavorite = true)) + cur.favoriteTracks.filterNot { it.id == track.id })
+                (listOf(track.copy(id = cleanId, isFavorite = true)) + cur.favoriteTracks.filterNot { it.id == cleanId })
             } else {
-                cur.favoriteTracks.filterNot { it.id == track.id }
+                cur.favoriteTracks.filterNot { it.id == cleanId }
             }
             _musicState.value = cur.copy(
                 tracks = cur.tracks.patchFav(),
@@ -2481,11 +2520,11 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             )
             // Keep Search results and Audiobook Detail episode lists strictly in sync!
             val ms = _musicSearchState.value
-            if (ms.tracks.any { it.id == track.id }) {
+            if (ms.tracks.any { it.id == cleanId }) {
                 _musicSearchState.value = ms.copy(tracks = ms.tracks.patchFav())
             }
             val ab = _audiobookDetailState.value
-            if (ab.episodes.any { it.id == track.id } || ab.inBookSearchResults.any { it.id == track.id }) {
+            if (ab.episodes.any { it.id == cleanId } || ab.inBookSearchResults.any { it.id == cleanId }) {
                 _audiobookDetailState.value = ab.copy(
                     episodes = ab.episodes.patchFav(),
                     inBookSearchResults = ab.inBookSearchResults.patchFav()
@@ -2495,6 +2534,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
 
         // 1. Optimistic UI update across ALL music collections, queue, search results & audiobook detail
         applyFavoriteLocally(nextFav)
+        schedulePersistSession(immediate = false)
 
         viewModelScope.launch {
             // 2. Persist immediately as pending so killing the app right away never loses the favorite
@@ -2503,7 +2543,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 val updated = LocalFavoritesStore.recordToggle(
                     rawJson = raw,
                     accountKey = accountKey,
-                    track = track,
+                    track = track.copy(id = cleanId),
                     favorite = nextFav,
                     syncedToServer = false,
                     aliases = aliases
@@ -2511,8 +2551,8 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 settingsStore.updateLocalFavoritesJson(updated)
             }
 
-            // 3. Sync with Jellyfin server (verified across multiple endpoints)
-            val res = jellyfinClient.setItemFavorite(cfg, track.id, nextFav)
+            // 3. Sync with Jellyfin server (verified across standard endpoints)
+            val res = jellyfinClient.setItemFavorite(cfg, cleanId, nextFav)
             res.fold(
                 onSuccess = { confirmed ->
                     if (confirmed != nextFav) applyFavoriteLocally(confirmed)
@@ -2521,25 +2561,27 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                         val updated = LocalFavoritesStore.recordToggle(
                             rawJson = raw,
                             accountKey = accountKey,
-                            track = track,
+                            track = track.copy(id = cleanId),
                             favorite = confirmed,
                             syncedToServer = true,
                             aliases = aliases
                         )
                         settingsStore.updateLocalFavoritesJson(updated)
                     }
-                    showToast(if (confirmed) "已加入「我喜欢的音乐」" else "已取消喜欢")
+                    showToast(if (confirmed) "已加入「我喜欢的音乐」并同步至 Jellyfin" else "已取消喜欢并同步至 Jellyfin")
                 },
                 onFailure = { err ->
                     // Keep the durable local favorite & pending sync flag so it survives app restarts
-                    // and automatically replays on next reconnect instead of vanishing.
+                    // and automatically replays on next reconnect, while surfacing the real error reason.
+                    val reason = err.message?.trim()?.take(48).orEmpty()
                     KtvDiagnosticsLog.warn(
                         DiagCategory.NETWORK,
-                        "同步喜欢状态到 Jellyfin 失败，已保留本地收藏待重连同步(《${track.title}》)：${err.message}"
+                        "同步喜欢状态到 Jellyfin 失败，已保留本地收藏待重连同步(《${track.title}》, id=$cleanId, target=$nextFav)：${err.message}"
                     )
+                    val suffix = if (reason.isNotEmpty()) "（$reason）" else ""
                     showToast(
-                        if (nextFav) "已本地收藏，将在连上 Jellyfin 时自动同步"
-                        else "已取消收藏，将在连上 Jellyfin 时自动同步"
+                        if (nextFav) "已本地收藏，Jellyfin 同步失败$suffix"
+                        else "已本地取消，Jellyfin 同步失败$suffix"
                     )
                 }
             )
@@ -3010,6 +3052,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         val clean = query.trim()
         searchSuggestionJob?.cancel()
         globalMusicSearchJob?.cancel()
+        externalMusicSearchJob?.cancel()
         if (clean.isEmpty()) {
             _musicSearchState.value = MusicSearchUiState(
                 query = "",
@@ -3078,6 +3121,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val clean = query.trim()
         globalMusicSearchJob?.cancel()
+        externalMusicSearchJob?.cancel()
         searchSuggestionJob?.cancel()
         if (clean.isEmpty()) {
             _musicSearchState.value = MusicSearchUiState(
@@ -3093,6 +3137,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 phase = MusicSearchPhase.RESULTS,
                 error = "尚未配置 Jellyfin 媒体服务器"
             )
+            if (!isSelectedLibrarySpecificallyAudiobook() && settings.value.chartBridgeConfig.isConfigured) {
+                searchExternalMusicTracks(rawQuery = clean, force = true)
+            }
             return
         }
         _musicSearchState.value = _musicSearchState.value.copy(
@@ -3101,7 +3148,12 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             isSearching = true,
             isLoadingSuggestions = false,
             isLoadingMoreTracks = false,
-            error = null
+            error = null,
+            externalTracks = emptyList(),
+            isSearchingExternal = false,
+            externalSearchAttempted = false,
+            externalSearchError = null,
+            externalSearchUnsupported = false
         )
         globalMusicSearchJob = viewModelScope.launch {
             if (!immediate) delay(280L)
@@ -3157,12 +3209,13 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                         it.name.contains(clean, ignoreCase = true) || it.overview.contains(clean, ignoreCase = true)
                     }
                 }
+                val resolvedTracks = reconcileFavoriteFlags(tracksPage?.items ?: emptyList(), favIds)
                 _musicSearchState.value = _musicSearchState.value.copy(
                     query = clean,
                     phase = MusicSearchPhase.RESULTS,
                     isSearching = false,
                     isLoadingMoreTracks = false,
-                    tracks = reconcileFavoriteFlags(tracksPage?.items ?: emptyList(), favIds),
+                    tracks = resolvedTracks,
                     tracksTotalCount = tracksPage?.totalCount ?: 0,
                     artists = artistsPage?.items ?: emptyList(),
                     artistsTotalCount = artistsPage?.totalCount ?: 0,
@@ -3171,6 +3224,13 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     playlists = matchedPlaylists,
                     error = tracksRes.exceptionOrNull()?.message
                 )
+                // Auto-fallback to external extension search when Jellyfin music library has no matching tracks
+                if (!isAudiobookLib &&
+                    resolvedTracks.isEmpty() &&
+                    settings.value.chartBridgeConfig.isConfigured
+                ) {
+                    searchExternalMusicTracks(rawQuery = clean, force = true)
+                }
             }
         }
     }

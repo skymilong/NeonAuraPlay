@@ -235,6 +235,7 @@ data class MusicChartTrack(
     val streamUrl: String? = null,
     val importStatus: ChartImportStatus = ChartImportStatus.NONE,
     val sourceRef: String? = null,
+    val source: String = "",
     val importProgress: Int? = null,
     val importTaskId: String? = null,
     val importMessage: String? = null

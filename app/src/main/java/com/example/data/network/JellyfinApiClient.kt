@@ -74,6 +74,7 @@ class JellyfinApiClient {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val emptyJsonBody = "{}".toRequestBody(jsonMediaType)
     private val emptyPostBody = ByteArray(0).toRequestBody(null)
+    private val emptyJsonPostBody = ByteArray(0).toRequestBody(jsonMediaType)
     private val client = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
@@ -91,18 +92,20 @@ class JellyfinApiClient {
         return clean
     }
 
-    private fun buildEmbyAuthHeader(token: String? = null): String {
+    internal fun buildEmbyAuthHeader(token: String? = null): String {
+        val cleanToken = token?.trim().orEmpty()
         val base = """MediaBrowser Client="NeonMusic", Device="Android", DeviceId="neonmusic-host-01", Version="4.0""""
-        return if (!token.isNullOrBlank()) """$base, Token="$token"""" else base
+        return if (cleanToken.isNotEmpty()) """$base, Token="$cleanToken"""" else base
     }
 
     private fun Request.Builder.applyJellyfinAuth(token: String? = null): Request.Builder {
-        val auth = buildEmbyAuthHeader(token)
+        val cleanToken = token?.trim().orEmpty()
+        val auth = buildEmbyAuthHeader(cleanToken)
         header("Authorization", auth)
         header("X-Emby-Authorization", auth)
         header("Accept", "application/json")
-        if (!token.isNullOrBlank()) {
-            header("X-Emby-Token", token)
+        if (cleanToken.isNotEmpty()) {
+            header("X-Emby-Token", cleanToken)
         }
         return this
     }
@@ -1007,8 +1010,9 @@ class JellyfinApiClient {
 
     /**
      * Fetches User's Favorite tracks/audiobooks (我喜欢的音乐).
-     * Defaults to global scope (no ParentId) so favorited songs stay visible across library switches.
-     * Supports both legacy /Users/{userId}/Items and Jellyfin 10.10+ /Items?UserId=... endpoints.
+     * Always passes Recursive=true and defaults to global scope (no ParentId) so favorited songs
+     * stay visible across library switches. Supports standard /Users/{userId}/Items?Filters=IsFavorite
+     * (Audio + AudioBook and pure Audio) as well as Jellyfin 10.10+ /Items?UserId=...&IsFavorite=true.
      */
     suspend fun fetchFavoriteTracks(
         config: JellyfinConfig,
@@ -1017,72 +1021,61 @@ class JellyfinApiClient {
     ): Result<List<JellyfinTrack>> = withContext(Dispatchers.IO) {
         runCatching {
             val resolved = ensureResolved(config)
-            val base = normalizeBaseUrl(resolved.serverUrl)
-            val encodedUser = URLEncoder.encode(resolved.userId, "UTF-8")
-            val baseParams = mutableListOf(
-                "IncludeItemTypes=Audio,AudioBook",
-                "Recursive=true",
-                "EnableUserData=true",
-                "SortBy=SortName",
-                "SortOrder=Ascending",
-                "Fields=RunTimeTicks,AlbumId,Artists,Container,HasLyrics,UserData,Overview",
-                "Limit=$limit"
-            )
-            if (!parentId.isNullOrBlank()) baseParams.add("ParentId=${URLEncoder.encode(parentId, "UTF-8")}")
-            val legacyQuery = (baseParams + "Filters=IsFavorite").joinToString("&")
-            val modernQuery = (baseParams + "IsFavorite=true").joinToString("&")
 
-            val primaryRes = runCatching {
-                executeAuthedGetWithFallback(
-                    "$base/Users/$encodedUser/Items?$legacyQuery",
-                    resolved.apiKey,
-                    "获取我喜欢的曲目失败"
-                ) { body ->
-                    val items = JSONObject(body).optJSONArray("Items") ?: JSONArray()
-                    parseTrackList(items, base, resolved.apiKey).map { it.copy(isFavorite = true) }
+            var lastSuccessEmpty: List<JellyfinTrack>? = null
+            var lastError: Throwable? = null
+            var sawAuthError = false
+
+            suspend fun tryAllUrls(activeCfg: JellyfinConfig): List<JellyfinTrack>? {
+                val urls = buildFavoriteFetchUrls(
+                    base = normalizeBaseUrl(activeCfg.serverUrl),
+                    userId = activeCfg.userId,
+                    parentId = parentId,
+                    limit = limit
+                )
+                for ((idx, url) in urls.withIndex()) {
+                    val res = runCatching {
+                        executeAuthedGetWithFallback(
+                            url,
+                            activeCfg.apiKey,
+                            "获取我喜欢的曲目失败(#${idx + 1})"
+                        ) { body ->
+                            val items = JSONObject(body).optJSONArray("Items") ?: JSONArray()
+                            parseTrackList(items, normalizeBaseUrl(activeCfg.serverUrl), activeCfg.apiKey)
+                                .map { it.copy(isFavorite = true) }
+                        }
+                    }
+                    val list = res.getOrNull()
+                    if (list != null) {
+                        if (list.isNotEmpty()) return list
+                        if (lastSuccessEmpty == null) lastSuccessEmpty = list
+                    } else {
+                        val err = res.exceptionOrNull()
+                        lastError = err
+                        if (err?.message?.contains("HTTP 401") == true) {
+                            sawAuthError = true
+                        }
+                    }
+                }
+                return null
+            }
+
+            tryAllUrls(resolved)?.let { return@runCatching it }
+
+            // If token expired (HTTP 401) and credentials exist, re-authenticate once and retry
+            if (sawAuthError && config.username.isNotBlank() && config.password.isNotBlank()) {
+                val refreshed = runCatching {
+                    authenticateAndTest(config.copy(apiKey = "", userId = "")).getOrThrow().resolvedConfig
+                }.getOrNull()
+                if (refreshed != null) {
+                    lastSuccessEmpty = null
+                    lastError = null
+                    tryAllUrls(refreshed)?.let { return@runCatching it }
                 }
             }
-            val primaryList = primaryRes.getOrNull()
-            if (!primaryList.isNullOrEmpty()) return@runCatching primaryList
 
-            val modernRes = runCatching {
-                executeAuthedGetWithFallback(
-                    "$base/Items?UserId=$encodedUser&$modernQuery",
-                    resolved.apiKey,
-                    "获取我喜欢的曲目失败(10.10+)"
-                ) { body ->
-                    val items = JSONObject(body).optJSONArray("Items") ?: JSONArray()
-                    parseTrackList(items, base, resolved.apiKey).map { it.copy(isFavorite = true) }
-                }
-            }
-            val modernList = modernRes.getOrNull()
-            if (!modernList.isNullOrEmpty()) return@runCatching modernList
-
-            // Third fallback: MediaTypes=Audio without IncludeItemTypes (handles servers with custom audio subtypes)
-            val mediaTypeParams = mutableListOf(
-                "MediaTypes=Audio",
-                "Recursive=true",
-                "EnableUserData=true",
-                "Filters=IsFavorite",
-                "SortBy=SortName",
-                "SortOrder=Ascending",
-                "Fields=RunTimeTicks,AlbumId,Artists,Container,HasLyrics,UserData,Overview",
-                "Limit=$limit"
-            )
-            if (!parentId.isNullOrBlank()) mediaTypeParams.add("ParentId=${URLEncoder.encode(parentId, "UTF-8")}")
-            val mediaTypeRes = runCatching {
-                executeAuthedGetWithFallback(
-                    "$base/Users/$encodedUser/Items?${mediaTypeParams.joinToString("&")}",
-                    resolved.apiKey,
-                    "获取我喜欢的音频失败"
-                ) { body ->
-                    val items = JSONObject(body).optJSONArray("Items") ?: JSONArray()
-                    parseTrackList(items, base, resolved.apiKey).map { it.copy(isFavorite = true) }
-                }
-            }
-            mediaTypeRes.getOrNull()?.let { if (it.isNotEmpty()) return@runCatching it }
-            modernList?.let { return@runCatching it }
-            primaryRes.getOrThrow()
+            lastSuccessEmpty?.let { return@runCatching it }
+            throw (lastError ?: IllegalStateException("获取我喜欢的曲目失败"))
         }
     }
 
@@ -1108,9 +1101,12 @@ class JellyfinApiClient {
 
     /**
      * Marks or unmarks an item as Favorite on the Jellyfin server.
-     * Tries Jellyfin 10.9/10.10+ /UserFavoriteItems/{itemId}, legacy /Users/{userId}/FavoriteItems/{itemId},
-     * and /UserItems/{itemId}/UserData, strictly rejecting HTML/SPA proxy fallbacks
-     * and verifying persisted state on the server.
+     * Prioritizes the two universally supported standard Jellyfin endpoints:
+     * 1. POST/DELETE /Users/{userId}/FavoriteItems/{itemId}
+     * 2. POST/DELETE /UserFavoriteItems/{itemId}
+     * Followed by /UserFavoriteItems/{itemId}?userId={userId} and /UserItems/{itemId}/UserData.
+     * Strictly rejects HTML/SPA proxy fallbacks, verifies persisted IsFavorite in response JSON
+     * (or server readback), logs per-endpoint diagnostics, and auto-reauthenticates once on 401.
      */
     suspend fun setItemFavorite(
         config: JellyfinConfig,
@@ -1118,58 +1114,66 @@ class JellyfinApiClient {
         favorite: Boolean
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
-            val resolved = ensureResolved(config)
-            val base = normalizeBaseUrl(resolved.serverUrl)
-            val encodedId = URLEncoder.encode(itemId, "UTF-8")
-            val encodedUser = URLEncoder.encode(resolved.userId, "UTF-8")
+            val cleanItemId = itemId.trim()
+            require(cleanItemId.isNotEmpty() && !cleanItemId.startsWith("chart_preview:")) {
+                "无效的 Jellyfin 曲目 ID，无法写入收藏"
+            }
 
-            val favoriteEndpoints = listOf(
-                "$base/UserFavoriteItems/$encodedId?userId=$encodedUser",
-                "$base/Users/$encodedUser/FavoriteItems/$encodedId",
-                "$base/UserFavoriteItems/$encodedId"
-            )
+            suspend fun attemptWithResolved(resolved: JellyfinConfig): Pair<Boolean?, Pair<String?, Boolean>> {
+                val base = normalizeBaseUrl(resolved.serverUrl)
+                val endpoints = buildFavoriteWriteEndpoints(base, resolved.userId, cleanItemId)
+                val errors = mutableListOf<String>()
+                var sawAuthError = false
 
-            var lastError: String? = null
-            for (url in favoriteEndpoints) {
-                val res = executeFavoriteCall(
-                    url = url,
-                    token = resolved.apiKey,
-                    favorite = favorite,
-                    useUserDataJson = false,
-                    verifyReadBack = { verifyItemFavoriteOnServer(base, resolved.userId, resolved.apiKey, itemId) }
-                )
-                if (res.isSuccess) {
-                    val confirmed = res.getOrThrow()
-                    KtvDiagnosticsLog.info(
-                        DiagCategory.NETWORK,
-                        "Jellyfin 收藏同步成功：item=$itemId, isFavorite=$confirmed (${url.substringAfter(base).substringBefore('?')})"
+                for (ep in endpoints) {
+                    val res = executeFavoriteCall(
+                        url = ep.url,
+                        token = resolved.apiKey,
+                        favorite = favorite,
+                        useUserDataJson = ep.useUserDataJson,
+                        verifyReadBack = { verifyItemFavoriteOnServer(base, resolved.userId, resolved.apiKey, cleanItemId) }
                     )
-                    return@runCatching confirmed
+                    if (res.isSuccess) {
+                        val confirmed = res.getOrThrow()
+                        KtvDiagnosticsLog.info(
+                            DiagCategory.NETWORK,
+                            "Jellyfin 收藏同步成功：item=$cleanItemId, isFavorite=$confirmed (${ep.url.substringAfter(base).substringBefore('?')})"
+                        )
+                        return confirmed to (null to false)
+                    }
+                    val errText = res.exceptionOrNull()?.message ?: "未知错误"
+                    val shortPath = ep.url.substringAfter(base)
+                    errors.add("$shortPath -> $errText")
+                    if (errText.contains("HTTP 401")) sawAuthError = true
+                    KtvDiagnosticsLog.warn(
+                        DiagCategory.NETWORK,
+                        "Jellyfin 收藏接口尝试失败(${if (favorite) "POST" else "DELETE"} $shortPath, item=$cleanItemId)：$errText"
+                    )
                 }
-                lastError = res.exceptionOrNull()?.message
+                return null to (errors.firstOrNull() to sawAuthError)
             }
 
-            // Final fallback: Jellyfin 10.10+ UserData JSON update endpoint
-            val userDataUrl = "$base/UserItems/$encodedId/UserData?userId=$encodedUser"
-            val userDataRes = executeFavoriteCall(
-                url = userDataUrl,
-                token = resolved.apiKey,
-                favorite = favorite,
-                useUserDataJson = true,
-                verifyReadBack = { verifyItemFavoriteOnServer(base, resolved.userId, resolved.apiKey, itemId) }
-            )
-            if (userDataRes.isSuccess) {
-                val confirmed = userDataRes.getOrThrow()
-                KtvDiagnosticsLog.info(
-                    DiagCategory.NETWORK,
-                    "Jellyfin 收藏同步成功(UserData)：item=$itemId, isFavorite=$confirmed"
-                )
-                return@runCatching confirmed
-            }
-            lastError = userDataRes.exceptionOrNull()?.message ?: lastError
+            val resolved = ensureResolved(config)
+            val (firstOk, firstMeta) = attemptWithResolved(resolved)
+            if (firstOk != null) return@runCatching firstOk
 
-            val msg = lastError ?: "更新喜欢状态失败"
-            KtvDiagnosticsLog.error(DiagCategory.NETWORK, "Jellyfin 收藏同步失败(item=$itemId)：$msg")
+            // If 401 occurred and username/password are available, refresh access token once and retry
+            if (firstMeta.second && config.username.isNotBlank() && config.password.isNotBlank()) {
+                KtvDiagnosticsLog.warn(DiagCategory.NETWORK, "Jellyfin 收藏返回 401，尝试使用账号密码重新鉴权并重试")
+                val refreshed = runCatching {
+                    authenticateAndTest(config.copy(apiKey = "", userId = "")).getOrThrow().resolvedConfig
+                }.getOrNull()
+                if (refreshed != null) {
+                    val (retryOk, retryMeta) = attemptWithResolved(refreshed)
+                    if (retryOk != null) return@runCatching retryOk
+                    val retryMsg = retryMeta.first ?: firstMeta.first ?: "更新喜欢状态失败"
+                    KtvDiagnosticsLog.error(DiagCategory.NETWORK, "Jellyfin 收藏重鉴权后仍失败(item=$cleanItemId)：$retryMsg")
+                    error(retryMsg)
+                }
+            }
+
+            val msg = firstMeta.first ?: "更新喜欢状态失败"
+            KtvDiagnosticsLog.error(DiagCategory.NETWORK, "Jellyfin 收藏同步失败(item=$cleanItemId)：$msg")
             error(msg)
         }
     }
@@ -1181,14 +1185,14 @@ class JellyfinApiClient {
         useUserDataJson: Boolean,
         verifyReadBack: () -> Boolean?
     ): Result<Boolean> = runCatching {
-        fun buildReq(targetUrl: String): Request {
+        fun buildReq(targetUrl: String, useBareEmptyBody: Boolean = false): Request {
             val b = Request.Builder().url(targetUrl).applyJellyfinAuth(token)
             return when {
                 useUserDataJson -> {
                     val payload = JSONObject().put("IsFavorite", favorite).toString()
                     b.post(payload.toRequestBody(jsonMediaType)).build()
                 }
-                favorite -> b.post(emptyPostBody).build()
+                favorite -> b.post(if (useBareEmptyBody) emptyPostBody else emptyJsonPostBody).build()
                 else -> b.delete().build()
             }
         }
@@ -1203,12 +1207,12 @@ class JellyfinApiClient {
             if (trimmed.isNotEmpty()) {
                 val json = runCatching { JSONObject(trimmed) }.getOrNull()
                     ?: error("服务端返回非 JSON 响应 (HTTP $code)")
-                if (json.has("IsFavorite")) {
-                    val serverVal = json.optBoolean("IsFavorite", !favorite)
-                    if (serverVal != favorite) {
-                        error("服务端返回 IsFavorite=$serverVal，与期望($favorite)不符")
+                val parsedFlag = parseFavoriteFlagFromJson(json)
+                if (parsedFlag != null) {
+                    if (parsedFlag != favorite) {
+                        error("服务端返回 IsFavorite=$parsedFlag，与期望($favorite)不符")
                     }
-                    return serverVal
+                    return parsedFlag
                 }
             }
             // HTTP 204 or JSON without explicit IsFavorite field: MUST verify readback on server
@@ -1226,6 +1230,16 @@ class JellyfinApiClient {
             if (resp.isSuccessful) {
                 return@runCatching validateSuccessResponse(resp.code, ct, body)
             }
+            // Retry with bare empty body on 400/415 if a proxy/server dislikes Content-Type on empty POST
+            if (favorite && !useUserDataJson && (resp.code == 400 || resp.code == 415)) {
+                client.newCall(buildReq(url, useBareEmptyBody = true)).execute().use { retryBodyResp ->
+                    val rBody = retryBodyResp.body?.string().orEmpty()
+                    val rCt = retryBodyResp.header("Content-Type")
+                    if (retryBodyResp.isSuccessful) {
+                        return@runCatching validateSuccessResponse(retryBodyResp.code, rCt, rBody)
+                    }
+                }
+            }
             if (resp.code == 401) {
                 client.newCall(buildReq(appendApiKeyQuery(url, token))).execute().use { retryResp ->
                     val retryBody = retryResp.body?.string().orEmpty()
@@ -1233,10 +1247,12 @@ class JellyfinApiClient {
                     if (retryResp.isSuccessful) {
                         return@runCatching validateSuccessResponse(retryResp.code, retryCt, retryBody)
                     }
-                    error("HTTP ${retryResp.code}")
+                    val snippet = retryBody.trim().take(80)
+                    error(if (snippet.isNotEmpty()) "HTTP ${retryResp.code} ($snippet)" else "HTTP ${retryResp.code}")
                 }
             }
-            error("HTTP ${resp.code}")
+            val snippet = body.trim().take(80)
+            error(if (snippet.isNotEmpty()) "HTTP ${resp.code} ($snippet)" else "HTTP ${resp.code}")
         }
     }
 
@@ -1255,8 +1271,7 @@ class JellyfinApiClient {
                 token,
                 "校验收藏状态失败"
             ) { body ->
-                val json = JSONObject(body)
-                if (json.has("IsFavorite")) json.optBoolean("IsFavorite") else null
+                parseFavoriteFlagFromJson(JSONObject(body))
             }
         }.getOrNull()
         if (userDataVal != null) return userDataVal
@@ -1268,8 +1283,9 @@ class JellyfinApiClient {
                 token,
                 "校验条目收藏状态失败"
             ) { body ->
-                val userData = JSONObject(body).optJSONObject("UserData")
-                if (userData != null && userData.has("IsFavorite")) userData.optBoolean("IsFavorite") else null
+                val root = JSONObject(body)
+                val userData = root.optJSONObject("UserData") ?: root.optJSONObject("userData")
+                userData?.let { parseFavoriteFlagFromJson(it) }
             }
         }.getOrNull()
         if (legacyItemVal != null) return legacyItemVal
@@ -1281,8 +1297,9 @@ class JellyfinApiClient {
                 token,
                 "校验条目收藏状态失败(10.10+)"
             ) { body ->
-                val userData = JSONObject(body).optJSONObject("UserData")
-                if (userData != null && userData.has("IsFavorite")) userData.optBoolean("IsFavorite") else null
+                val root = JSONObject(body)
+                val userData = root.optJSONObject("UserData") ?: root.optJSONObject("userData")
+                userData?.let { parseFavoriteFlagFromJson(it) }
             }
         }.getOrNull()
     }
@@ -2173,9 +2190,82 @@ class JellyfinApiClient {
         return authenticateAndTest(config).getOrThrow().resolvedConfig
     }
 
+    internal data class FavoriteWriteEndpoint(
+        val url: String,
+        val useUserDataJson: Boolean = false
+    )
+
     companion object {
         internal fun normalizeUuid(raw: String?): String =
             raw.orEmpty().trim().replace("-", "").lowercase()
+
+        /**
+         * Ordered Jellyfin Favorite write endpoints prioritizing the two universal standard routes:
+         * 1. /Users/{userId}/FavoriteItems/{itemId}
+         * 2. /UserFavoriteItems/{itemId}
+         * followed by /UserFavoriteItems/{itemId}?userId={userId} and /UserItems/{itemId}/UserData.
+         */
+        internal fun buildFavoriteWriteEndpoints(
+            base: String,
+            userId: String,
+            itemId: String
+        ): List<FavoriteWriteEndpoint> {
+            val cleanBase = base.trimEnd('/')
+            val encodedId = URLEncoder.encode(itemId.trim(), "UTF-8")
+            val encodedUser = URLEncoder.encode(userId.trim(), "UTF-8")
+            return buildList {
+                if (encodedUser.isNotEmpty()) {
+                    add(FavoriteWriteEndpoint("$cleanBase/Users/$encodedUser/FavoriteItems/$encodedId"))
+                }
+                add(FavoriteWriteEndpoint("$cleanBase/UserFavoriteItems/$encodedId"))
+                if (encodedUser.isNotEmpty()) {
+                    add(FavoriteWriteEndpoint("$cleanBase/UserFavoriteItems/$encodedId?userId=$encodedUser"))
+                    add(FavoriteWriteEndpoint("$cleanBase/UserItems/$encodedId/UserData?userId=$encodedUser", useUserDataJson = true))
+                } else {
+                    add(FavoriteWriteEndpoint("$cleanBase/UserItems/$encodedId/UserData", useUserDataJson = true))
+                }
+            }
+        }
+
+        /**
+         * Builds ordered Jellyfin Favorite query URLs, always including Recursive=true.
+         * Covers standard /Users/{userId}/Items?Filters=IsFavorite&Recursive=true&IncludeItemTypes=Audio,
+         * Audio+AudioBook combined, Jellyfin 10.10+ /Items?UserId=...&IsFavorite=true, and MediaTypes=Audio.
+         */
+        internal fun buildFavoriteFetchUrls(
+            base: String,
+            userId: String,
+            parentId: String? = null,
+            limit: Int = 200
+        ): List<String> {
+            val cleanBase = base.trimEnd('/')
+            val encodedUser = URLEncoder.encode(userId.trim(), "UTF-8")
+            val parentParam = parentId?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { "&ParentId=${URLEncoder.encode(it, "UTF-8")}" }
+                .orEmpty()
+            val commonTail = "Recursive=true&EnableUserData=true&SortBy=SortName&SortOrder=Ascending" +
+                "&Fields=RunTimeTicks,AlbumId,Artists,Container,HasLyrics,UserData,Overview&Limit=$limit$parentParam"
+            return listOf(
+                "$cleanBase/Users/$encodedUser/Items?Filters=IsFavorite&IncludeItemTypes=Audio,AudioBook&$commonTail",
+                "$cleanBase/Users/$encodedUser/Items?Filters=IsFavorite&IncludeItemTypes=Audio&$commonTail",
+                "$cleanBase/Items?UserId=$encodedUser&IsFavorite=true&IncludeItemTypes=Audio,AudioBook&$commonTail",
+                "$cleanBase/Items?UserId=$encodedUser&IsFavorite=true&IncludeItemTypes=Audio&$commonTail",
+                "$cleanBase/Users/$encodedUser/Items?Filters=IsFavorite&MediaTypes=Audio&$commonTail"
+            )
+        }
+
+        internal fun parseFavoriteFlagFromJson(json: JSONObject): Boolean? {
+            if (json.has("IsFavorite")) return json.optBoolean("IsFavorite")
+            if (json.has("isFavorite")) return json.optBoolean("isFavorite")
+            val keys = json.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                if (key.equals("IsFavorite", ignoreCase = true)) {
+                    return json.optBoolean(key)
+                }
+            }
+            return null
+        }
 
         /**
          * Pure, unit-testable resolver for Jellyfin 10.9/10.10+ playlist ownership & edit permissions.

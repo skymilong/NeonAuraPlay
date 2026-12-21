@@ -103,6 +103,7 @@ import com.example.data.model.JellyfinPlaylist
 import com.example.data.model.JellyfinTrack
 import com.example.data.model.JellyfinVideoItem
 import com.example.data.model.MediaFileParser
+import com.example.data.model.MusicChartTrack
 import com.example.data.model.MusicSearchSuggestion
 import com.example.data.model.RemoteMediaItem
 import com.example.data.model.VideoSubMode
@@ -131,7 +132,8 @@ private enum class MusicSearchCategory(val label: String) {
     TRACKS("单曲"),
     ARTISTS("歌手"),
     ALBUMS("专辑"),
-    PLAYLISTS("歌单")
+    PLAYLISTS("歌单"),
+    EXTERNAL("外部扩展")
 }
 
 private enum class VideoSearchCategory(val label: String) {
@@ -176,6 +178,15 @@ fun MediaSearchScreen(
     onOpenMusicArtist: (JellyfinArtist) -> Unit,
     onOpenMusicAlbum: (JellyfinAlbum) -> Unit,
     onOpenMusicPlaylist: (JellyfinPlaylist) -> Unit,
+    // Optional self-hosted music-bridge external search & import (hidden in pure open-source mode)
+    isExternalBridgeConfigured: Boolean = false,
+    externalBridgeServiceName: String = "",
+    activeExternalImportCount: Int = 0,
+    onSearchExternalTracks: (String) -> Unit = {},
+    onPlayExternalTrack: (MusicChartTrack) -> Unit = {},
+    onRequestExternalTrackImport: (MusicChartTrack) -> Unit = {},
+    onRequestDirectKeywordImport: (String) -> Unit = {},
+    onOpenImportTasks: () -> Unit = {},
     // Video callbacks
     onPlayJellyfinVideo: (JellyfinVideoItem, List<JellyfinVideoItem>) -> Unit,
     onOpenJellyfinSeries: (JellyfinVideoItem) -> Unit,
@@ -191,6 +202,7 @@ fun MediaSearchScreen(
     val isAudiobookLibraryMode = isMusic && musicState.selectedLibrary?.let {
         it.isAudiobook || it.name.contains("书") || it.name.contains("听")
     } == true
+    val isExternalSearchEnabled = isMusic && !isAudiobookLibraryMode && isExternalBridgeConfigured
     val accent = tokens.accent
     val accentSoft = tokens.accentSoft
 
@@ -212,8 +224,10 @@ fun MediaSearchScreen(
         }
     }
 
-    LaunchedEffect(isAudiobookLibraryMode) {
-        musicCategory = MusicSearchCategory.ALL
+    LaunchedEffect(isAudiobookLibraryMode, isExternalSearchEnabled) {
+        if (isAudiobookLibraryMode || (!isExternalSearchEnabled && musicCategory == MusicSearchCategory.EXTERNAL)) {
+            musicCategory = MusicSearchCategory.ALL
+        }
     }
 
     val cleanQuery = query.trim()
@@ -546,10 +560,25 @@ fun MediaSearchScreen(
         } else {
             // Step-2 Results Detail State: Category Tabs + Grid/List Results
             if (isMusic) {
-                val visibleCategories = if (isAudiobookLibraryMode) {
-                    listOf(MusicSearchCategory.ALL, MusicSearchCategory.ALBUMS, MusicSearchCategory.TRACKS)
+                val visibleCategories = when {
+                    isAudiobookLibraryMode -> listOf(
+                        MusicSearchCategory.ALL,
+                        MusicSearchCategory.ALBUMS,
+                        MusicSearchCategory.TRACKS
+                    )
+                    isExternalSearchEnabled -> MusicSearchCategory.entries
+                    else -> listOf(
+                        MusicSearchCategory.ALL,
+                        MusicSearchCategory.TRACKS,
+                        MusicSearchCategory.ARTISTS,
+                        MusicSearchCategory.ALBUMS,
+                        MusicSearchCategory.PLAYLISTS
+                    )
+                }
+                val externalTracks = if (cleanQuery.isEmpty() || !isExternalSearchEnabled) {
+                    emptyList()
                 } else {
-                    MusicSearchCategory.entries
+                    musicSearchState.externalTracks
                 }
                 Row(
                     modifier = Modifier
@@ -568,20 +597,44 @@ fun MediaSearchScreen(
                             MusicSearchCategory.ALL -> if (isAudiobookLibraryMode) {
                                 albumsTotalCount + tracksTotalCount
                             } else {
-                                tracksTotalCount + artistsTotalCount + albumsTotalCount + matchedPlaylists.size
+                                tracksTotalCount + artistsTotalCount + albumsTotalCount + matchedPlaylists.size + externalTracks.size
                             }
                             MusicSearchCategory.TRACKS -> tracksTotalCount
                             MusicSearchCategory.ARTISTS -> artistsTotalCount
                             MusicSearchCategory.ALBUMS -> albumsTotalCount
                             MusicSearchCategory.PLAYLISTS -> matchedPlaylists.size
+                            MusicSearchCategory.EXTERNAL -> externalTracks.size
+                        }
+                        val chipText = when {
+                            cat == MusicSearchCategory.EXTERNAL && musicSearchState.isSearchingExternal -> "$catLabel (搜索中)"
+                            cat == MusicSearchCategory.EXTERNAL && !musicSearchState.externalSearchAttempted -> catLabel
+                            else -> "$catLabel ($count)"
                         }
                         FilterChip(
                             selected = musicCategory == cat,
-                            onClick = { musicCategory = cat },
-                            label = { Text("$catLabel ($count)") },
+                            onClick = {
+                                musicCategory = cat
+                                if (cat == MusicSearchCategory.EXTERNAL &&
+                                    isExternalSearchEnabled &&
+                                    cleanQuery.isNotEmpty() &&
+                                    !musicSearchState.externalSearchAttempted &&
+                                    !musicSearchState.isSearchingExternal
+                                ) {
+                                    onSearchExternalTracks(cleanQuery)
+                                }
+                            },
+                            label = { Text(chipText) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = accentSoft,
-                                selectedLabelColor = accent
+                                selectedContainerColor = if (cat == MusicSearchCategory.EXTERNAL) {
+                                    ElectricCyan.copy(alpha = 0.18f)
+                                } else {
+                                    accentSoft
+                                },
+                                selectedLabelColor = if (cat == MusicSearchCategory.EXTERNAL) {
+                                    ElectricCyan
+                                } else {
+                                    accent
+                                }
                             ),
                             modifier = Modifier.testTag("search_cat_${cat.name.lowercase()}")
                         )
@@ -592,6 +645,7 @@ fun MediaSearchScreen(
                     musicState.favoriteTracks.mapTo(HashSet()) { it.id }
                 }
                 MusicSearchResultsBody(
+                    query = cleanQuery,
                     category = musicCategory,
                     isAudiobookLibrary = isAudiobookLibraryMode,
                     isGridLayout = isGridLayout,
@@ -607,8 +661,23 @@ fun MediaSearchScreen(
                     isLoadingMoreTracks = musicSearchState.isLoadingMoreTracks,
                     hasMoreTracks = musicSearchState.hasMoreTracks,
                     error = musicSearchState.error,
+                    isExternalSearchEnabled = isExternalSearchEnabled,
+                    externalServiceName = externalBridgeServiceName,
+                    externalTracks = externalTracks,
+                    isSearchingExternal = musicSearchState.isSearchingExternal,
+                    externalSearchAttempted = musicSearchState.externalSearchAttempted,
+                    externalSearchError = musicSearchState.externalSearchError,
+                    externalSearchUnsupported = musicSearchState.externalSearchUnsupported,
+                    activeExternalImportCount = activeExternalImportCount,
                     onSelectCategory = { musicCategory = it },
                     onLoadMoreTracks = onLoadMoreMusicSearchTracks,
+                    onSearchExternalTracks = { onSearchExternalTracks(cleanQuery) },
+                    onPlayExternalTrack = { extTrack ->
+                        onPlayExternalTrack(extTrack)
+                    },
+                    onRequestExternalTrackImport = onRequestExternalTrackImport,
+                    onRequestDirectKeywordImport = { onRequestDirectKeywordImport(cleanQuery) },
+                    onOpenImportTasks = onOpenImportTasks,
                     onPlayTrack = { track ->
                         if (isAudiobookLibraryMode) {
                             onPlayAudiobookEpisode(track)
@@ -821,6 +890,7 @@ private fun MusicSearchSuggestionsList(
 
 @Composable
 private fun MusicSearchResultsBody(
+    query: String,
     category: MusicSearchCategory,
     isAudiobookLibrary: Boolean,
     isGridLayout: Boolean,
@@ -836,8 +906,21 @@ private fun MusicSearchResultsBody(
     isLoadingMoreTracks: Boolean,
     hasMoreTracks: Boolean,
     error: String?,
+    isExternalSearchEnabled: Boolean,
+    externalServiceName: String,
+    externalTracks: List<MusicChartTrack>,
+    isSearchingExternal: Boolean,
+    externalSearchAttempted: Boolean,
+    externalSearchError: String?,
+    externalSearchUnsupported: Boolean,
+    activeExternalImportCount: Int,
     onSelectCategory: (MusicSearchCategory) -> Unit,
     onLoadMoreTracks: () -> Unit,
+    onSearchExternalTracks: () -> Unit,
+    onPlayExternalTrack: (MusicChartTrack) -> Unit,
+    onRequestExternalTrackImport: (MusicChartTrack) -> Unit,
+    onRequestDirectKeywordImport: () -> Unit,
+    onOpenImportTasks: () -> Unit,
     onPlayTrack: (JellyfinTrack) -> Unit,
     onToggleFavorite: (JellyfinTrack) -> Unit,
     onAddToQueue: (JellyfinTrack) -> Unit,
@@ -854,9 +937,15 @@ private fun MusicSearchResultsBody(
         MusicSearchCategory.ARTISTS -> artists.size
         MusicSearchCategory.ALBUMS -> albums.size
         MusicSearchCategory.PLAYLISTS -> playlists.size
+        MusicSearchCategory.EXTERNAL -> externalTracks.size
     }
+    val supportsExternalFallbackHere = isExternalSearchEnabled && (
+        category == MusicSearchCategory.ALL ||
+            category == MusicSearchCategory.TRACKS ||
+            category == MusicSearchCategory.EXTERNAL
+        )
 
-    if (isSearching && loadedCount == 0) {
+    if (category != MusicSearchCategory.EXTERNAL && isSearching && loadedCount == 0) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -873,7 +962,7 @@ private fun MusicSearchResultsBody(
         return
     }
 
-    if (loadedCount == 0) {
+    if (loadedCount == 0 && !supportsExternalFallbackHere) {
         Box(modifier = modifier.fillMaxSize().padding(horizontal = 24.dp), contentAlignment = Alignment.Center) {
             Text(
                 text = error ?: if (isAudiobookLibrary) {
@@ -892,6 +981,27 @@ private fun MusicSearchResultsBody(
     val showAlbums = (category == MusicSearchCategory.ALL || category == MusicSearchCategory.ALBUMS) && albums.isNotEmpty()
     val showPlaylists = (category == MusicSearchCategory.ALL || category == MusicSearchCategory.PLAYLISTS) && playlists.isNotEmpty()
     val showTracks = (category == MusicSearchCategory.ALL || category == MusicSearchCategory.TRACKS) && tracks.isNotEmpty()
+    val showExternalSection = supportsExternalFallbackHere && (
+        category == MusicSearchCategory.EXTERNAL ||
+            tracks.isEmpty() ||
+            externalSearchAttempted ||
+            externalTracks.isNotEmpty() ||
+            isSearchingExternal
+        )
+    val showExternalPromptOnly = supportsExternalFallbackHere &&
+        !showExternalSection &&
+        tracks.isNotEmpty()
+    val showJellyfinEmptyNotice = supportsExternalFallbackHere &&
+        category != MusicSearchCategory.EXTERNAL &&
+        tracks.isEmpty() &&
+        !isSearching
+
+    val jellyfinSourceBadge = if (!isAudiobookLibrary && isExternalSearchEnabled) {
+        "Jellyfin 曲库 · 无损" to EmeraldReady
+    } else {
+        null
+    }
+
     val safeTracksTotal = maxOf(tracks.size, tracksTotalCount)
     val safeArtistsTotal = maxOf(artists.size, artistsTotalCount)
     val safeAlbumsTotal = maxOf(albums.size, albumsTotalCount)
@@ -958,6 +1068,7 @@ private fun MusicSearchResultsBody(
                     item(key = "hdr_tracks", span = { GridItemSpan(maxLineSpan) }) {
                         SearchSectionHeader(
                             title = trackHeaderLabel,
+                            sourceBadge = jellyfinSourceBadge,
                             actionText = if (category == MusicSearchCategory.ALL && safeTracksTotal > 8) "全部 ($safeTracksTotal)" else null
                         ) {
                             onSelectCategory(MusicSearchCategory.TRACKS)
@@ -1046,6 +1157,67 @@ private fun MusicSearchResultsBody(
                         )
                     }
                 }
+                if (showJellyfinEmptyNotice) {
+                    item(key = "grid_jf_empty_notice", span = { GridItemSpan(maxLineSpan) }) {
+                        JellyfinNoMatchFallbackNotice(query = query)
+                    }
+                }
+                if (showExternalPromptOnly) {
+                    item(key = "grid_ext_prompt", span = { GridItemSpan(maxLineSpan) }) {
+                        ExternalSearchPromptBanner(
+                            query = query,
+                            serviceName = externalServiceName,
+                            onSearchExternal = onSearchExternalTracks
+                        )
+                    }
+                }
+                if (showExternalSection) {
+                    item(key = "grid_hdr_ext", span = { GridItemSpan(maxLineSpan) }) {
+                        ExternalSearchSectionHeader(
+                            serviceName = externalServiceName,
+                            resultCount = externalTracks.size,
+                            activeImportCount = activeExternalImportCount,
+                            isSearching = isSearchingExternal,
+                            onRefreshExternal = onSearchExternalTracks,
+                            onOpenImportTasks = onOpenImportTasks
+                        )
+                    }
+                    when {
+                        isSearchingExternal && externalTracks.isEmpty() -> {
+                            item(key = "grid_ext_loading", span = { GridItemSpan(maxLineSpan) }) {
+                                ExternalSearchLoadingCard(
+                                    query = query,
+                                    serviceName = externalServiceName
+                                )
+                            }
+                        }
+                        externalTracks.isNotEmpty() -> {
+                            items(
+                                items = externalTracks,
+                                key = { "grid_ext_${it.uniqueKey}_${it.sourceRef.orEmpty()}" },
+                                span = { GridItemSpan(maxLineSpan) }
+                            ) { extTrack ->
+                                ExternalSearchTrackRow(
+                                    track = extTrack,
+                                    onPlay = { onPlayExternalTrack(extTrack) },
+                                    onRequestImport = { onRequestExternalTrackImport(extTrack) }
+                                )
+                            }
+                        }
+                        externalSearchAttempted -> {
+                            item(key = "grid_ext_fallback", span = { GridItemSpan(maxLineSpan) }) {
+                                ExternalSearchFallbackCard(
+                                    query = query,
+                                    serviceName = externalServiceName,
+                                    isEndpointUnsupported = externalSearchUnsupported,
+                                    errorMessage = externalSearchError,
+                                    onRetrySearch = onSearchExternalTracks,
+                                    onSubmitDirectImport = onRequestDirectKeywordImport
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     } else {
@@ -1095,6 +1267,7 @@ private fun MusicSearchResultsBody(
                 item(key = "hdr_tracks") {
                     SearchSectionHeader(
                         title = trackHeaderLabel,
+                        sourceBadge = jellyfinSourceBadge,
                         actionText = if (category == MusicSearchCategory.ALL && safeTracksTotal > 8) "全部 ($safeTracksTotal)" else null
                     ) {
                         onSelectCategory(MusicSearchCategory.TRACKS)
@@ -1196,6 +1369,66 @@ private fun MusicSearchResultsBody(
                         badge = "歌单",
                         onClick = { onOpenPlaylist(playlist) }
                     )
+                }
+            }
+            if (showJellyfinEmptyNotice) {
+                item(key = "list_jf_empty_notice") {
+                    JellyfinNoMatchFallbackNotice(query = query)
+                }
+            }
+            if (showExternalPromptOnly) {
+                item(key = "list_ext_prompt") {
+                    ExternalSearchPromptBanner(
+                        query = query,
+                        serviceName = externalServiceName,
+                        onSearchExternal = onSearchExternalTracks
+                    )
+                }
+            }
+            if (showExternalSection) {
+                item(key = "list_hdr_ext") {
+                    ExternalSearchSectionHeader(
+                        serviceName = externalServiceName,
+                        resultCount = externalTracks.size,
+                        activeImportCount = activeExternalImportCount,
+                        isSearching = isSearchingExternal,
+                        onRefreshExternal = onSearchExternalTracks,
+                        onOpenImportTasks = onOpenImportTasks
+                    )
+                }
+                when {
+                    isSearchingExternal && externalTracks.isEmpty() -> {
+                        item(key = "list_ext_loading") {
+                            ExternalSearchLoadingCard(
+                                query = query,
+                                serviceName = externalServiceName
+                            )
+                        }
+                    }
+                    externalTracks.isNotEmpty() -> {
+                        items(
+                            items = externalTracks,
+                            key = { "list_ext_${it.uniqueKey}_${it.sourceRef.orEmpty()}" }
+                        ) { extTrack ->
+                            ExternalSearchTrackRow(
+                                track = extTrack,
+                                onPlay = { onPlayExternalTrack(extTrack) },
+                                onRequestImport = { onRequestExternalTrackImport(extTrack) }
+                            )
+                        }
+                    }
+                    externalSearchAttempted -> {
+                        item(key = "list_ext_fallback") {
+                            ExternalSearchFallbackCard(
+                                query = query,
+                                serviceName = externalServiceName,
+                                isEndpointUnsupported = externalSearchUnsupported,
+                                errorMessage = externalSearchError,
+                                onRetrySearch = onSearchExternalTracks,
+                                onSubmitDirectImport = onRequestDirectKeywordImport
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1429,6 +1662,7 @@ private fun VideoSearchResultsBody(
 private fun SearchSectionHeader(
     title: String,
     actionText: String? = null,
+    sourceBadge: Pair<String, Color>? = null,
     onAction: () -> Unit = {}
 ) {
     Row(
@@ -1438,12 +1672,23 @@ private fun SearchSectionHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = TextPrimary
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (sourceBadge != null) {
+                LibrarySourceBadge(label = sourceBadge.first, tint = sourceBadge.second)
+            }
+        }
         if (!actionText.isNullOrBlank()) {
             TextButton(onClick = onAction) {
                 Text(actionText, style = MaterialTheme.typography.labelMedium, color = KtvTheme.tokens.accent)

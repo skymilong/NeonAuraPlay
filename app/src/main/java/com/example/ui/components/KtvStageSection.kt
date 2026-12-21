@@ -70,6 +70,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -388,31 +389,45 @@ fun DockedMiniPlayerBar(
                     }
                 }
 
-                IconButton(
-                    onClick = onOpenQueue,
-                    modifier = Modifier
-                        .testTag("mini_queue_btn")
-                        .aiControllable("stage_open_queue", "打开当前播放列表", AiNodeType.BUTTON, "STAGE", onClick = onOpenQueue)
-                ) {
-                    if (queueCount > 0) {
-                        BadgedBox(
-                            badge = {
-                                Badge(
-                                    containerColor = accentColor,
-                                    contentColor = tokens.onAccent
-                                ) {
-                                    Text(if (queueCount > 99) "99+" else "$queueCount")
-                                }
-                            }
+                if (queueCount > 0) {
+                    Surface(
+                        onClick = onOpenQueue,
+                        shape = RoundedCornerShape(999.dp),
+                        color = tokens.accentSoft,
+                        contentColor = accentColor,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("mini_queue_btn")
+                            .aiControllable("stage_open_queue", "打开当前播放列表", AiNodeType.BUTTON, "STAGE", onClick = onOpenQueue)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                                 contentDescription = "当前播放列表",
-                                tint = TextPrimary,
-                                modifier = Modifier.size(23.dp)
+                                tint = accentColor,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Text(
+                                text = if (queueCount > 99) "99+" else "$queueCount",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = accentColor,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
-                    } else {
+                    }
+                } else {
+                    IconButton(
+                        onClick = onOpenQueue,
+                        modifier = Modifier
+                            .testTag("mini_queue_btn")
+                            .aiControllable("stage_open_queue", "打开当前播放列表", AiNodeType.BUTTON, "STAGE", onClick = onOpenQueue)
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.QueueMusic,
                             contentDescription = "当前播放列表",
