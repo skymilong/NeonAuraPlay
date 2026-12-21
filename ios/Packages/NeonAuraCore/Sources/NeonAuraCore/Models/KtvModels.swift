@@ -235,14 +235,31 @@ public struct JellyfinPlaylist: Codable, Equatable, Sendable, Identifiable {
     public var overview: String
     public var imageUrl: String?
     public var songCount: Int
-    public init(id: String = "", name: String = "", overview: String = "", imageUrl: String? = nil, songCount: Int = 0) {
+    public var isPublic: Bool
+    public var canEdit: Bool
+    public var canDelete: Bool
+    public var isOwnedByCurrentUser: Bool
+    public var ownerName: String
+    public var isSharedSection: Bool { !isOwnedByCurrentUser || isPublic }
+    public var visibilityLabel: String {
+        if !isOwnedByCurrentUser && canEdit { return "共享 · 可编辑" }
+        if !isOwnedByCurrentUser { return "共享 · 只读" }
+        if isPublic { return "我共享的" }
+        return "私有"
+    }
+    public init(id: String = "", name: String = "", overview: String = "", imageUrl: String? = nil, songCount: Int = 0, isPublic: Bool = false, canEdit: Bool = true, canDelete: Bool = true, isOwnedByCurrentUser: Bool = true, ownerName: String = "") {
         self.id = id
         self.name = name
         self.overview = overview
         self.imageUrl = imageUrl
         self.songCount = songCount
+        self.isPublic = isPublic
+        self.canEdit = canEdit
+        self.canDelete = canDelete
+        self.isOwnedByCurrentUser = isOwnedByCurrentUser
+        self.ownerName = ownerName
     }
-    enum CodingKeys: String, CodingKey { case id, name, overview, imageUrl, songCount }
+    enum CodingKeys: String, CodingKey { case id, name, overview, imageUrl, songCount, isPublic, canEdit, canDelete, isOwnedByCurrentUser, ownerName }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
@@ -250,6 +267,24 @@ public struct JellyfinPlaylist: Codable, Equatable, Sendable, Identifiable {
         overview = try c.decodeIfPresent(String.self, forKey: .overview) ?? ""
         imageUrl = try c.decodeIfPresent(String.self, forKey: .imageUrl)
         songCount = try c.decodeIfPresent(Int.self, forKey: .songCount) ?? 0
+        isPublic = try c.decodeIfPresent(Bool.self, forKey: .isPublic) ?? false
+        canEdit = try c.decodeIfPresent(Bool.self, forKey: .canEdit) ?? true
+        canDelete = try c.decodeIfPresent(Bool.self, forKey: .canDelete) ?? true
+        isOwnedByCurrentUser = try c.decodeIfPresent(Bool.self, forKey: .isOwnedByCurrentUser) ?? true
+        ownerName = try c.decodeIfPresent(String.self, forKey: .ownerName) ?? ""
+    }
+}
+
+public struct CreatePlaylistRequest: Equatable, Sendable {
+    public var name: String
+    public var isPublic: Bool
+    public var overview: String
+    public var initialTracks: [JellyfinTrack]
+    public init(name: String, isPublic: Bool = false, overview: String = "", initialTracks: [JellyfinTrack] = []) {
+        self.name = name
+        self.isPublic = isPublic
+        self.overview = overview
+        self.initialTracks = initialTracks
     }
 }
 
@@ -444,7 +479,7 @@ public struct AiConfig: Codable, Equatable, Sendable {
 
 public struct AppSettings: Codable, Equatable, Sendable {
     public static let defaultGitHubReleaseRepo = "skymilong/NeonAuraPlay"
-    public static let defaultAppVersion = "1.0.5"
+    public static let defaultAppVersion = "1.0.8"
     public var appMode: AppMode
     public var videoSubMode: VideoSubMode
     public var videoDefaultSpeed: Double
@@ -470,7 +505,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var searchHistoryJson: String
     public var dynamicIslandEnabled: Bool
     public var statusBarLyricEnabled: Bool
-    public init(appMode: AppMode = AppMode.VIDEO, videoSubMode: VideoSubMode = VideoSubMode.CINEMA, videoDefaultSpeed: Double = 1.0, videoAutoResume: Bool = true, jellyfinConfig: JellyfinConfig = JellyfinConfig(), aiConfig: AiConfig = AiConfig(), defaultUsername: String = "房主", fairRoundRobinEnabled: Bool = true, lanServerPort: Int = 8899, lanRoomPasscode: String = "", lanAutoStart: Bool = true, subtitleFontSizeSp: Double = 24, hdForceMode: Bool = false, uiScale: Double = 0.92, themeAppearanceMode: ThemeAppearanceMode = ThemeAppearanceMode.DARK, activeStylePackId: String = "studio_default", customStylePacksJson: String = "", styleVisualTuningJson: String = "", musicPlaybackSchedule: MusicPlaybackSchedule = MusicPlaybackSchedule(), githubReleaseRepo: String = AppSettings.defaultGitHubReleaseRepo, sidebarDisplayMode: SidebarDisplayMode = .EXPANDED, videoGridLayout: Bool = true, searchHistoryJson: String = "[]", dynamicIslandEnabled: Bool = true, statusBarLyricEnabled: Bool = true) {
+    public var lastSeenWhatsNewVersion: String
+    public var dismissedUpdateTag: String
+    public init(appMode: AppMode = AppMode.VIDEO, videoSubMode: VideoSubMode = VideoSubMode.CINEMA, videoDefaultSpeed: Double = 1.0, videoAutoResume: Bool = true, jellyfinConfig: JellyfinConfig = JellyfinConfig(), aiConfig: AiConfig = AiConfig(), defaultUsername: String = "房主", fairRoundRobinEnabled: Bool = true, lanServerPort: Int = 8899, lanRoomPasscode: String = "", lanAutoStart: Bool = true, subtitleFontSizeSp: Double = 24, hdForceMode: Bool = false, uiScale: Double = 0.92, themeAppearanceMode: ThemeAppearanceMode = ThemeAppearanceMode.DARK, activeStylePackId: String = "studio_default", customStylePacksJson: String = "", styleVisualTuningJson: String = "", musicPlaybackSchedule: MusicPlaybackSchedule = MusicPlaybackSchedule(), githubReleaseRepo: String = AppSettings.defaultGitHubReleaseRepo, sidebarDisplayMode: SidebarDisplayMode = .EXPANDED, videoGridLayout: Bool = true, searchHistoryJson: String = "[]", dynamicIslandEnabled: Bool = true, statusBarLyricEnabled: Bool = true, lastSeenWhatsNewVersion: String = "", dismissedUpdateTag: String = "") {
         self.appMode = appMode
         self.videoSubMode = videoSubMode
         self.videoDefaultSpeed = videoDefaultSpeed
@@ -497,8 +534,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.searchHistoryJson = searchHistoryJson
         self.dynamicIslandEnabled = dynamicIslandEnabled
         self.statusBarLyricEnabled = statusBarLyricEnabled
+        self.lastSeenWhatsNewVersion = lastSeenWhatsNewVersion
+        self.dismissedUpdateTag = dismissedUpdateTag
     }
-    enum CodingKeys: String, CodingKey { case appMode, videoSubMode, videoDefaultSpeed, videoAutoResume, jellyfinConfig, aiConfig, defaultUsername, fairRoundRobinEnabled, lanServerPort, lanRoomPasscode, lanAutoStart, subtitleFontSizeSp, hdForceMode, uiScale, themeAppearanceMode, activeStylePackId, customStylePacksJson, styleVisualTuningJson, musicPlaybackSchedule, githubReleaseRepo, sidebarDisplayMode, videoGridLayout, searchHistoryJson, dynamicIslandEnabled, statusBarLyricEnabled }
+    enum CodingKeys: String, CodingKey { case appMode, videoSubMode, videoDefaultSpeed, videoAutoResume, jellyfinConfig, aiConfig, defaultUsername, fairRoundRobinEnabled, lanServerPort, lanRoomPasscode, lanAutoStart, subtitleFontSizeSp, hdForceMode, uiScale, themeAppearanceMode, activeStylePackId, customStylePacksJson, styleVisualTuningJson, musicPlaybackSchedule, githubReleaseRepo, sidebarDisplayMode, videoGridLayout, searchHistoryJson, dynamicIslandEnabled, statusBarLyricEnabled, lastSeenWhatsNewVersion, dismissedUpdateTag }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         appMode = try c.decodeIfPresent(AppMode.self, forKey: .appMode) ?? AppMode.VIDEO
@@ -527,6 +566,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         searchHistoryJson = try c.decodeIfPresent(String.self, forKey: .searchHistoryJson) ?? "[]"
         dynamicIslandEnabled = try c.decodeIfPresent(Bool.self, forKey: .dynamicIslandEnabled) ?? true
         statusBarLyricEnabled = try c.decodeIfPresent(Bool.self, forKey: .statusBarLyricEnabled) ?? true
+        lastSeenWhatsNewVersion = try c.decodeIfPresent(String.self, forKey: .lastSeenWhatsNewVersion) ?? ""
+        dismissedUpdateTag = try c.decodeIfPresent(String.self, forKey: .dismissedUpdateTag) ?? ""
     }
 }
 

@@ -2,6 +2,36 @@ import Foundation
 
 public struct JellyfinAuthResult: Sendable { public var resolvedConfig: JellyfinConfig; public var message: String; public var trackCount: Int }
 
+public struct PlaylistPermissionError: LocalizedError, Equatable, Sendable {
+    public let message: String
+    public init(_ message: String) { self.message = message }
+    public var errorDescription: String? { message }
+}
+
+public struct PlaylistShareEntry: Equatable, Sendable {
+    public let userId: String
+    public let canEdit: Bool
+    public init(userId: String, canEdit: Bool) {
+        self.userId = userId
+        self.canEdit = canEdit
+    }
+}
+
+public struct PlaylistAccessInfo: Equatable, Sendable {
+    public let isPublic: Bool
+    public let canEdit: Bool
+    public let canDelete: Bool
+    public let isOwnedByCurrentUser: Bool
+    public let ownerName: String
+    public init(isPublic: Bool, canEdit: Bool, canDelete: Bool, isOwnedByCurrentUser: Bool, ownerName: String = "") {
+        self.isPublic = isPublic
+        self.canEdit = canEdit
+        self.canDelete = canDelete
+        self.isOwnedByCurrentUser = isOwnedByCurrentUser
+        self.ownerName = ownerName
+    }
+}
+
 public final class JellyfinApiClient {
     private let transport: HTTPTransport
     public init(transport: HTTPTransport = URLSessionTransport()) { self.transport = transport }
@@ -299,16 +329,46 @@ public final class JellyfinApiClient {
             "Limit": String(limit)
         ]
         if let parentId = parentId?.trimmed.nonEmpty { query["ParentId"] = parentId }
-        var list = (try? await tracks(config, path: "/Users/\(config.userId)/Items", query: query)) ?? []
-        if list.isEmpty {
-            var v10Query = query
-            v10Query.removeValue(forKey: "Filters")
-            v10Query["UserId"] = config.userId
-            v10Query["IsFavorite"] = "true"
-            if let fallback = try? await tracks(config, path: "/Items", query: v10Query), !fallback.isEmpty {
-                list = fallback
-            }
+        var primaryError: Error?
+        var list: [JellyfinTrack] = []
+        do {
+            list = try await tracks(config, path: "/Users/\(config.userId)/Items", query: query)
+        } catch {
+            primaryError = error
         }
+        if !list.isEmpty {
+            return list.map { var t = $0; t.isFavorite = true; return t }
+        }
+
+        // Second fallback: Jellyfin 10.10+ root /Items?UserId=...&IsFavorite=true
+        var v10Query = query
+        v10Query.removeValue(forKey: "Filters")
+        v10Query["UserId"] = config.userId
+        v10Query["IsFavorite"] = "true"
+        let modernList = try? await tracks(config, path: "/Items", query: v10Query)
+        if let modernList, !modernList.isEmpty {
+            return modernList.map { var t = $0; t.isFavorite = true; return t }
+        }
+
+        // Third fallback: MediaTypes=Audio without IncludeItemTypes (handles custom audio subtypes)
+        var mediaTypeQuery: [String: String] = [
+            "MediaTypes": "Audio",
+            "Recursive": "true",
+            "EnableUserData": "true",
+            "Filters": "IsFavorite",
+            "SortBy": "SortName",
+            "SortOrder": "Ascending",
+            "Fields": trackFields,
+            "Limit": String(limit)
+        ]
+        if let parentId = parentId?.trimmed.nonEmpty { mediaTypeQuery["ParentId"] = parentId }
+        if let mediaTypeList = try? await tracks(config, path: "/Users/\(config.userId)/Items", query: mediaTypeQuery), !mediaTypeList.isEmpty {
+            return mediaTypeList.map { var t = $0; t.isFavorite = true; return t }
+        }
+        if let modernList {
+            return modernList.map { var t = $0; t.isFavorite = true; return t }
+        }
+        if let primaryError { throw primaryError }
         return list.map { var t = $0; t.isFavorite = true; return t }
     }
 
@@ -320,8 +380,8 @@ public final class JellyfinApiClient {
     public func setItemFavorite(_ config: JellyfinConfig, itemId: String, favorite: Bool) async throws -> Bool {
         let method = favorite ? "POST" : "DELETE"
         let candidates: [(path: String, query: [String: String], method: String, body: [String: Any]?)] = [
-            ("/Users/\(config.userId)/FavoriteItems/\(itemId)", [:], method, nil),
             ("/UserFavoriteItems/\(itemId)", ["userId": config.userId], method, nil),
+            ("/Users/\(config.userId)/FavoriteItems/\(itemId)", [:], method, nil),
             ("/UserFavoriteItems/\(itemId)", [:], method, nil),
             ("/UserItems/\(itemId)/UserData", ["userId": config.userId], "POST", ["IsFavorite": favorite])
         ]
@@ -338,10 +398,8 @@ public final class JellyfinApiClient {
                     continue
                 }
             }
-            if await verifyItemFavoriteOnServer(config, itemId: itemId) == favorite {
-                return true
-            }
-            if response.status == 204 || text.isEmpty {
+            // HTTP 204 or JSON without explicit IsFavorite field: MUST verify readback on server
+            if let readBack = await verifyItemFavoriteOnServer(config, itemId: itemId), readBack == favorite {
                 return true
             }
         }
@@ -349,12 +407,20 @@ public final class JellyfinApiClient {
     }
 
     private func verifyItemFavoriteOnServer(_ config: JellyfinConfig, itemId: String) async -> Bool? {
+        // 1. Direct UserData endpoint
         if let resp = try? await send(config, path: "/UserItems/\(itemId)/UserData", query: ["userId": config.userId]),
            let json = try? resp.json(),
            let value = json["IsFavorite"] as? Bool {
             return value
         }
-        if let resp = try? await send(config, path: "/Users/\(config.userId)/Items/\(itemId)"),
+        // 2. Universal /Users/{userId}/Items/{itemId}?EnableUserData=true&Fields=UserData
+        if let resp = try? await send(config, path: "/Users/\(config.userId)/Items/\(itemId)", query: ["EnableUserData": "true", "Fields": "UserData"]),
+           let json = try? resp.json(),
+           let value = json.object("UserData")["IsFavorite"] as? Bool {
+            return value
+        }
+        // 3. Jellyfin 10.10+ /Items/{itemId}?userId=...&EnableUserData=true&Fields=UserData
+        if let resp = try? await send(config, path: "/Items/\(itemId)", query: ["userId": config.userId, "EnableUserData": "true", "Fields": "UserData"]),
            let json = try? resp.json(),
            let value = json.object("UserData")["IsFavorite"] as? Bool {
             return value
@@ -525,29 +591,259 @@ public final class JellyfinApiClient {
         return try parseAlbums(await send(config, path: "/Users/\(config.userId)/Items/Latest", query: query).data, config: config)
     }
 
-    public func fetchPlaylists(_ config: JellyfinConfig, limit: Int = 50) async throws -> [JellyfinPlaylist] {
-        try await send(config, path: "/Users/\(config.userId)/Items", query: ["IncludeItemTypes": "Playlist", "Recursive": "true", "Fields": "Overview,ChildCount", "Limit": String(limit)]).json().array("Items").map { JellyfinPlaylist(id: $0.string("Id"), name: $0.string("Name"), overview: $0.string("Overview"), imageUrl: try imageURL(config: config, itemId: $0.string("Id")).absoluteString, songCount: $0.int("ChildCount")) }
+    public static func normalizeUuid(_ raw: String?) -> String {
+        (raw ?? "").trimmed.replacingOccurrences(of: "-", with: "").lowercased()
+    }
+
+    /// Pure, unit-testable resolver for Jellyfin 10.9/10.10+ playlist ownership & edit permissions.
+    public static func resolvePlaylistPermissions(
+        currentUserId: String,
+        itemCanDelete: Bool?,
+        dtoForbidden: Bool,
+        dtoOpenAccess: Bool?,
+        dtoOwnerUserId: String?,
+        dtoShares: [PlaylistShareEntry],
+        directUserCanEdit: Bool?,
+        directUserForbidden: Bool
+    ) -> PlaylistAccessInfo {
+        let myId = normalizeUuid(currentUserId)
+        if dtoForbidden {
+            return PlaylistAccessInfo(isPublic: true, canEdit: false, canDelete: false, isOwnedByCurrentUser: false)
+        }
+        let openAccess = dtoOpenAccess == true
+        let myShare = dtoShares.first { normalizeUuid($0.userId) == myId }
+        let ownerNorm = normalizeUuid(dtoOwnerUserId)
+
+        let isOwner: Bool
+        if !ownerNorm.isEmpty {
+            isOwner = ownerNorm == myId
+        } else if itemCanDelete == false {
+            isOwner = false
+        } else if directUserForbidden {
+            isOwner = false
+        } else if let myShare, !myShare.canEdit {
+            isOwner = false
+        } else if directUserCanEdit == false {
+            isOwner = false
+        } else if openAccess && myShare == nil && directUserCanEdit == nil && itemCanDelete != true {
+            isOwner = false
+        } else {
+            isOwner = true
+        }
+
+        let canEdit: Bool
+        if isOwner {
+            canEdit = true
+        } else if let myShare {
+            canEdit = myShare.canEdit
+        } else if let directUserCanEdit {
+            canEdit = directUserCanEdit
+        } else if directUserForbidden {
+            canEdit = false
+        } else if openAccess {
+            canEdit = false
+        } else {
+            canEdit = itemCanDelete == true
+        }
+
+        let canDelete = itemCanDelete ?? isOwner
+        let isPublic = openAccess || !isOwner
+        return PlaylistAccessInfo(
+            isPublic: isPublic,
+            canEdit: canEdit,
+            canDelete: canDelete,
+            isOwnedByCurrentUser: isOwner
+        )
+    }
+
+    private func fetchPlaylistAccessInfo(_ config: JellyfinConfig, playlistId: String, itemCanDelete: Bool?) async -> PlaylistAccessInfo {
+        var dtoForbidden = false
+        var dtoOpenAccess: Bool?
+        var dtoOwnerUserId: String?
+        var dtoShares: [PlaylistShareEntry] = []
+
+        if let resp = try? await sendRaw(config, path: "/Playlists/\(playlistId)") {
+            if resp.status == 403 {
+                dtoForbidden = true
+            } else if (200...299).contains(resp.status), let dto = try? resp.json() {
+                dtoOpenAccess = dto["OpenAccess"] as? Bool
+                dtoOwnerUserId = (dto["OwnerUserId"] as? String)?.nonEmpty ?? (dto["UserId"] as? String)?.nonEmpty
+                dtoShares = dto.array("Shares").compactMap { row in
+                    let uid = row.string("UserId").trimmed
+                    guard !uid.isEmpty else { return nil }
+                    return PlaylistShareEntry(userId: uid, canEdit: row["CanEdit"] as? Bool ?? false)
+                }
+            }
+        }
+
+        let myId = Self.normalizeUuid(config.userId)
+        let hasMyShare = dtoShares.contains { Self.normalizeUuid($0.userId) == myId }
+        var directUserCanEdit: Bool?
+        var directUserForbidden = false
+
+        if !dtoForbidden && !hasMyShare && !config.userId.trimmed.isEmpty {
+            if let userResp = try? await sendRaw(config, path: "/Playlists/\(playlistId)/Users/\(config.userId)") {
+                if userResp.status == 403 {
+                    directUserForbidden = true
+                } else if (200...299).contains(userResp.status), let json = try? userResp.json() {
+                    directUserCanEdit = json["CanEdit"] as? Bool
+                }
+            }
+        }
+
+        return Self.resolvePlaylistPermissions(
+            currentUserId: config.userId,
+            itemCanDelete: itemCanDelete,
+            dtoForbidden: dtoForbidden,
+            dtoOpenAccess: dtoOpenAccess,
+            dtoOwnerUserId: dtoOwnerUserId,
+            dtoShares: dtoShares,
+            directUserCanEdit: directUserCanEdit,
+            directUserForbidden: directUserForbidden
+        )
+    }
+
+    private func requirePlaylistWriteSuccess(_ response: HTTPResult) throws {
+        if response.status == 403 {
+            throw PlaylistPermissionError("没有该歌单的编辑权限（可能为他人共享的只读歌单）")
+        }
+        if !(200...299).contains(response.status) {
+            let bodyText = (String(data: response.data, encoding: .utf8) ?? "").lowercased()
+            if bodyText.contains("permission") || bodyText.contains("forbidden") || bodyText.contains("unauthorized") {
+                throw PlaylistPermissionError("没有该歌单的编辑权限（可能为他人共享的只读歌单）")
+            }
+        }
+        try response.requireSuccess()
+    }
+
+    public func fetchPlaylists(_ config: JellyfinConfig, limit: Int = 80) async throws -> [JellyfinPlaylist] {
+        let rows = try await send(
+            config,
+            path: "/Users/\(config.userId)/Items",
+            query: [
+                "IncludeItemTypes": "Playlist",
+                "Recursive": "true",
+                "Fields": "Overview,ChildCount,CanDelete",
+                "Limit": String(limit)
+            ]
+        ).json().array("Items")
+
+        struct RawPlaylistRow {
+            let index: Int
+            let id: String
+            let name: String
+            let overview: String
+            let imageUrl: String?
+            let songCount: Int
+            let canDelete: Bool?
+        }
+
+        let rawRows: [RawPlaylistRow] = try rows.enumerated().compactMap { idx, row in
+            let id = row.string("Id").trimmed
+            guard !id.isEmpty else { return nil }
+            return RawPlaylistRow(
+                index: idx,
+                id: id,
+                name: row.string("Name"),
+                overview: row.string("Overview"),
+                imageUrl: try imageURL(config: config, itemId: id).absoluteString,
+                songCount: row.int("ChildCount"),
+                canDelete: row["CanDelete"] as? Bool
+            )
+        }
+
+        var indexedResults: [(Int, JellyfinPlaylist)] = []
+        indexedResults.reserveCapacity(rawRows.count)
+        await withTaskGroup(of: (Int, JellyfinPlaylist).self) { group in
+            for row in rawRows {
+                group.addTask {
+                    let access = await self.fetchPlaylistAccessInfo(config, playlistId: row.id, itemCanDelete: row.canDelete)
+                    let playlist = JellyfinPlaylist(
+                        id: row.id,
+                        name: row.name,
+                        overview: row.overview,
+                        imageUrl: row.imageUrl,
+                        songCount: row.songCount,
+                        isPublic: access.isPublic,
+                        canEdit: access.canEdit,
+                        canDelete: access.canDelete,
+                        isOwnedByCurrentUser: access.isOwnedByCurrentUser,
+                        ownerName: access.ownerName
+                    )
+                    return (row.index, playlist)
+                }
+            }
+            for await pair in group {
+                indexedResults.append(pair)
+            }
+        }
+        return indexedResults.sorted { $0.0 < $1.0 }.map(\.1)
     }
 
     public func fetchPlaylistTracks(_ config: JellyfinConfig, playlistId: String) async throws -> [JellyfinTrack] {
         try await tracks(config, path: "/Playlists/\(playlistId)/Items", query: ["UserId": config.userId, "EnableUserData": "true", "Fields": trackFields])
     }
 
-    public func createPlaylist(_ config: JellyfinConfig, name: String, itemIds: [String] = []) async throws -> String {
-        guard !name.trimmed.isEmpty else { throw NeonError.invalid("歌单名称不能为空") }
-        return try await send(config, path: "/Playlists", query: ["Name": name.trimmed, "Ids": itemIds.joined(separator: ","), "UserId": config.userId, "MediaType": "Audio"], method: "POST", body: ["Name": name.trimmed, "Ids": itemIds, "UserId": config.userId, "MediaType": "Audio"]).json().string("Id")
+    @discardableResult
+    public func createPlaylist(_ config: JellyfinConfig, name: String, itemIds: [String] = [], isPublic: Bool = false, overview: String = "") async throws -> JellyfinPlaylist {
+        let cleanName = name.trimmed
+        guard !cleanName.isEmpty else { throw NeonError.invalid("歌单名称不能为空") }
+        let cleanOverview = overview.trimmed
+        let createdId = try await send(
+            config,
+            path: "/Playlists",
+            query: [
+                "Name": cleanName,
+                "Ids": itemIds.joined(separator: ","),
+                "UserId": config.userId,
+                "MediaType": "Audio",
+                "IsPublic": isPublic ? "true" : "false"
+            ],
+            method: "POST",
+            body: [
+                "Name": cleanName,
+                "Ids": itemIds,
+                "UserId": config.userId,
+                "MediaType": "Audio",
+                "IsPublic": isPublic
+            ]
+        ).json().string("Id")
+
+        if !createdId.isEmpty && !cleanOverview.isEmpty {
+            _ = try? await sendRaw(
+                config,
+                path: "/Items/\(createdId)",
+                method: "POST",
+                body: ["Id": createdId, "Name": cleanName, "Overview": cleanOverview]
+            )
+        }
+        let img = createdId.isEmpty ? nil : (try? imageURL(config: config, itemId: createdId).absoluteString)
+        return JellyfinPlaylist(
+            id: createdId,
+            name: cleanName,
+            overview: cleanOverview,
+            imageUrl: img,
+            songCount: itemIds.count,
+            isPublic: isPublic,
+            canEdit: true,
+            canDelete: true,
+            isOwnedByCurrentUser: true
+        )
     }
 
     public func addTracksToPlaylist(_ config: JellyfinConfig, playlistId: String, itemIds: [String]) async throws {
-        _ = try await send(config, path: "/Playlists/\(playlistId)/Items", query: ["Ids": itemIds.joined(separator: ","), "UserId": config.userId], method: "POST")
+        let resp = try await sendRaw(config, path: "/Playlists/\(playlistId)/Items", query: ["Ids": itemIds.joined(separator: ","), "UserId": config.userId], method: "POST")
+        try requirePlaylistWriteSuccess(resp)
     }
 
     public func removeTrackFromPlaylist(_ config: JellyfinConfig, playlistId: String, playlistItemId: String) async throws {
-        _ = try await send(config, path: "/Playlists/\(playlistId)/Items", query: ["EntryIds": playlistItemId], method: "DELETE")
+        let resp = try await sendRaw(config, path: "/Playlists/\(playlistId)/Items", query: ["EntryIds": playlistItemId], method: "DELETE")
+        try requirePlaylistWriteSuccess(resp)
     }
 
     public func deletePlaylist(_ config: JellyfinConfig, playlistId: String) async throws {
-        _ = try await send(config, path: "/Items/\(playlistId)", method: "DELETE")
+        let resp = try await sendRaw(config, path: "/Items/\(playlistId)", method: "DELETE")
+        try requirePlaylistWriteSuccess(resp)
     }
 
     public func reportPlaybackProgress(_ config: JellyfinConfig, itemId: String, positionMs: Int64, paused: Bool, event: String = "Progress") async throws {

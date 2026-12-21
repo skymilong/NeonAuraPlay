@@ -6,6 +6,7 @@ struct NeonAuraRootView: View {
     @EnvironmentObject private var platform: IOSPlatformServices
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var showingLanQr = false
     @State private var showingLibraryPicker = false
@@ -141,6 +142,40 @@ struct NeonAuraRootView: View {
                     }
             }
             .environment(\.neonTheme, theme)
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { store.pendingWhatsNewRelease != nil },
+                set: { if !$0 { store.dismissWhatsNewAndMarkSeen() } }
+            )
+        ) {
+            if let release = store.pendingWhatsNewRelease {
+                WhatsNewSheet(release: release) {
+                    store.dismissWhatsNewAndMarkSeen()
+                }
+                .environment(\.neonTheme, theme)
+            }
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { store.pendingUpdatePromptRelease != nil && store.pendingWhatsNewRelease == nil },
+                set: { if !$0 { store.dismissUpdatePromptForSession() } }
+            )
+        ) {
+            if let release = store.pendingUpdatePromptRelease {
+                AppUpdatePromptSheet(
+                    release: release,
+                    allowIgnoreVersion: true,
+                    onLater: { store.dismissUpdatePromptForSession() },
+                    onIgnoreVersion: { store.ignoreUpdatePromptVersion(release.tagName) }
+                )
+                .environment(\.neonTheme, theme)
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .background || phase == .inactive {
+                store.onAppBackgrounded()
+            }
         }
     }
 

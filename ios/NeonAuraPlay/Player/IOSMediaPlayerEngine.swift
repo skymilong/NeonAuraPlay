@@ -67,6 +67,7 @@ private func makeAudioTap(context: ChannelTapContext) -> MTAudioProcessingTap? {
     private var audioOptions: [AVMediaSelectionOption] = [], subtitleOptions: [AVMediaSelectionOption] = []
     private var audioGroup: AVMediaSelectionGroup?, subtitleGroup: AVMediaSelectionGroup?
     private var failedPrimary = false
+    private var hasPausedSnapshot = false
     #if canImport(KSPlayer)
     private var ksPlayer: KSMEPlayer?
     private var ksOptions: KSOptions?
@@ -164,12 +165,21 @@ private func makeAudioTap(context: ChannelTapContext) -> MTAudioProcessingTap? {
         avPlayer.pause(); state.isPlaying = false; updateMetadata()
     }
     func stop() {
-        loadID = UUID(); itemObservation = nil; audioGroup = nil; subtitleGroup = nil
+        loadID = UUID(); itemObservation = nil; audioGroup = nil; subtitleGroup = nil; hasPausedSnapshot = false
         audioOptions = []; subtitleOptions = []
         #if canImport(KSPlayer)
         ksPlayer?.shutdown(); ksPlayer = nil; ksOptions = nil
         #endif
         avPlayer.pause(); avPlayer.replaceCurrentItem(with: nil); surface.setBackendView(nil); request = nil; state = PlayerUiState()
+    }
+    func setPausedSnapshotPosition(positionMs: Int64, durationMs: Int64) {
+        let safePos = max(0, positionMs)
+        let safeDur = max(safePos, durationMs)
+        hasPausedSnapshot = true
+        state.isPlaying = false
+        state.positionMs = safePos
+        state.durationMs = safeDur
+        state.playbackError = nil
     }
     func seek(toMs: Int64) {
         let seconds = Double(max(0, toMs)) / 1000
@@ -234,6 +244,9 @@ private func makeAudioTap(context: ChannelTapContext) -> MTAudioProcessingTap? {
             updateMetadata(); return
         }
         #endif
+        if avPlayer.currentItem == nil && hasPausedSnapshot {
+            return
+        }
         let time = avPlayer.currentTime().seconds, duration = avPlayer.currentItem?.duration.seconds ?? 0; state.positionMs = Int64(max(0, time.isFinite ? time : 0) * 1000); state.durationMs = Int64(max(0, duration.isFinite ? duration : 0) * 1000); state.isPlaying = avPlayer.rate > 0; state.playbackState = avPlayer.currentItem?.status == .readyToPlay ? 3 : avPlayer.currentItem == nil ? 1 : 2; updateMetadata()
     }
     private func configureCommands() {

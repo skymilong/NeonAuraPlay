@@ -357,6 +357,12 @@ struct JellyfinPlaylistDetailView: View {
     @State private var inlineQuery = ""
     @State private var overviewExpanded = false
 
+    private var activePlaylist: JellyfinPlaylist {
+        store.music.playlists.first(where: { $0.id == playlist.id })
+            ?? (store.music.selectedPlaylist?.id == playlist.id ? store.music.selectedPlaylist : nil)
+            ?? playlist
+    }
+
     private var visibleTracks: [JellyfinTrack] { filterTracks(store.music.tracks, query: inlineQuery) }
 
     var body: some View {
@@ -367,23 +373,30 @@ struct JellyfinPlaylistDetailView: View {
                     showInlineSearch: $showSearch,
                     searchQuery: $inlineQuery,
                     onBack: { store.closeMusicDetail() },
-                    trailingDelete: { confirmDelete = true }
+                    trailingDelete: activePlaylist.canDelete ? { confirmDelete = true } : nil
                 )
 
                 // Unified Hero Card (rounded 112pt playlist artwork)
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 16) {
-                        AsyncArtworkImage(urlString: playlist.imageUrl, cornerRadius: theme.cardCorner, placeholderIcon: "music.note.list")
+                        AsyncArtworkImage(urlString: activePlaylist.imageUrl, cornerRadius: theme.cardCorner, placeholderIcon: "music.note.list")
                             .frame(width: 112, height: 112)
 
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(playlist.name)
+                            Text(activePlaylist.name)
                                 .font(theme.headlineFont(20, weight: .bold))
                                 .foregroundStyle(theme.textPrimary)
                                 .lineLimit(2)
-                            Text("\(store.music.tracks.count) 首歌曲")
-                                .font(theme.captionFont(12.5))
-                                .foregroundStyle(theme.textSecondary)
+                            HStack(spacing: 6) {
+                                NeonStatusBadge(
+                                    text: activePlaylist.visibilityLabel,
+                                    color: !activePlaylist.canEdit ? theme.textMuted : (activePlaylist.isSharedSection ? theme.secondary : theme.accent),
+                                    icon: !activePlaylist.canEdit ? "lock.fill" : (activePlaylist.isSharedSection ? "person.2.fill" : "lock.fill")
+                                )
+                                Text("\(store.music.tracks.count) 首歌曲")
+                                    .font(theme.captionFont(12.5))
+                                    .foregroundStyle(theme.textSecondary)
+                            }
                             HStack(spacing: 8) {
                                 Button {
                                     if let first = visibleTracks.first {
@@ -408,9 +421,23 @@ struct JellyfinPlaylistDetailView: View {
                         Spacer(minLength: 0)
                     }
 
-                    if !playlist.overview.isEmpty {
+                    if !activePlaylist.canEdit {
+                        HStack(spacing: 6) {
+                            Image(systemName: "lock.fill")
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(theme.textMuted)
+                            Text("此歌单由其他用户共享，当前账号仅可播放与收藏，无法增删曲目或删除歌单。")
+                                .font(theme.captionFont(11.5))
+                                .foregroundStyle(theme.textSecondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(theme.surfaceElevated))
+                    }
+
+                    if !activePlaylist.overview.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(playlist.overview)
+                            Text(activePlaylist.overview)
                                 .font(theme.bodyFont(13))
                                 .foregroundStyle(theme.textSecondary)
                                 .lineLimit(overviewExpanded ? nil : 3)
@@ -436,9 +463,9 @@ struct JellyfinPlaylistDetailView: View {
                                 indexNumber: idx + 1,
                                 onPlay: { store.playMusic(track, queue: visibleTracks) },
                                 onAddToPlaylist: { addToPlaylistTrack = track },
-                                onRemoveFromPlaylist: {
-                                    store.removeFromMusicPlaylist(playlistId: playlist.id, track: track)
-                                }
+                                onRemoveFromPlaylist: activePlaylist.canEdit ? {
+                                    store.removeFromMusicPlaylist(playlistId: activePlaylist.id, track: track)
+                                } : nil
                             )
                         }
                     }
@@ -454,12 +481,11 @@ struct JellyfinPlaylistDetailView: View {
         .alert("删除歌单", isPresented: $confirmDelete) {
             Button("取消", role: .cancel) {}
             Button("删除", role: .destructive) {
-                store.deleteMusicPlaylist(id: playlist.id)
+                store.deleteMusicPlaylist(id: activePlaylist.id)
                 store.closeMusicDetail()
-                store.toastMessage = "已删除歌单《\(playlist.name)》"
             }
         } message: {
-            Text("确认从 Jellyfin 删除歌单《\(playlist.name)》？")
+            Text("确认从 Jellyfin 删除歌单《\(activePlaylist.name)》？")
         }
     }
 }

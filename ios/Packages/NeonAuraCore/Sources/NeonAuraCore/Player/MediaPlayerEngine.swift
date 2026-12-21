@@ -41,6 +41,7 @@ public struct MediaPlaybackRequest: Sendable {
     func selectAudioTrack(id: String)
     func selectSubtitleTrack(id: String?)
     func startPictureInPicture()
+    func setPausedSnapshotPosition(positionMs: Int64, durationMs: Int64)
 }
 @MainActor public final class MockMediaPlayerEngine: MediaPlayerEngine, ObservableObject {
     @Published public private(set) var state = PlayerUiState()
@@ -54,10 +55,18 @@ public struct MediaPlaybackRequest: Sendable {
     public func seek(toMs: Int64) { state.positionMs = max(0, toMs) }
     public func setVolume(_ volume: Double) { state.volume = min(1, max(0, volume)) }
     public func setDucked(_ ducked: Bool) { state.isDucked = ducked }
-    public func setSpeed(_ speed: Double) { state.playbackSpeed = min(2, max(0.5, speed)) }
+    public func setSpeed(_ speed: Double) { state.playbackSpeed = min(3, max(0.5, speed)) }
     public func setVocalChannel(_ mode: VocalChannelMode) { state.vocalChannelMode = mode }
     public func setResizeMode(_ mode: VideoResizeMode) { state.resizeMode = mode }
     public func selectAudioTrack(id: String) { for i in state.audioTracks.indices { state.audioTracks[i].isSelected = state.audioTracks[i].id == id } }
     public func selectSubtitleTrack(id: String?) { for i in state.subtitleTracks.indices { state.subtitleTracks[i].isSelected = state.subtitleTracks[i].id == id } }
     public func startPictureInPicture() {}
+    public func setPausedSnapshotPosition(positionMs: Int64, durationMs: Int64) {
+        let safePos = max(0, positionMs)
+        let safeDur = max(safePos, durationMs)
+        state.isPlaying = false
+        state.positionMs = safePos
+        state.durationMs = safeDur
+        state.playbackError = nil
+    }
 }

@@ -35,24 +35,25 @@ jobs:
           swift --version
       - name: Sync version from version.properties
         run: |
-          VERSION_NAME="1.0.5"
-          VERSION_CODE="12"
           if [ -f version.properties ]; then
-            PROP_NAME="$(grep -E '^VERSION_NAME=' version.properties | head -n 1 | cut -d'=' -f2- | tr -d '[:space:]')"
-            PROP_CODE="$(grep -E '^VERSION_CODE=' version.properties | head -n 1 | cut -d'=' -f2- | tr -d '[:space:]')"
-            [ -n "$PROP_NAME" ] && VERSION_NAME="$PROP_NAME"
-            [ -n "$PROP_CODE" ] && VERSION_CODE="$PROP_CODE"
+            VERSION_NAME="$(grep -E '^VERSION_NAME=' version.properties | head -n 1 | cut -d'=' -f2- | tr -d '[:space:]')"
+            VERSION_CODE="$(grep -E '^VERSION_CODE=' version.properties | head -n 1 | cut -d'=' -f2- | tr -d '[:space:]')"
+            echo "Resolved iOS version from version.properties: ${VERSION_NAME} (${VERSION_CODE})"
+            python3 - "$VERSION_NAME" "$VERSION_CODE" <<'PY'
+            import re, sys
+            ver, code = sys.argv[1], sys.argv[2]
+            path = "ios/project.yml"
+            text = open(path, "r", encoding="utf-8").read()
+            if ver:
+                text = re.sub(r'(MARKETING_VERSION:\s*)"[^"]*"', rf'\1"{ver}"', text)
+            if code:
+                text = re.sub(r'(CURRENT_PROJECT_VERSION:\s*)"[^"]*"', rf'\1"{code}"', text)
+            open(path, "w", encoding="utf-8").write(text)
+            PY
+          else
+            echo "No version.properties found; keeping ios/project.yml version:"
+            grep -E 'MARKETING_VERSION|CURRENT_PROJECT_VERSION' ios/project.yml || true
           fi
-          echo "Resolved iOS version: ${VERSION_NAME} (${VERSION_CODE})"
-          python3 - "$VERSION_NAME" "$VERSION_CODE" <<'PY'
-          import re, sys
-          ver, code = sys.argv[1], sys.argv[2]
-          path = "ios/project.yml"
-          text = open(path, "r", encoding="utf-8").read()
-          text = re.sub(r'(MARKETING_VERSION:\s*)"[^"]*"', rf'\1"{ver}"', text)
-          text = re.sub(r'(CURRENT_PROJECT_VERSION:\s*)"[^"]*"', rf'\1"{code}"', text)
-          open(path, "w", encoding="utf-8").write(text)
-          PY
       - name: Ensure Xcode platform components
         run: |
           if ! xcrun metal -v; then

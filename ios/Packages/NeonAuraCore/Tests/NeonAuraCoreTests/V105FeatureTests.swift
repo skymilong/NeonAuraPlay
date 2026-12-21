@@ -150,11 +150,11 @@ final class V105FeatureTests: XCTestCase {
             func send(_ request: URLRequest) async throws -> HTTPResult {
                 let path = request.url?.path ?? ""
                 paths.append("\(request.httpMethod ?? "GET") \(path)")
-                if path.contains("/Users/u1/FavoriteItems/t1") {
-                    // Simulate reverse proxy returning HTML 200 login page
+                if path.contains("/UserFavoriteItems/t1") {
+                    // Simulate reverse proxy returning HTML 200 login page on first candidate
                     return HTTPResult(data: Data("<html>login</html>".utf8), status: 200, headers: ["Content-Type": "text/html"])
                 }
-                if path.contains("/UserFavoriteItems/t1") {
+                if path.contains("/Users/u1/FavoriteItems/t1") {
                     return HTTPResult(data: Data("{\"IsFavorite\":true}".utf8), status: 200, headers: ["Content-Type": "application/json"])
                 }
                 let itemsJson = """

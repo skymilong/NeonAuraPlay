@@ -64,8 +64,9 @@ extension NeonAuraStore {
 
     internal func hydrateLocalFavorites(config: JellyfinConfig) async {
         let key = LocalFavoritesStore.accountKey(for: config)
+        let aliases = LocalFavoritesStore.accountKeyAliases(for: config).filter { $0 != key }
         let raw = await localFavoritesRepo.currentJson()
-        let bucket = LocalFavoritesStore.bucket(in: raw, accountKey: key)
+        let bucket = LocalFavoritesStore.bucket(in: raw, accountKey: key, aliases: aliases)
         let removeSet = Set(bucket.pendingRemove)
         let hydrated = bucket.tracks
             .filter { !removeSet.contains($0.id) }
@@ -82,17 +83,18 @@ extension NeonAuraStore {
 
     internal func syncAndMergeFavorites(config: JellyfinConfig) async {
         let key = LocalFavoritesStore.accountKey(for: config)
+        let aliases = LocalFavoritesStore.accountKeyAliases(for: config).filter { $0 != key }
         var raw = await localFavoritesRepo.currentJson()
-        let bucket = LocalFavoritesStore.bucket(in: raw, accountKey: key)
+        let bucket = LocalFavoritesStore.bucket(in: raw, accountKey: key, aliases: aliases)
 
         for id in bucket.pendingAdd {
             if (try? await jellyfin.setItemFavorite(config, itemId: id, favorite: true)) == true {
-                raw = LocalFavoritesStore.clearPendingId(rawJson: raw, accountKey: key, trackId: id, wasAdd: true)
+                raw = LocalFavoritesStore.clearPendingId(rawJson: raw, accountKey: key, trackId: id, wasAdd: true, aliases: aliases)
             }
         }
         for id in bucket.pendingRemove {
             if (try? await jellyfin.setItemFavorite(config, itemId: id, favorite: false)) == true {
-                raw = LocalFavoritesStore.clearPendingId(rawJson: raw, accountKey: key, trackId: id, wasAdd: false)
+                raw = LocalFavoritesStore.clearPendingId(rawJson: raw, accountKey: key, trackId: id, wasAdd: false, aliases: aliases)
             }
         }
 
@@ -111,7 +113,8 @@ extension NeonAuraStore {
             accountKey: key,
             serverFavorites: serverFavorites,
             serverFetchSucceeded: serverFetchSucceeded,
-            rebuildUrls: { [jellyfin] track in jellyfin.rebuildTrackUrls(config: config, track: track) }
+            rebuildUrls: { [jellyfin] track in jellyfin.rebuildTrackUrls(config: config, track: track) },
+            aliases: aliases
         )
         try? await localFavoritesRepo.saveJson(merged.json)
         music.favoriteTracks = merged.mergedTracks
@@ -121,7 +124,9 @@ extension NeonAuraStore {
     internal func performToggleFavorite(_ track: JellyfinTrack) async {
         let config = settings.jellyfinConfig
         let key = LocalFavoritesStore.accountKey(for: config)
-        let targetFavorite = !track.isFavorite
+        let aliases = LocalFavoritesStore.accountKeyAliases(for: config).filter { $0 != key }
+        let currentlyFav = track.isFavorite || music.favoriteTracks.contains(where: { $0.id == track.id })
+        let targetFavorite = !currentlyFav
 
         let rawBefore = await localFavoritesRepo.currentJson()
         let optimistic = LocalFavoritesStore.recordToggle(
@@ -129,7 +134,8 @@ extension NeonAuraStore {
             accountKey: key,
             track: track,
             favorite: targetFavorite,
-            syncedToServer: false
+            syncedToServer: false,
+            aliases: aliases
         )
         try? await localFavoritesRepo.saveJson(optimistic.json)
         music.favoriteTracks = optimistic.bucket.tracks.map { t in
@@ -147,7 +153,8 @@ extension NeonAuraStore {
                 accountKey: key,
                 track: track,
                 favorite: targetFavorite,
-                syncedToServer: true
+                syncedToServer: true,
+                aliases: aliases
             )
             try? await localFavoritesRepo.saveJson(confirmed.json)
         } else {
@@ -447,6 +454,7 @@ extension NeonAuraStore {
                 windowEndIndex: ascIndex + windowPage.items.count
             )
             self.reconcileFavoriteFlags()
+            self.schedulePersistSession()
         }
     }
 
@@ -591,8 +599,9 @@ extension NeonAuraStore {
         }
         mediaSearch.phase = .SUGGESTING
         mediaSearch.isLoadingSuggestions = true
-        let parentId = mediaSearch.searchAllLibraries ? nil : music.selectedLibraryId
-        let isAudiobook = !mediaSearch.searchAllLibraries && isSelectedLibrarySpecificallyAudiobook
+        mediaSearch.searchAllLibraries = false
+        let parentId = music.selectedLibraryId
+        let isAudiobook = isSelectedLibrarySpecificallyAudiobook
         suggestionSearchTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 200_000_000)
             guard !Task.isCancelled, let self else { return }
@@ -622,11 +631,12 @@ extension NeonAuraStore {
         mediaSearch.phase = .RESULTS
         mediaSearch.isSearching = true
         mediaSearch.error = nil
+        mediaSearch.searchAllLibraries = false
         editSettings { $0.searchHistoryJson = SearchHistoryCodec.addQuery(currentJson: $0.searchHistoryJson, query: clean) }
 
         if appMode == .MUSIC {
-            let parentId = mediaSearch.searchAllLibraries ? nil : music.selectedLibraryId
-            let includeFolders = mediaSearch.searchAllLibraries || isCurrentLibraryAudiobookLike
+            let parentId = music.selectedLibraryId
+            let includeFolders = isCurrentLibraryAudiobookLike
             catalogSearchTask = Task { [weak self] in
                 guard let self else { return }
                 defer { self.mediaSearch.isSearching = false }

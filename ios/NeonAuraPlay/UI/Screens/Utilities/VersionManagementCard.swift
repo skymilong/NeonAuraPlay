@@ -9,10 +9,12 @@ struct VersionManagementCard: View {
     @State private var repoInput = ""
     @State private var showingDiagnostics = false
     @State private var shareDiagnosticsText: String? = nil
+    @State private var showingVersionHistory = false
+    @State private var inspectingUpdateRelease: GitHubReleaseInfo? = nil
 
     private var appVersion: String {
         let short = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? AppSettings.defaultAppVersion
-        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "12"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "15"
         return "v\(short) (\(build))"
     }
 
@@ -92,6 +94,29 @@ struct VersionManagementCard: View {
             }
 
             updateStatusView
+
+            Button {
+                showingVersionHistory = true
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .foregroundStyle(theme.accent)
+                    Text("查看版本更新记录")
+                        .font(theme.bodyFont(13.5, weight: .semibold))
+                        .foregroundStyle(theme.textPrimary)
+                    Spacer()
+                    Text("\(store.versionHistory.count) 个版本")
+                        .font(theme.captionFont(11.5))
+                        .foregroundStyle(theme.textSecondary)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(theme.textMuted)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(RoundedRectangle(cornerRadius: 10).fill(theme.surfaceElevated))
+            }
+            .buttonStyle(.plain)
 
             Divider().background(theme.border.opacity(0.6))
 
@@ -173,6 +198,25 @@ struct VersionManagementCard: View {
                 ShareSheet(items: [text])
             }
         }
+        .sheet(isPresented: $showingVersionHistory) {
+            VersionHistorySheet(history: store.versionHistory)
+                .environment(\.neonTheme, theme)
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { inspectingUpdateRelease != nil },
+                set: { if !$0 { inspectingUpdateRelease = nil } }
+            )
+        ) {
+            if let rel = inspectingUpdateRelease {
+                AppUpdatePromptSheet(
+                    release: rel,
+                    allowIgnoreVersion: false,
+                    onLater: { inspectingUpdateRelease = nil }
+                )
+                .environment(\.neonTheme, theme)
+            }
+        }
     }
 
     @ViewBuilder
@@ -195,23 +239,22 @@ struct VersionManagementCard: View {
                     .foregroundStyle(theme.success)
             }
         case .updateAvailable(let rel):
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Label("发现新版本 \(rel.tagName)", systemImage: "sparkles")
                         .font(theme.bodyFont(13.5, weight: .bold))
                         .foregroundStyle(theme.accent)
                     Spacer()
-                    if let url = URL(string: rel.htmlUrl) {
-                        Link("前往 Release", destination: url)
-                            .font(theme.labelFont(12, weight: .bold))
-                            .foregroundStyle(theme.secondary)
+                    Button("查看更新与下载") {
+                        inspectingUpdateRelease = rel
                     }
+                    .buttonStyle(NeonPrimaryButtonStyle(compact: true))
                 }
                 if !rel.body.isEmpty {
                     Text(rel.body)
                         .font(theme.captionFont(11.5))
                         .foregroundStyle(theme.textSecondary)
-                        .lineLimit(5)
+                        .lineLimit(4)
                 }
             }
             .padding(10)

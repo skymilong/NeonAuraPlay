@@ -360,6 +360,9 @@ struct JellyfinMusicScreen: View {
 
     @ViewBuilder
     private var playlistsView: some View {
+        let myPlaylists = store.music.playlists.filter { !$0.isSharedSection }
+        let sharedPlaylists = store.music.playlists.filter { $0.isSharedSection }
+
         if store.music.playlists.isEmpty {
             NeonEmptyStateView(
                 icon: "music.note.list",
@@ -370,40 +373,84 @@ struct JellyfinMusicScreen: View {
                 showingCreatePlaylist = true
             }
         } else {
-            LazyVStack(spacing: 8) {
-                ForEach(store.music.playlists) { playlist in
-                    HStack(spacing: 12) {
-                        AsyncArtworkImage(urlString: playlist.imageUrl, cornerRadius: 10, placeholderIcon: "music.note.list")
-                            .frame(width: 52, height: 52)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(playlist.name)
-                                .font(theme.bodyFont(14.5, weight: .semibold))
-                                .foregroundStyle(theme.textPrimary)
-                                .lineLimit(1)
-                            Text("\(playlist.songCount) 首歌曲\(playlist.overview.isEmpty ? "" : " · \(playlist.overview)")")
-                                .font(theme.captionFont(12))
-                                .foregroundStyle(theme.textSecondary)
-                                .lineLimit(1)
-                        }
-                        Spacer()
-                        Button {
-                            deleteTargetPlaylist = playlist
-                        } label: {
-                            Image(systemName: "trash")
-                                .font(.system(size: 13))
-                                .foregroundStyle(theme.textMuted)
-                                .frame(width: 32, height: 32)
-                        }
-                        .buttonStyle(.plain)
-                        Image(systemName: "chevron.right").foregroundStyle(theme.textMuted)
+            LazyVStack(alignment: .leading, spacing: 10) {
+                if !myPlaylists.isEmpty {
+                    playlistGroupHeader(title: "我的歌单", count: myPlaylists.count, icon: "lock.fill")
+                    ForEach(myPlaylists) { playlist in
+                        playlistRowCard(playlist)
                     }
-                    .neonCard(padding: 10)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        store.openPlaylist(playlist)
+                }
+
+                if !sharedPlaylists.isEmpty {
+                    playlistGroupHeader(title: "共享歌单", count: sharedPlaylists.count, icon: "person.2.fill")
+                        .padding(.top, myPlaylists.isEmpty ? 0 : 6)
+                    ForEach(sharedPlaylists) { playlist in
+                        playlistRowCard(playlist)
                     }
                 }
             }
+        }
+    }
+
+    private func playlistGroupHeader(title: String, count: Int, icon: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(theme.accent)
+            Text(title)
+                .font(theme.labelFont(13, weight: .bold))
+                .foregroundStyle(theme.textSecondary)
+            Text("\(count)")
+                .font(theme.captionFont(11.5, weight: .semibold))
+                .foregroundStyle(theme.textMuted)
+            Spacer()
+        }
+        .padding(.horizontal, 2)
+    }
+
+    private func playlistRowCard(_ playlist: JellyfinPlaylist) -> some View {
+        HStack(spacing: 12) {
+            AsyncArtworkImage(urlString: playlist.imageUrl, cornerRadius: 10, placeholderIcon: "music.note.list")
+                .frame(width: 52, height: 52)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(playlist.name)
+                        .font(theme.bodyFont(14.5, weight: .semibold))
+                        .foregroundStyle(theme.textPrimary)
+                        .lineLimit(1)
+                    NeonStatusBadge(
+                        text: playlist.visibilityLabel,
+                        color: !playlist.canEdit ? theme.textMuted : (playlist.isSharedSection ? theme.secondary : theme.accent)
+                    )
+                }
+                Text("\(playlist.songCount) 首歌曲\(playlist.overview.isEmpty ? "" : " · \(playlist.overview)")")
+                    .font(theme.captionFont(12))
+                    .foregroundStyle(theme.textSecondary)
+                    .lineLimit(1)
+            }
+            Spacer()
+            if playlist.canDelete {
+                Button {
+                    deleteTargetPlaylist = playlist
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 13))
+                        .foregroundStyle(theme.textMuted)
+                        .frame(width: 32, height: 32)
+                }
+                .buttonStyle(.plain)
+            } else if !playlist.canEdit {
+                Image(systemName: "lock.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(theme.textMuted)
+                    .frame(width: 28, height: 28)
+            }
+            Image(systemName: "chevron.right").foregroundStyle(theme.textMuted)
+        }
+        .neonCard(padding: 10)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            store.openPlaylist(playlist)
         }
     }
 }

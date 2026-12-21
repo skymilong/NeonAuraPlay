@@ -15,13 +15,17 @@ struct MediaSearchScreen: View {
     private var state: MediaSearchUiState { store.mediaSearch }
 
     private var isAudiobookSearchScope: Bool {
-        !state.searchAllLibraries && store.isSelectedLibrarySpecificallyAudiobook
+        store.isSelectedLibrarySpecificallyAudiobook
+    }
+
+    private var activeLibraryName: String? {
+        guard store.appMode == .MUSIC, let libId = store.music.selectedLibraryId else { return nil }
+        return store.music.libraries.first(where: { $0.id == libId })?.name
     }
 
     var body: some View {
         VStack(spacing: 0) {
             searchHeaderBar
-            libraryFilterStrip
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -155,42 +159,14 @@ struct MediaSearchScreen: View {
 
     private var searchPlaceholder: String {
         if store.appMode == .MUSIC {
+            if let libName = activeLibraryName {
+                return "在「\(libName)」中搜索..."
+            }
             return "搜索歌曲、专辑、有声书、歌手、歌单..."
         } else if store.videoSubMode == .KTV {
             return "搜索 KTV 曲库歌名、歌手..."
         } else {
             return "搜索 Jellyfin 影视、网盘视频、本地视频..."
-        }
-    }
-
-    // MARK: - In-Search Jellyfin Library Switcher
-
-    @ViewBuilder
-    private var libraryFilterStrip: some View {
-        if store.appMode == .MUSIC && !store.music.libraries.isEmpty {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    NeonPillChip(
-                        title: "全部音乐库",
-                        isSelected: state.searchAllLibraries || store.music.selectedLibraryId == nil
-                    ) {
-                        store.switchMediaSearchLibrary(nil)
-                    }
-                    ForEach(store.music.libraries) { lib in
-                        NeonPillChip(
-                            title: lib.name,
-                            icon: lib.isAudiobook ? "book.closed.fill" : "music.note",
-                            badge: lib.typeBadge,
-                            isSelected: !state.searchAllLibraries && store.music.selectedLibraryId == lib.id
-                        ) {
-                            store.switchMediaSearchLibrary(lib.id)
-                        }
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-            }
-            .background(theme.surface.opacity(0.65))
         }
     }
 

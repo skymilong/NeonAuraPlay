@@ -11,36 +11,102 @@ struct CreatePlaylistDialog: View {
 
     var seedTracks: [JellyfinTrack] = []
     @State private var name = ""
+    @State private var isPublic = false
+    @State private var overview = ""
+
+    private let maxOverviewLength = 120
 
     var body: some View {
         NavigationStack {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("新建 Jellyfin 歌单")
-                    .font(theme.titleFont(16, weight: .bold))
-                    .foregroundStyle(theme.textPrimary)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("新建 Jellyfin 歌单")
+                        .font(theme.titleFont(16, weight: .bold))
+                        .foregroundStyle(theme.textPrimary)
 
-                TextField("输入歌单名称（例如：深夜驾驶 / 运动燃曲）", text: $name)
-                    .font(theme.bodyFont(14.5))
-                    .foregroundStyle(theme.textPrimary)
-                    .padding(12)
-                    .background(
-                        RoundedRectangle(cornerRadius: theme.inputCorner, style: .continuous)
-                            .fill(theme.surfaceElevated)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: theme.inputCorner, style: .continuous)
-                            .stroke(theme.border, lineWidth: theme.borderWidth)
-                    )
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("歌单名称")
+                            .font(theme.captionFont(12, weight: .semibold))
+                            .foregroundStyle(theme.textSecondary)
+                        TextField("输入歌单名称（例如：深夜驾驶 / 运动燃曲）", text: $name)
+                            .font(theme.bodyFont(14.5))
+                            .foregroundStyle(theme.textPrimary)
+                            .padding(12)
+                            .background(
+                                RoundedRectangle(cornerRadius: theme.inputCorner, style: .continuous)
+                                    .fill(theme.surfaceElevated)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: theme.inputCorner, style: .continuous)
+                                    .stroke(theme.border, lineWidth: theme.borderWidth)
+                            )
+                    }
 
-                if !seedTracks.isEmpty {
-                    Text("将自动加入 \(seedTracks.count) 首初始曲目。")
-                        .font(theme.captionFont(12))
-                        .foregroundStyle(theme.textSecondary)
+                    // Privacy Selector (v1.0.6)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("可见范围")
+                            .font(theme.captionFont(12, weight: .semibold))
+                            .foregroundStyle(theme.textSecondary)
+
+                        HStack(spacing: 10) {
+                            privacyOptionCard(
+                                title: "私有歌单",
+                                subtitle: "仅当前账号可见与管理",
+                                icon: "lock.fill",
+                                selected: !isPublic
+                            ) {
+                                isPublic = false
+                            }
+                            privacyOptionCard(
+                                title: "共享歌单",
+                                subtitle: "同服务器其他用户可浏览",
+                                icon: "person.2.fill",
+                                selected: isPublic
+                            ) {
+                                isPublic = true
+                            }
+                        }
+                    }
+
+                    // Optional Overview (v1.0.6, max 120 chars)
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("歌单简介（可选）")
+                                .font(theme.captionFont(12, weight: .semibold))
+                                .foregroundStyle(theme.textSecondary)
+                            Spacer()
+                            Text("\(overview.count)/\(maxOverviewLength)")
+                                .font(theme.captionFont(11))
+                                .foregroundStyle(theme.textMuted)
+                        }
+                        TextField("写一段简短描述，方便回忆歌单风格...", text: $overview, axis: .vertical)
+                            .lineLimit(2...4)
+                            .font(theme.bodyFont(13.5))
+                            .foregroundStyle(theme.textPrimary)
+                            .padding(12)
+                            .background(
+                                RoundedRectangle(cornerRadius: theme.inputCorner, style: .continuous)
+                                    .fill(theme.surfaceElevated)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: theme.inputCorner, style: .continuous)
+                                    .stroke(theme.border, lineWidth: theme.borderWidth)
+                            )
+                            .onChange(of: overview) { val in
+                                if val.count > maxOverviewLength {
+                                    overview = String(val.prefix(maxOverviewLength))
+                                }
+                            }
+                    }
+
+                    if !seedTracks.isEmpty {
+                        Text("将自动加入 \(seedTracks.count) 首初始曲目。")
+                            .font(theme.captionFont(12))
+                            .foregroundStyle(theme.textSecondary)
+                    }
                 }
-
-                Spacer()
+                .padding(18)
             }
-            .padding(18)
             .background(theme.background.ignoresSafeArea())
             .navigationTitle("新建歌单")
             .navigationBarTitleDisplayMode(.inline)
@@ -52,14 +118,48 @@ struct CreatePlaylistDialog: View {
                     Button("创建") {
                         let clean = name.trimmed
                         guard !clean.isEmpty else { return }
-                        store.createMusicPlaylist(name: clean, tracks: seedTracks)
-                        store.toastMessage = "已创建歌单《\(clean)》"
+                        store.createMusicPlaylist(
+                            name: clean,
+                            tracks: seedTracks,
+                            isPublic: isPublic,
+                            overview: String(overview.trimmed.prefix(maxOverviewLength))
+                        )
                         dismiss()
                     }
                     .disabled(name.trimmed.isEmpty)
                 }
             }
         }
+    }
+
+    private func privacyOptionCard(title: String, subtitle: String, icon: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    Image(systemName: icon)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(selected ? theme.accent : theme.textSecondary)
+                    Text(title)
+                        .font(theme.bodyFont(13.5, weight: .bold))
+                        .foregroundStyle(selected ? theme.accent : theme.textPrimary)
+                }
+                Text(subtitle)
+                    .font(theme.captionFont(11))
+                    .foregroundStyle(theme.textSecondary)
+                    .multilineTextAlignment(.leading)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .background(
+                RoundedRectangle(cornerRadius: theme.cardCorner, style: .continuous)
+                    .fill(selected ? theme.accentSoft.opacity(0.6) : theme.surfaceElevated)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: theme.cardCorner, style: .continuous)
+                    .stroke(selected ? theme.accent : theme.border, lineWidth: selected ? 1.4 : max(0.6, theme.borderWidth))
+            )
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -73,10 +173,18 @@ struct AddToPlaylistDialog: View {
     let track: JellyfinTrack
     @State private var showingCreate = false
 
+    private var myPlaylists: [JellyfinPlaylist] {
+        store.music.playlists.filter { !$0.isSharedSection }
+    }
+
+    private var sharedPlaylists: [JellyfinPlaylist] {
+        store.music.playlists.filter { $0.isSharedSection }
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 10) {
                         AsyncArtworkImage(urlString: track.imageUrl, authHeader: track.authHeader, cornerRadius: 8)
                             .frame(width: 46, height: 46)
@@ -112,29 +220,17 @@ struct AddToPlaylistDialog: View {
                     if store.music.playlists.isEmpty {
                         NeonEmptyStateView(icon: "music.note.list", title: "暂无歌单", message: "点击上方按钮创建您的第一个 Jellyfin 歌单。")
                     } else {
-                        ForEach(store.music.playlists) { playlist in
-                            Button {
-                                store.addToMusicPlaylist(playlistId: playlist.id, tracks: [track])
-                                dismiss()
-                            } label: {
-                                HStack(spacing: 12) {
-                                    AsyncArtworkImage(urlString: playlist.imageUrl, cornerRadius: 8, placeholderIcon: "music.note.list")
-                                        .frame(width: 42, height: 42)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(playlist.name)
-                                            .font(theme.bodyFont(14, weight: .semibold))
-                                            .foregroundStyle(theme.textPrimary)
-                                        Text("\(playlist.songCount) 首歌曲")
-                                            .font(theme.captionFont(11.5))
-                                            .foregroundStyle(theme.textSecondary)
-                                    }
-                                    Spacer()
-                                    Image(systemName: "plus")
-                                        .foregroundStyle(theme.accent)
-                                }
-                                .neonCard(padding: 10)
+                        if !myPlaylists.isEmpty {
+                            playlistSectionHeader("我的歌单", count: myPlaylists.count, icon: "lock.fill")
+                            ForEach(myPlaylists) { playlist in
+                                playlistRow(playlist)
                             }
-                            .buttonStyle(.plain)
+                        }
+                        if !sharedPlaylists.isEmpty {
+                            playlistSectionHeader("共享歌单", count: sharedPlaylists.count, icon: "person.2.fill")
+                            ForEach(sharedPlaylists) { playlist in
+                                playlistRow(playlist)
+                            }
                         }
                     }
                 }
@@ -152,6 +248,61 @@ struct AddToPlaylistDialog: View {
                 CreatePlaylistDialog(seedTracks: [track])
             }
         }
+    }
+
+    private func playlistSectionHeader(_ title: String, count: Int, icon: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(theme.accent)
+            Text(title)
+                .font(theme.captionFont(12.5, weight: .bold))
+                .foregroundStyle(theme.textSecondary)
+            Text("(\(count))")
+                .font(theme.captionFont(11.5))
+                .foregroundStyle(theme.textMuted)
+            Spacer()
+        }
+        .padding(.top, 4)
+    }
+
+    private func playlistRow(_ playlist: JellyfinPlaylist) -> some View {
+        Button {
+            if playlist.canEdit {
+                store.addToMusicPlaylist(playlistId: playlist.id, tracks: [track])
+                dismiss()
+            } else {
+                store.toastMessage = "「\(playlist.name)」为共享只读歌单，无编辑权限"
+            }
+        } label: {
+            HStack(spacing: 12) {
+                AsyncArtworkImage(urlString: playlist.imageUrl, cornerRadius: 8, placeholderIcon: "music.note.list")
+                    .frame(width: 42, height: 42)
+                    .opacity(playlist.canEdit ? 1.0 : 0.65)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(playlist.name)
+                            .font(theme.bodyFont(14, weight: .semibold))
+                            .foregroundStyle(playlist.canEdit ? theme.textPrimary : theme.textSecondary)
+                            .lineLimit(1)
+                        NeonStatusBadge(
+                            text: playlist.visibilityLabel,
+                            color: playlist.canEdit ? (playlist.isSharedSection ? theme.secondary : theme.accent) : theme.textMuted
+                        )
+                    }
+                    Text("\(playlist.songCount) 首歌曲")
+                        .font(theme.captionFont(11.5))
+                        .foregroundStyle(theme.textSecondary)
+                }
+                Spacer()
+                Image(systemName: playlist.canEdit ? "plus" : "lock.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(playlist.canEdit ? theme.accent : theme.textMuted)
+            }
+            .neonCard(padding: 10)
+            .opacity(playlist.canEdit ? 1.0 : 0.75)
+        }
+        .buttonStyle(.plain)
     }
 }
 
