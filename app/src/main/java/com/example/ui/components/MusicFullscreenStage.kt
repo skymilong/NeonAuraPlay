@@ -44,6 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -161,6 +162,7 @@ fun MusicFullscreenStage(
     var activeSheet by remember { mutableStateOf<StageOverlaySheet?>(null) }
     var showLyricsOnPortrait by remember { mutableStateOf(false) }
     var ambientPalette by remember { mutableStateOf<AlbumBloomPalette?>(null) }
+    var playlistAddedTrackIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     // Layered BackHandler: while any frosted bottom sheet (Queue / Timer / Add-to-Playlist) is open,
     // system back gesture ONLY closes the sheet instead of exiting the fullscreen player back to Home.
@@ -332,9 +334,10 @@ fun MusicFullscreenStage(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    val isTrackFav = track != null && (
-                        musicState.favoriteTracks.any { it.id == track.id } || track.isFavorite
-                        )
+                    val cleanTrackId = track?.id?.trim().orEmpty()
+                    val isTrackFav = cleanTrackId.isNotEmpty() &&
+                        musicState.favoriteTracks.any { it.id.trim() == cleanTrackId }
+                    val isTrackAddedToPlaylist = cleanTrackId.isNotEmpty() && cleanTrackId in playlistAddedTrackIds
                     StageUtilityDeckButton(
                         icon = if (isTrackFav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                         label = if (isTrackFav) "已喜欢" else "喜欢",
@@ -347,9 +350,13 @@ fun MusicFullscreenStage(
                             .testTag("music_stage_favorite_btn")
                     )
                     StageUtilityDeckButton(
-                        icon = Icons.AutoMirrored.Filled.PlaylistAdd,
-                        label = "歌单",
-                        active = false,
+                        icon = if (isTrackAddedToPlaylist) {
+                            Icons.AutoMirrored.Filled.PlaylistAddCheck
+                        } else {
+                            Icons.AutoMirrored.Filled.PlaylistAdd
+                        },
+                        label = if (isTrackAddedToPlaylist) "已加歌单" else "歌单",
+                        active = isTrackAddedToPlaylist,
                         activeTint = luminousHighlight,
                         enabled = track != null,
                         onClick = {
@@ -824,11 +831,19 @@ fun MusicFullscreenStage(
                             onSelectPlaylist = { pl ->
                                 onAddTrackToPlaylist(pl, sheet.track)
                                 if (pl.canEdit) {
+                                    val tid = sheet.track.id.trim()
+                                    if (tid.isNotEmpty() && !sheet.track.isChartPreview) {
+                                        playlistAddedTrackIds = playlistAddedTrackIds + tid
+                                    }
                                     activeSheet = null
                                 }
                             },
                             onCreateAndAdd = { req ->
                                 onCreatePlaylistAndAdd(req.copy(initialTrack = sheet.track))
+                                val tid = sheet.track.id.trim()
+                                if (tid.isNotEmpty() && !sheet.track.isChartPreview) {
+                                    playlistAddedTrackIds = playlistAddedTrackIds + tid
+                                }
                                 activeSheet = null
                             }
                         )

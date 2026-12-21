@@ -1,8 +1,11 @@
 package com.example.data.network
 
 import com.example.data.model.ChartBridgeConfig
+import com.example.data.model.ChartImportMetadata
 import com.example.data.model.ChartImportPollResult
+import com.example.data.model.ChartImportReviewType
 import com.example.data.model.ChartImportStatus
+import com.example.data.model.ChartImportSuggestion
 import com.example.data.model.ChartImportTaskResult
 import com.example.data.model.ChartPreviewTrack
 import com.example.data.model.MusicChartDetail
@@ -138,6 +141,157 @@ class ChartBridgeClient {
                 actionLabel = "查询补全进度"
             )
             parseImportPollJson(body, fallbackTaskId = taskId)
+        }
+    }
+
+    /**
+     * Approves a metadata review task (`POST /api/v1/requests/{taskId}/approve`).
+     * All metadata fields are optional; omitted fields fall back to server meta / AI suggestion.
+     */
+    suspend fun approveImportTask(
+        config: ChartBridgeConfig,
+        taskId: String,
+        title: String? = null,
+        artist: String? = null,
+        album: String? = null
+    ): Result<ChartImportPollResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBaseUrl(config.baseUrl)
+            val encodedId = URLEncoder.encode(taskId.trim(), "UTF-8").replace("+", "%20")
+            val payload = JSONObject().apply {
+                title?.trim()?.takeIf { it.isNotEmpty() }?.let { put("title", it) }
+                artist?.trim()?.takeIf { it.isNotEmpty() }?.let { put("artist", it) }
+                album?.trim()?.takeIf { it.isNotEmpty() }?.let { put("album", it) }
+            }.toString()
+            val body = executePostWithFallbacks(
+                urls = listOf(
+                    "$base/api/v1/requests/$encodedId/approve",
+                    "$base/api/v1/charts/requests/$encodedId/approve",
+                    "$base/requests/$encodedId/approve"
+                ),
+                token = config.token,
+                jsonBody = payload,
+                actionLabel = "审核通过入库"
+            )
+            if (body.isBlank()) {
+                ChartImportPollResult(taskId = taskId, status = ChartImportStatus.SCANNING)
+            } else {
+                parseImportPollJson(body, fallbackTaskId = taskId)
+            }
+        }
+    }
+
+    /**
+     * Resolves a duplicate conflict review task (`POST /api/v1/requests/{taskId}/resolve`).
+     * `action` must be `"replace"`, `"keep"`, or `"cancel"`.
+     */
+    suspend fun resolveImportConflict(
+        config: ChartBridgeConfig,
+        taskId: String,
+        action: String,
+        title: String? = null,
+        artist: String? = null,
+        album: String? = null
+    ): Result<ChartImportPollResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBaseUrl(config.baseUrl)
+            val encodedId = URLEncoder.encode(taskId.trim(), "UTF-8").replace("+", "%20")
+            val cleanAction = action.trim().lowercase()
+            val payload = JSONObject().apply {
+                put("action", cleanAction)
+                if (cleanAction == "keep") {
+                    title?.trim()?.takeIf { it.isNotEmpty() }?.let { put("title", it) }
+                    artist?.trim()?.takeIf { it.isNotEmpty() }?.let { put("artist", it) }
+                    album?.trim()?.takeIf { it.isNotEmpty() }?.let { put("album", it) }
+                }
+            }.toString()
+            val body = executePostWithFallbacks(
+                urls = listOf(
+                    "$base/api/v1/requests/$encodedId/resolve",
+                    "$base/api/v1/charts/requests/$encodedId/resolve",
+                    "$base/requests/$encodedId/resolve"
+                ),
+                token = config.token,
+                jsonBody = payload,
+                actionLabel = "处理重名冲突"
+            )
+            if (body.isBlank()) {
+                val fallbackStatus = if (cleanAction == "cancel") ChartImportStatus.CANCELED else ChartImportStatus.SCANNING
+                ChartImportPollResult(taskId = taskId, status = fallbackStatus)
+            } else {
+                val parsed = parseImportPollJson(body, fallbackTaskId = taskId)
+                if (cleanAction == "cancel" && parsed.status == ChartImportStatus.NONE) {
+                    parsed.copy(status = ChartImportStatus.CANCELED)
+                } else {
+                    parsed
+                }
+            }
+        }
+    }
+
+    /**
+     * Cancels an in-flight or pending-review import task (`POST /api/v1/requests/{taskId}/cancel`).
+     */
+    suspend fun cancelImportTask(
+        config: ChartBridgeConfig,
+        taskId: String
+    ): Result<ChartImportPollResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBaseUrl(config.baseUrl)
+            val encodedId = URLEncoder.encode(taskId.trim(), "UTF-8").replace("+", "%20")
+            val body = executePostWithFallbacks(
+                urls = listOf(
+                    "$base/api/v1/requests/$encodedId/cancel",
+                    "$base/api/v1/charts/requests/$encodedId/cancel",
+                    "$base/requests/$encodedId/cancel"
+                ),
+                token = config.token,
+                jsonBody = "{}",
+                actionLabel = "取消补全任务"
+            )
+            if (body.isBlank()) {
+                ChartImportPollResult(taskId = taskId, status = ChartImportStatus.CANCELED, message = "已取消")
+            } else {
+                val parsed = parseImportPollJson(body, fallbackTaskId = taskId)
+                if (parsed.status == ChartImportStatus.NONE) {
+                    parsed.copy(status = ChartImportStatus.CANCELED)
+                } else {
+                    parsed
+                }
+            }
+        }
+    }
+
+    /**
+     * Retries a failed or canceled import task in-place (`POST /api/v1/requests/{taskId}/retry`).
+     */
+    suspend fun retryImportTaskById(
+        config: ChartBridgeConfig,
+        taskId: String
+    ): Result<ChartImportPollResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBaseUrl(config.baseUrl)
+            val encodedId = URLEncoder.encode(taskId.trim(), "UTF-8").replace("+", "%20")
+            val body = executePostWithFallbacks(
+                urls = listOf(
+                    "$base/api/v1/requests/$encodedId/retry",
+                    "$base/api/v1/charts/requests/$encodedId/retry",
+                    "$base/requests/$encodedId/retry"
+                ),
+                token = config.token,
+                jsonBody = "{}",
+                actionLabel = "重试补全任务"
+            )
+            if (body.isBlank()) {
+                ChartImportPollResult(taskId = taskId, status = ChartImportStatus.PENDING, message = "已重新排队")
+            } else {
+                val parsed = parseImportPollJson(body, fallbackTaskId = taskId)
+                if (parsed.status == ChartImportStatus.NONE) {
+                    parsed.copy(status = ChartImportStatus.PENDING)
+                } else {
+                    parsed
+                }
+            }
         }
     }
 
@@ -686,13 +840,45 @@ class ChartBridgeClient {
                 .ifBlank { root.optString("error_message") }
                 .trim()
                 .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            val reviewType = ChartImportReviewType.fromWire(
+                root.optString("reviewType").ifBlank { root.optString("review_type") }
+            )
+            val existingLibraryPath = root.optString("existingLibraryPath")
+                .ifBlank { root.optString("existing_library_path") }
+                .trim()
+                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            val meta = root.optJSONObject("meta")?.let { mObj ->
+                ChartImportMetadata(
+                    title = mObj.optString("title").trim().takeUnless { it.equals("null", ignoreCase = true) }.orEmpty(),
+                    artist = mObj.optString("artist").trim().takeUnless { it.equals("null", ignoreCase = true) }.orEmpty(),
+                    album = mObj.optString("album").trim().takeUnless { it.equals("null", ignoreCase = true) }.orEmpty()
+                ).takeIf { it.hasAnyField }
+            }
+            val suggestion = root.optJSONObject("suggestion")?.let { sObj ->
+                val conf = if (sObj.has("confidence") && !sObj.isNull("confidence")) {
+                    sObj.optDouble("confidence", Double.NaN).takeIf { !it.isNaN() }
+                } else {
+                    null
+                }
+                ChartImportSuggestion(
+                    title = sObj.optString("title").trim().takeUnless { it.equals("null", ignoreCase = true) }.orEmpty(),
+                    artist = sObj.optString("artist").trim().takeUnless { it.equals("null", ignoreCase = true) }.orEmpty(),
+                    album = sObj.optString("album").trim().takeUnless { it.equals("null", ignoreCase = true) }.orEmpty(),
+                    confidence = conf,
+                    reason = sObj.optString("reason").trim().takeUnless { it.equals("null", ignoreCase = true) }.orEmpty()
+                ).takeIf { it.hasAnyField }
+            }
             return ChartImportPollResult(
                 taskId = taskId,
                 status = effectiveStatus,
                 progress = rawProgress,
                 jellyfinItemId = jfId,
                 message = root.optString("message").trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) },
-                errorMessage = errMsg
+                errorMessage = errMsg,
+                reviewType = reviewType,
+                existingLibraryPath = existingLibraryPath,
+                meta = meta,
+                suggestion = suggestion
             )
         }
     }

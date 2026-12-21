@@ -4,7 +4,10 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.model.AppMode
 import com.example.data.model.ChartBridgeConfig
 import com.example.data.model.ChartHubUiState
+import com.example.data.model.ChartImportMetadata
+import com.example.data.model.ChartImportReviewType
 import com.example.data.model.ChartImportStatus
+import com.example.data.model.ChartImportSuggestion
 import com.example.data.model.ChartImportTaskItem
 import com.example.data.model.JellyfinTrack
 import com.example.data.model.MediaFileParser
@@ -48,6 +51,30 @@ object ChartImportTasksCodec {
                     put("message", task.message)
                     put("errorMessage", task.errorMessage)
                     put("jellyfinItemId", task.jellyfinItemId.orEmpty())
+                    put("reviewType", task.reviewType.wireValue)
+                    put("existingLibraryPath", task.existingLibraryPath)
+                    task.reviewMeta?.let { meta ->
+                        put(
+                            "reviewMeta",
+                            JSONObject().apply {
+                                put("title", meta.title)
+                                put("artist", meta.artist)
+                                put("album", meta.album)
+                            }
+                        )
+                    }
+                    task.reviewSuggestion?.let { suggestion ->
+                        put(
+                            "reviewSuggestion",
+                            JSONObject().apply {
+                                put("title", suggestion.title)
+                                put("artist", suggestion.artist)
+                                put("album", suggestion.album)
+                                if (suggestion.confidence != null) put("confidence", suggestion.confidence)
+                                put("reason", suggestion.reason)
+                            }
+                        )
+                    }
                     put("createdAtMs", task.createdAtMs)
                     put("updatedAtMs", task.updatedAtMs)
                 }
@@ -68,6 +95,30 @@ object ChartImportTasksCodec {
                     if (taskId.isEmpty() || title.isEmpty()) continue
                     val parsedStatus = ChartImportStatus.fromWire(obj.optString("status"))
                     val jfId = obj.optString("jellyfinItemId").trim().takeIf { it.isNotEmpty() }
+                    val reviewMetaObj = obj.optJSONObject("reviewMeta")
+                    val reviewMeta = reviewMetaObj?.let { m ->
+                        ChartImportMetadata(
+                            title = m.optString("title").trim(),
+                            artist = m.optString("artist").trim(),
+                            album = m.optString("album").trim()
+                        ).takeIf { it.hasAnyField }
+                    }
+                    val reviewSugObj = obj.optJSONObject("reviewSuggestion")
+                    val reviewSuggestion = reviewSugObj?.let { s ->
+                        val conf = if (s.has("confidence") && !s.isNull("confidence")) s.optDouble("confidence") else null
+                        ChartImportSuggestion(
+                            title = s.optString("title").trim(),
+                            artist = s.optString("artist").trim(),
+                            album = s.optString("album").trim(),
+                            confidence = conf?.takeIf { !it.isNaN() },
+                            reason = s.optString("reason").trim()
+                        ).takeIf { it.hasAnyField }
+                    }
+                    val safeStatus = if (!jfId.isNullOrBlank() && parsedStatus != ChartImportStatus.FAILED && parsedStatus != ChartImportStatus.CANCELED) {
+                        ChartImportStatus.DONE
+                    } else {
+                        parsedStatus
+                    }
                     add(
                         ChartImportTaskItem(
                             taskId = taskId,
@@ -79,11 +130,15 @@ object ChartImportTasksCodec {
                             sourceChartId = obj.optString("sourceChartId").trim(),
                             sourceChartName = obj.optString("sourceChartName").trim(),
                             sourceRef = obj.optString("sourceRef").trim().takeIf { it.isNotEmpty() },
-                            status = if (!jfId.isNullOrBlank() && parsedStatus != ChartImportStatus.FAILED) ChartImportStatus.DONE else parsedStatus,
+                            status = safeStatus,
                             progress = if (obj.has("progress") && !obj.isNull("progress")) obj.optInt("progress") else null,
                             message = obj.optString("message").trim(),
                             errorMessage = obj.optString("errorMessage").trim(),
                             jellyfinItemId = jfId,
+                            reviewType = ChartImportReviewType.fromWire(obj.optString("reviewType")),
+                            existingLibraryPath = obj.optString("existingLibraryPath").trim(),
+                            reviewMeta = reviewMeta,
+                            reviewSuggestion = reviewSuggestion,
                             createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis()),
                             updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis())
                         )
@@ -953,20 +1008,350 @@ fun KtvViewModel.requestChartTrackImport(chartTrack: MusicChartTrack) {
     )
 }
 
+private fun KtvViewModel.setImportTaskBusy(taskId: String, busy: Boolean) {
+    if (taskId.isBlank()) return
+    val current = _chartHubState.value.busyTaskIds
+    val next = if (busy) current + taskId else current - taskId
+    if (next != current) {
+        _chartHubState.value = _chartHubState.value.copy(busyTaskIds = next)
+    }
+}
+
 fun KtvViewModel.retryChartImportTask(task: ChartImportTaskItem) {
-    submitChartImportInternal(
-        trackKey = task.trackKey,
-        title = task.title,
-        artist = task.artist,
-        album = task.album,
-        coverUrl = task.coverUrl,
-        sourceChartId = task.sourceChartId,
-        sourceChartName = task.sourceChartName,
-        sourceRef = task.sourceRef,
-        alreadyMatched = false,
-        inFlightStatus = null,
-        replaceTaskId = task.taskId
-    )
+    if (task.taskId in _chartHubState.value.busyTaskIds) return
+    val cfg = settings.value.chartBridgeConfig
+    if (!cfg.isConfigured) {
+        showToast("请先在设置中配置榜单扩展服务")
+        return
+    }
+    if (task.taskId.isBlank() || task.taskId.startsWith("local_")) {
+        submitChartImportInternal(
+            trackKey = task.trackKey,
+            title = task.title,
+            artist = task.artist,
+            album = task.album,
+            coverUrl = task.coverUrl,
+            sourceChartId = task.sourceChartId,
+            sourceChartName = task.sourceChartName,
+            sourceRef = task.sourceRef,
+            alreadyMatched = false,
+            inFlightStatus = null,
+            replaceTaskId = task.taskId
+        )
+        return
+    }
+    setImportTaskBusy(task.taskId, true)
+    viewModelScope.launch {
+        try {
+            chartBridgeClient.retryImportTaskById(cfg, task.taskId).fold(
+                onSuccess = { poll ->
+                    applyPollResultToState(
+                        taskId = task.taskId,
+                        trackKey = task.trackKey,
+                        trackTitle = task.title,
+                        trackArtist = task.artist,
+                        poll = poll
+                    )
+                    when {
+                        poll.status == ChartImportStatus.DONE -> {
+                            val switched = resolveCompletedImportAndAutoUpgrade(
+                                taskId = task.taskId,
+                                trackKey = task.trackKey,
+                                title = task.title,
+                                artist = task.artist,
+                                album = task.album,
+                                coverUrl = task.coverUrl,
+                                preferredItemId = poll.jellyfinItemId ?: task.jellyfinItemId,
+                                maxAttempts = 2
+                            )
+                            showToast(
+                                if (switched) "《${task.title}》补全完成，已自动切换为无损音源"
+                                else "《${task.title}》已完成入库"
+                            )
+                        }
+                        poll.status.isInFlight -> {
+                            showToast("已重新发起《${task.title}》补全任务")
+                            startPollingChartImportTask(cfg, task.taskId, task.trackKey, task.title)
+                        }
+                        else -> {
+                            showToast("《${task.title}》状态已更新：${poll.message ?: poll.status.label}")
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    val msg = err.message.orEmpty()
+                    if (msg.contains("404") || msg.contains("不存在", ignoreCase = true)) {
+                        submitChartImportInternal(
+                            trackKey = task.trackKey,
+                            title = task.title,
+                            artist = task.artist,
+                            album = task.album,
+                            coverUrl = task.coverUrl,
+                            sourceChartId = task.sourceChartId,
+                            sourceChartName = task.sourceChartName,
+                            sourceRef = task.sourceRef,
+                            alreadyMatched = false,
+                            inFlightStatus = null,
+                            replaceTaskId = task.taskId
+                        )
+                    } else {
+                        showToast("重试补全失败：${msg.ifBlank { "请稍后重试" }}")
+                    }
+                }
+            )
+        } finally {
+            setImportTaskBusy(task.taskId, false)
+        }
+    }
+}
+
+/**
+ * Approves a `needs_review` (`metadata`) import task, optionally supplying edited `title`, `artist`, `album`.
+ */
+fun KtvViewModel.approveChartImportTask(
+    task: ChartImportTaskItem,
+    title: String? = null,
+    artist: String? = null,
+    album: String? = null
+) {
+    if (task.taskId in _chartHubState.value.busyTaskIds) return
+    val cfg = settings.value.chartBridgeConfig
+    if (!cfg.isConfigured) {
+        showToast("请先在设置中配置榜单扩展服务")
+        return
+    }
+    if (task.taskId.isBlank() || task.taskId.startsWith("local_")) {
+        showToast("该任务缺少服务端 ID，请尝试重新提交补全")
+        return
+    }
+    val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanArtist = artist?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanAlbum = album?.trim()?.takeIf { it.isNotEmpty() }
+    val effectiveTitle = cleanTitle ?: task.preferredReviewTitle
+    val effectiveArtist = cleanArtist ?: task.preferredReviewArtist
+    val effectiveAlbum = cleanAlbum ?: task.preferredReviewAlbum
+
+    setImportTaskBusy(task.taskId, true)
+    viewModelScope.launch {
+        try {
+            chartBridgeClient.approveImportTask(
+                config = cfg,
+                taskId = task.taskId,
+                title = cleanTitle,
+                artist = cleanArtist,
+                album = cleanAlbum
+            ).fold(
+                onSuccess = { poll ->
+                    updateChartImportTaskById(task.taskId) { cur ->
+                        cur.copy(
+                            title = poll.meta?.title?.takeIf { it.isNotBlank() } ?: effectiveTitle,
+                            artist = poll.meta?.artist?.takeIf { it.isNotBlank() } ?: effectiveArtist,
+                            album = poll.meta?.album?.takeIf { it.isNotBlank() } ?: effectiveAlbum
+                        )
+                    }
+                    applyPollResultToState(
+                        taskId = task.taskId,
+                        trackKey = task.trackKey,
+                        trackTitle = effectiveTitle,
+                        trackArtist = effectiveArtist,
+                        poll = poll
+                    )
+                    when {
+                        poll.status == ChartImportStatus.DONE -> {
+                            val switched = resolveCompletedImportAndAutoUpgrade(
+                                taskId = task.taskId,
+                                trackKey = task.trackKey,
+                                title = effectiveTitle,
+                                artist = effectiveArtist,
+                                album = effectiveAlbum,
+                                coverUrl = task.coverUrl,
+                                preferredItemId = poll.jellyfinItemId ?: task.jellyfinItemId,
+                                maxAttempts = 3
+                            )
+                            showToast(
+                                if (switched) "《$effectiveTitle》审核通过，已自动切换为无损音源"
+                                else "《$effectiveTitle》审核通过，已入库无损曲库"
+                            )
+                        }
+                        poll.status.isInFlight -> {
+                            showToast("已确认《$effectiveTitle》元数据，正在归档扫描...")
+                            startPollingChartImportTask(cfg, task.taskId, task.trackKey, effectiveTitle)
+                        }
+                        poll.status == ChartImportStatus.NEEDS_REVIEW -> {
+                            val detail = poll.errorMessage ?: poll.message ?: "请检查元数据或重名冲突"
+                            showToast("《$effectiveTitle》仍需处理：$detail")
+                        }
+                        else -> {
+                            showToast("《$effectiveTitle》状态已更新：${poll.message ?: poll.status.label}")
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    showToast("审核入库失败：${err.message ?: "请稍后重试"}")
+                }
+            )
+        } finally {
+            setImportTaskBusy(task.taskId, false)
+        }
+    }
+}
+
+/**
+ * Resolves a `needs_review` (`duplicate_conflict`) import task using `"replace"`, `"keep"`, or `"cancel"`.
+ */
+fun KtvViewModel.resolveChartImportConflict(
+    task: ChartImportTaskItem,
+    action: String,
+    title: String? = null,
+    artist: String? = null,
+    album: String? = null
+) {
+    if (task.taskId in _chartHubState.value.busyTaskIds) return
+    val cfg = settings.value.chartBridgeConfig
+    if (!cfg.isConfigured) {
+        showToast("请先在设置中配置榜单扩展服务")
+        return
+    }
+    if (task.taskId.isBlank() || task.taskId.startsWith("local_")) {
+        showToast("该任务缺少服务端 ID，请尝试重新提交补全")
+        return
+    }
+    val cleanAction = action.trim().lowercase()
+    val cleanTitle = title?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanArtist = artist?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanAlbum = album?.trim()?.takeIf { it.isNotEmpty() }
+    val effectiveTitle = cleanTitle ?: task.preferredReviewTitle
+    val effectiveArtist = cleanArtist ?: task.preferredReviewArtist
+    val effectiveAlbum = cleanAlbum ?: task.preferredReviewAlbum
+
+    setImportTaskBusy(task.taskId, true)
+    viewModelScope.launch {
+        try {
+            chartBridgeClient.resolveImportConflict(
+                config = cfg,
+                taskId = task.taskId,
+                action = cleanAction,
+                title = cleanTitle,
+                artist = cleanArtist,
+                album = cleanAlbum
+            ).fold(
+                onSuccess = { poll ->
+                    if (cleanAction == "cancel" || poll.status == ChartImportStatus.CANCELED) {
+                        chartImportPollJobs.remove(task.taskId)?.cancel()
+                        applyPollResultToState(
+                            taskId = task.taskId,
+                            trackKey = task.trackKey,
+                            trackTitle = task.title,
+                            trackArtist = task.artist,
+                            poll = poll.copy(status = ChartImportStatus.CANCELED)
+                        )
+                        showToast("已放弃《${task.title}》的冲突导入")
+                        return@fold
+                    }
+                    if (cleanAction == "keep") {
+                        updateChartImportTaskById(task.taskId) { cur ->
+                            cur.copy(
+                                title = poll.meta?.title?.takeIf { it.isNotBlank() } ?: effectiveTitle,
+                                artist = poll.meta?.artist?.takeIf { it.isNotBlank() } ?: effectiveArtist,
+                                album = poll.meta?.album?.takeIf { it.isNotBlank() } ?: effectiveAlbum
+                            )
+                        }
+                    }
+                    applyPollResultToState(
+                        taskId = task.taskId,
+                        trackKey = task.trackKey,
+                        trackTitle = effectiveTitle,
+                        trackArtist = effectiveArtist,
+                        poll = poll
+                    )
+                    when {
+                        poll.status == ChartImportStatus.DONE -> {
+                            val switched = resolveCompletedImportAndAutoUpgrade(
+                                taskId = task.taskId,
+                                trackKey = task.trackKey,
+                                title = effectiveTitle,
+                                artist = effectiveArtist,
+                                album = effectiveAlbum,
+                                coverUrl = task.coverUrl,
+                                preferredItemId = poll.jellyfinItemId ?: task.jellyfinItemId,
+                                maxAttempts = 3
+                            )
+                            val baseMsg = when (cleanAction) {
+                                "replace" -> "《$effectiveTitle》已替换旧歌并保留原歌单引用"
+                                "keep" -> "《$effectiveTitle》已改名保留两首并完成入库"
+                                else -> "《$effectiveTitle》冲突处理完成"
+                            }
+                            showToast(if (switched) "$baseMsg，已切换无损音源" else baseMsg)
+                        }
+                        poll.status.isInFlight -> {
+                            val msg = if (cleanAction == "replace") {
+                                "已确认替换旧歌，正在归档扫描..."
+                            } else {
+                                "已确认保留两首，正在归档扫描..."
+                            }
+                            showToast(msg)
+                            startPollingChartImportTask(cfg, task.taskId, task.trackKey, effectiveTitle)
+                        }
+                        else -> {
+                            showToast("《$effectiveTitle》状态已更新：${poll.message ?: poll.status.label}")
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    showToast("处理重名冲突失败：${err.message ?: "请稍后重试"}")
+                }
+            )
+        } finally {
+            setImportTaskBusy(task.taskId, false)
+        }
+    }
+}
+
+/**
+ * Cancels an in-flight or `needs_review` import task (`POST /api/v1/requests/{taskId}/cancel`).
+ */
+fun KtvViewModel.cancelChartImportTask(task: ChartImportTaskItem) {
+    if (task.taskId in _chartHubState.value.busyTaskIds) return
+    val cfg = settings.value.chartBridgeConfig
+    if (task.taskId.isBlank() || task.taskId.startsWith("local_") || !cfg.isConfigured) {
+        chartImportPollJobs.remove(task.taskId)?.cancel()
+        applyPollResultToState(
+            taskId = task.taskId,
+            trackKey = task.trackKey,
+            trackTitle = task.title,
+            trackArtist = task.artist,
+            poll = com.example.data.model.ChartImportPollResult(
+                taskId = task.taskId,
+                status = ChartImportStatus.CANCELED,
+                message = "已取消"
+            )
+        )
+        showToast("已取消《${task.title}》补全任务")
+        return
+    }
+    setImportTaskBusy(task.taskId, true)
+    viewModelScope.launch {
+        try {
+            chartBridgeClient.cancelImportTask(cfg, task.taskId).fold(
+                onSuccess = { poll ->
+                    chartImportPollJobs.remove(task.taskId)?.cancel()
+                    applyPollResultToState(
+                        taskId = task.taskId,
+                        trackKey = task.trackKey,
+                        trackTitle = task.title,
+                        trackArtist = task.artist,
+                        poll = poll.copy(status = ChartImportStatus.CANCELED)
+                    )
+                    showToast("已取消《${task.title}》补全任务")
+                },
+                onFailure = { err ->
+                    showToast("取消任务失败：${err.message ?: "请稍后重试"}")
+                }
+            )
+        } finally {
+            setImportTaskBusy(task.taskId, false)
+        }
+    }
 }
 
 private fun KtvViewModel.submitChartImportInternal(
@@ -1288,6 +1673,10 @@ private fun KtvViewModel.startPollingChartImportTask(
                         showToast("《$trackTitle》补全失败：$reason")
                         return@launch
                     }
+                    ChartImportStatus.CANCELED -> {
+                        showToast("《$trackTitle》补全任务已取消")
+                        return@launch
+                    }
                     ChartImportStatus.NONE -> {
                         if (!poll.message.isNullOrBlank()) {
                             showToast("《$trackTitle》：${poll.message}")
@@ -1316,22 +1705,46 @@ private fun KtvViewModel.applyPollResultToState(
 ) {
     val now = System.currentTimeMillis()
     updateChartImportTaskById(taskId) { cur ->
+        val nextStatus = if (poll.status != ChartImportStatus.NONE) poll.status else cur.status
+        val isReviewState = nextStatus == ChartImportStatus.NEEDS_REVIEW
+        val nextReviewType = when {
+            !isReviewState -> ChartImportReviewType.NONE
+            poll.reviewType != ChartImportReviewType.NONE -> poll.reviewType
+            else -> cur.reviewType
+        }
         cur.copy(
-            status = if (poll.status != ChartImportStatus.NONE) poll.status else cur.status,
-            progress = poll.progress ?: if (poll.status == ChartImportStatus.DONE) 100 else cur.progress,
+            status = nextStatus,
+            progress = poll.progress ?: if (nextStatus == ChartImportStatus.DONE) 100 else cur.progress,
             jellyfinItemId = poll.jellyfinItemId ?: cur.jellyfinItemId,
             message = poll.message ?: cur.message,
-            errorMessage = poll.errorMessage ?: if (poll.status != ChartImportStatus.FAILED) "" else cur.errorMessage,
+            errorMessage = poll.errorMessage
+                ?: if (nextStatus != ChartImportStatus.FAILED && nextStatus != ChartImportStatus.NEEDS_REVIEW) "" else cur.errorMessage,
+            reviewType = nextReviewType,
+            existingLibraryPath = if (isReviewState) {
+                poll.existingLibraryPath?.takeIf { it.isNotBlank() } ?: cur.existingLibraryPath
+            } else {
+                ""
+            },
+            reviewMeta = if (isReviewState) (poll.meta ?: cur.reviewMeta) else null,
+            reviewSuggestion = if (isReviewState) (poll.suggestion ?: cur.reviewSuggestion) else null,
             updatedAtMs = now
         )
     }
     updateChartTrackInSelected(trackKey, trackTitle, trackArtist) { cur ->
-        cur.copy(
-            jellyfinItemId = poll.jellyfinItemId ?: cur.jellyfinItemId,
-            importStatus = if (poll.status != ChartImportStatus.NONE) poll.status else cur.importStatus,
-            importProgress = poll.progress ?: cur.importProgress,
-            importMessage = poll.errorMessage ?: poll.message ?: cur.importMessage
-        )
+        if (poll.status == ChartImportStatus.CANCELED) {
+            cur.copy(
+                importStatus = ChartImportStatus.NONE,
+                importProgress = null,
+                importMessage = null
+            )
+        } else {
+            cur.copy(
+                jellyfinItemId = poll.jellyfinItemId ?: cur.jellyfinItemId,
+                importStatus = if (poll.status != ChartImportStatus.NONE) poll.status else cur.importStatus,
+                importProgress = poll.progress ?: cur.importProgress,
+                importMessage = poll.errorMessage ?: poll.message ?: cur.importMessage
+            )
+        }
     }
 }
 
@@ -1450,7 +1863,9 @@ fun KtvViewModel.searchExternalMusicTracks(
                         ?: localMatchId
                     val resolvedStatus = when {
                         !resolvedJfId.isNullOrBlank() -> ChartImportStatus.DONE
-                        matchedTask != null && matchedTask.status != ChartImportStatus.NONE -> matchedTask.status
+                        matchedTask != null &&
+                            matchedTask.status != ChartImportStatus.NONE &&
+                            matchedTask.status != ChartImportStatus.CANCELED -> matchedTask.status
                         else -> track.importStatus
                     }
                     track.copy(

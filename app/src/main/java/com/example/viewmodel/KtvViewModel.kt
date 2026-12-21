@@ -541,6 +541,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
 
     internal val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+    private val toastSeqCounter = java.util.concurrent.atomic.AtomicLong(0L)
+    private val _toastSeq = MutableStateFlow(0L)
+    val toastSeq: StateFlow<Long> = _toastSeq.asStateFlow()
 
     private val _serverTestResult = MutableStateFlow<ServerConnectionResult?>(null)
     val serverTestResult: StateFlow<ServerConnectionResult?> = _serverTestResult.asStateFlow()
@@ -1159,6 +1162,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
 
     fun showToast(msg: String) {
         _toastMessage.value = msg
+        _toastSeq.value = toastSeqCounter.incrementAndGet()
     }
 
     fun clearToast() {
@@ -2498,19 +2502,19 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         }
         // Use favoriteTracks as authoritative source of truth so stale track.isFavorite flags
         // (e.g. from restored sessions or cached lists) can never invert POST into DELETE.
-        val currentlyFav = _musicState.value.favoriteTracks.any { it.id == cleanId }
+        val currentlyFav = _musicState.value.favoriteTracks.any { it.id.trim() == cleanId }
         val nextFav = !currentlyFav
         favoriteMutationSeq.incrementAndGet()
         val accountKey = LocalFavoritesStore.accountKey(cfg)
         val aliases = LocalFavoritesStore.accountKeyAliases(cfg).filterNot { it == accountKey }
 
         fun applyFavoriteLocally(targetFav: Boolean) {
-            fun List<JellyfinTrack>.patchFav() = map { if (it.id == cleanId) it.copy(isFavorite = targetFav) else it }
+            fun List<JellyfinTrack>.patchFav() = map { if (it.id.trim() == cleanId) it.copy(isFavorite = targetFav) else it }
             val cur = _musicState.value
             val updatedFavList = if (targetFav) {
-                (listOf(track.copy(id = cleanId, isFavorite = true)) + cur.favoriteTracks.filterNot { it.id == cleanId })
+                (listOf(track.copy(id = cleanId, isFavorite = true)) + cur.favoriteTracks.filterNot { it.id.trim() == cleanId })
             } else {
-                cur.favoriteTracks.filterNot { it.id == cleanId }
+                cur.favoriteTracks.filterNot { it.id.trim() == cleanId }
             }
             _musicState.value = cur.copy(
                 tracks = cur.tracks.patchFav(),
@@ -2521,11 +2525,11 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             )
             // Keep Search results and Audiobook Detail episode lists strictly in sync!
             val ms = _musicSearchState.value
-            if (ms.tracks.any { it.id == cleanId }) {
+            if (ms.tracks.any { it.id.trim() == cleanId }) {
                 _musicSearchState.value = ms.copy(tracks = ms.tracks.patchFav())
             }
             val ab = _audiobookDetailState.value
-            if (ab.episodes.any { it.id == cleanId } || ab.inBookSearchResults.any { it.id == cleanId }) {
+            if (ab.episodes.any { it.id.trim() == cleanId } || ab.inBookSearchResults.any { it.id.trim() == cleanId }) {
                 _audiobookDetailState.value = ab.copy(
                     episodes = ab.episodes.patchFav(),
                     inBookSearchResults = ab.inBookSearchResults.patchFav()
@@ -2616,9 +2620,8 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             )
             res.fold(
                 onSuccess = { created ->
-                    val refreshed = jellyfinClient.fetchPlaylists(cfg, limit = 80).getOrNull()
                     _musicState.value = _musicState.value.copy(
-                        playlists = refreshed ?: (listOf(created) + _musicState.value.playlists.filterNot { it.id == created.id })
+                        playlists = listOf(created) + _musicState.value.playlists.filterNot { it.id == created.id }
                     )
                     val scopeTag = if (isPublic) "共享歌单" else "私有歌单"
                     val msg = if (initialTrack != null) {
@@ -2627,6 +2630,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                         "已创建$scopeTag「$cleanName」"
                     }
                     showToast(msg)
+                    jellyfinClient.fetchPlaylists(cfg, limit = 80).onSuccess { refreshed ->
+                        _musicState.value = _musicState.value.copy(playlists = refreshed)
+                    }
                 },
                 onFailure = { err ->
                     showToast("创建歌单失败：${err.message}")
@@ -2647,22 +2653,39 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun addTrackToJellyfinPlaylist(playlist: JellyfinPlaylist, track: JellyfinTrack) {
-        if (track.isChartPreview) {
+        val cleanId = track.id.trim()
+        if (track.isChartPreview || cleanId.startsWith("chart_preview:")) {
             showToast("该曲目尚未入库 Jellyfin，点击「补全」入库后即可加入歌单")
             return
         }
+        if (cleanId.isEmpty()) {
+            showToast("当前曲目缺少有效 Jellyfin ID，无法加入歌单")
+            return
+        }
         val cfg = settings.value.jellyfinConfig
-        if (!cfg.isConfigured) return
+        if (!cfg.isConfigured) {
+            showToast("请先在设置中配置 Jellyfin 媒体服务")
+            return
+        }
         if (!playlist.canEdit) {
             showToast("无法添加：「${playlist.name}」为共享只读歌单，当前账号没有编辑权限")
             return
         }
         viewModelScope.launch {
-            val res = jellyfinClient.addTracksToPlaylist(cfg, playlist.id, listOf(track.id))
+            val res = jellyfinClient.addTracksToPlaylist(cfg, playlist.id, listOf(cleanId))
             res.fold(
                 onSuccess = {
-                    val refreshedPlaylists = jellyfinClient.fetchPlaylists(cfg, limit = 80).getOrNull()
-                    if (refreshedPlaylists != null) {
+                    val cur = _musicState.value
+                    _musicState.value = cur.copy(
+                        playlists = cur.playlists.map { pl ->
+                            if (pl.id == playlist.id) pl.copy(songCount = pl.songCount + 1) else pl
+                        },
+                        selectedPlaylist = cur.selectedPlaylist?.let { sel ->
+                            if (sel.id == playlist.id) sel.copy(songCount = sel.songCount + 1) else sel
+                        }
+                    )
+                    showToast("已将《${track.title}》加入歌单「${playlist.name}」")
+                    jellyfinClient.fetchPlaylists(cfg, limit = 80).onSuccess { refreshedPlaylists ->
                         _musicState.value = _musicState.value.copy(playlists = refreshedPlaylists)
                     }
                     if (_musicState.value.selectedPlaylist?.id == playlist.id) {
@@ -2671,7 +2694,6 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                             _musicState.value = _musicState.value.copy(tracks = reconcileFavoriteFlags(tracks, favIds))
                         }
                     }
-                    showToast("已将《${track.title}》加入歌单「${playlist.name}」")
                 },
                 onFailure = { err ->
                     if (err is PlaylistPermissionException) {

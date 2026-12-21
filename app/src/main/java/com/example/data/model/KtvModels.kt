@@ -201,10 +201,14 @@ enum class ChartImportStatus(val wireValue: String, val label: String, val stage
     SCANNING("scanning", "扫描入库", 4),
     DONE("done", "已入库", 5),
     NEEDS_REVIEW("needs_review", "待审核", -1),
-    FAILED("failed", "补全失败", -1);
+    FAILED("failed", "补全失败", -1),
+    CANCELED("canceled", "已取消", -1);
 
     val isInFlight: Boolean
         get() = this == PENDING || this == DOWNLOADING || this == TAGGING || this == MOVING || this == SCANNING
+
+    val isRetryable: Boolean
+        get() = this == FAILED || this == CANCELED
 
     companion object {
         fun fromWire(raw: String?): ChartImportStatus {
@@ -217,11 +221,48 @@ enum class ChartImportStatus(val wireValue: String, val label: String, val stage
                 "scanning", "indexing", "jellyfin_scan" -> SCANNING
                 "done", "already_in_library", "completed", "success", "matched", "imported" -> DONE
                 "needs_review", "review", "manual_review", "ambiguous" -> NEEDS_REVIEW
-                "failed", "error", "cancelled", "canceled" -> FAILED
+                "canceled", "cancelled" -> CANCELED
+                "failed", "error" -> FAILED
                 else -> NONE
             }
         }
     }
+}
+
+enum class ChartImportReviewType(val wireValue: String, val label: String) {
+    NONE("", ""),
+    METADATA("metadata", "元数据待确认"),
+    DUPLICATE_CONFLICT("duplicate_conflict", "曲库重名冲突");
+
+    companion object {
+        fun fromWire(raw: String?): ChartImportReviewType {
+            return when (raw?.trim()?.lowercase().orEmpty()) {
+                "metadata", "meta", "tag_review" -> METADATA
+                "duplicate_conflict", "duplicate", "conflict" -> DUPLICATE_CONFLICT
+                else -> NONE
+            }
+        }
+    }
+}
+
+data class ChartImportMetadata(
+    val title: String = "",
+    val artist: String = "",
+    val album: String = ""
+) {
+    val hasAnyField: Boolean
+        get() = title.isNotBlank() || artist.isNotBlank() || album.isNotBlank()
+}
+
+data class ChartImportSuggestion(
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val confidence: Double? = null,
+    val reason: String = ""
+) {
+    val hasAnyField: Boolean
+        get() = title.isNotBlank() || artist.isNotBlank() || album.isNotBlank() || reason.isNotBlank()
 }
 
 data class MusicChartTrack(
@@ -283,7 +324,11 @@ data class ChartImportPollResult(
     val progress: Int? = null,
     val jellyfinItemId: String? = null,
     val message: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val reviewType: ChartImportReviewType = ChartImportReviewType.NONE,
+    val existingLibraryPath: String? = null,
+    val meta: ChartImportMetadata? = null,
+    val suggestion: ChartImportSuggestion? = null
 )
 
 data class ChartImportTaskItem(
@@ -301,11 +346,38 @@ data class ChartImportTaskItem(
     val message: String = "",
     val errorMessage: String = "",
     val jellyfinItemId: String? = null,
+    val reviewType: ChartImportReviewType = ChartImportReviewType.NONE,
+    val existingLibraryPath: String = "",
+    val reviewMeta: ChartImportMetadata? = null,
+    val reviewSuggestion: ChartImportSuggestion? = null,
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis()
 ) {
     val canPlayLossless: Boolean
         get() = status == ChartImportStatus.DONE
+
+    val effectiveReviewType: ChartImportReviewType
+        get() = when {
+            reviewType != ChartImportReviewType.NONE -> reviewType
+            existingLibraryPath.isNotBlank() -> ChartImportReviewType.DUPLICATE_CONFLICT
+            status == ChartImportStatus.NEEDS_REVIEW -> ChartImportReviewType.METADATA
+            else -> ChartImportReviewType.NONE
+        }
+
+    val preferredReviewTitle: String
+        get() = reviewMeta?.title?.takeIf { it.isNotBlank() }
+            ?: reviewSuggestion?.title?.takeIf { it.isNotBlank() }
+            ?: title
+
+    val preferredReviewArtist: String
+        get() = reviewMeta?.artist?.takeIf { it.isNotBlank() }
+            ?: reviewSuggestion?.artist?.takeIf { it.isNotBlank() }
+            ?: artist.takeIf { it != "未知歌手" }.orEmpty()
+
+    val preferredReviewAlbum: String
+        get() = reviewMeta?.album?.takeIf { it.isNotBlank() }
+            ?: reviewSuggestion?.album?.takeIf { it.isNotBlank() }
+            ?: album
 }
 
 data class ChartHubUiState(
@@ -318,6 +390,7 @@ data class ChartHubUiState(
     val onlyMatchedFilter: Boolean = false,
     val isSyncingPlaylist: Boolean = false,
     val importTasks: List<ChartImportTaskItem> = emptyList(),
+    val busyTaskIds: Set<String> = emptySet(),
     val showImportTasksScreen: Boolean = false,
     val isRefreshingImportTasks: Boolean = false,
     val isTesting: Boolean = false,

@@ -75,6 +75,8 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -165,6 +167,8 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.ktvAppBackground
 import com.example.viewmodel.KtvViewModel
+import com.example.viewmodel.approveChartImportTask
+import com.example.viewmodel.cancelChartImportTask
 import com.example.viewmodel.clearChartBridgeConfig
 import com.example.viewmodel.clearChartBridgeTestStatus
 import com.example.viewmodel.clearFinishedChartImportTasks
@@ -178,6 +182,7 @@ import com.example.viewmodel.playChartTrack
 import com.example.viewmodel.playCompletedImportTask
 import com.example.viewmodel.playExternalSearchTrack
 import com.example.viewmodel.refreshAllChartImportTasks
+import com.example.viewmodel.resolveChartImportConflict
 import com.example.viewmodel.refreshSelectedChart
 import com.example.viewmodel.requestChartTrackImport
 import com.example.viewmodel.requestExternalTrackImport
@@ -432,11 +437,20 @@ private fun NeonKtvAppContent(
         }
     }
 
+    val toastSeq by viewModel.toastSeq.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
-    LaunchedEffect(toastMessage) {
-        toastMessage?.let { msg ->
-            snackbarHostState.showSnackbar(msg)
-            viewModel.clearToast()
+    LaunchedEffect(toastMessage, toastSeq) {
+        val msg = toastMessage ?: return@LaunchedEffect
+        try {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(
+                message = msg,
+                duration = SnackbarDuration.Short
+            )
+        } finally {
+            if (viewModel.toastMessage.value == msg) {
+                viewModel.clearToast()
+            }
         }
     }
 
@@ -740,6 +754,13 @@ private fun NeonKtvAppContent(
                                             onClearFinished = { viewModel.clearFinishedChartImportTasks() },
                                             onPlayCompleted = { viewModel.playCompletedImportTask(it) },
                                             onRetryTask = { viewModel.retryChartImportTask(it) },
+                                            onApproveTask = { task, title, artist, album ->
+                                                viewModel.approveChartImportTask(task, title, artist, album)
+                                            },
+                                            onResolveConflict = { task, action, title, artist, album ->
+                                                viewModel.resolveChartImportConflict(task, action, title, artist, album)
+                                            },
+                                            onCancelTask = { viewModel.cancelChartImportTask(it) },
                                             modifier = contentMod
                                         )
                                         chartHubState.selectedChart != null -> ChartDetailScreen(
@@ -1093,7 +1114,6 @@ private fun NeonKtvAppContent(
                         Scaffold(
                             containerColor = Color.Transparent,
                             contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                            snackbarHost = { SnackbarHost(snackbarHostState) },
                             bottomBar = {
                                 if (!isWideLayout && !isSettingsOpen && !isAiOpen && !isAudiobookDetailOpen) {
                                     Column(
@@ -1321,6 +1341,27 @@ private fun NeonKtvAppContent(
                         Text(aiActionBanner!!, style = MaterialTheme.typography.labelLarge, color = TextPrimary)
                     }
                 }
+            }
+
+            // Global Toast/Snackbar Host rendered above BOTH normal screens and fullscreen music/video stages
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = if (isStageFullscreen) 18.dp else 82.dp
+                    )
+                    .testTag("global_snackbar_host")
+            ) { snackbarData ->
+                Snackbar(
+                    snackbarData = snackbarData,
+                    shape = RoundedCornerShape(14.dp),
+                    containerColor = if (isStageFullscreen) Color(0xEB222633) else ObsidianSurfaceElevated,
+                    contentColor = if (isStageFullscreen) Color(0xFFF6F7FB) else TextPrimary
+                )
             }
 
             // Utility Dialogs (Subtitle & LAN QR only — AI is now a full-page workspace!)

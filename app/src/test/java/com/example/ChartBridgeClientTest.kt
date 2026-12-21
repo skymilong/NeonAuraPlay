@@ -2,7 +2,10 @@ package com.example
 
 import com.example.data.model.AppSettings
 import com.example.data.model.ChartBridgeConfig
+import com.example.data.model.ChartImportMetadata
+import com.example.data.model.ChartImportReviewType
 import com.example.data.model.ChartImportStatus
+import com.example.data.model.ChartImportSuggestion
 import com.example.data.model.ChartImportTaskItem
 import com.example.data.network.ChartBridgeClient
 import com.example.data.settings.ConfigBackupBundle
@@ -432,5 +435,137 @@ class ChartBridgeClientTest {
                 artist = "歌手"
             )
         )
+
+        // Allows re-submitting a previously CANCELED track
+        val canceledTasks = listOf(
+            ChartImportTaskItem(
+                taskId = "t-canceled",
+                trackKey = "4_已取消曲目_歌手",
+                title = "已取消曲目",
+                artist = "歌手",
+                status = ChartImportStatus.CANCELED
+            )
+        )
+        assertNull(
+            com.example.viewmodel.ChartTrackMatchHelper.findBlockingExistingImportTask(
+                tasks = canceledTasks,
+                title = "已取消曲目",
+                artist = "歌手"
+            )
+        )
+    }
+
+    @Test
+    fun parseImportPollJson_parsesMetadataAndDuplicateConflictReviewPayloadsAndCanceled() {
+        val metadataReviewJson = """
+            {
+              "taskId": "uuid-review-1",
+              "status": "needs_review",
+              "reviewType": "metadata",
+              "errorMessage": "Album tag is empty",
+              "jellyfinItemId": "",
+              "existingLibraryPath": "",
+              "meta": {
+                "artist": "陈鸿宇",
+                "album": "《黑神话：悟空》游戏音乐精选集",
+                "title": "看见"
+              },
+              "suggestion": {
+                "artist": "陈鸿宇",
+                "album": "",
+                "title": "看见",
+                "confidence": 0.9,
+                "reason": "Filename and embedded artist tag both identify 陈鸿宇"
+              }
+            }
+        """.trimIndent()
+        val metaPoll = ChartBridgeClient.parseImportPollJson(metadataReviewJson)
+        assertEquals(ChartImportStatus.NEEDS_REVIEW, metaPoll.status)
+        assertEquals(ChartImportReviewType.METADATA, metaPoll.reviewType)
+        assertEquals("看见", metaPoll.meta?.title)
+        assertEquals("陈鸿宇", metaPoll.meta?.artist)
+        assertEquals("《黑神话：悟空》游戏音乐精选集", metaPoll.meta?.album)
+        assertEquals(0.9, metaPoll.suggestion?.confidence ?: 0.0, 0.001)
+        assertEquals("Filename and embedded artist tag both identify 陈鸿宇", metaPoll.suggestion?.reason)
+
+        val conflictJson = """
+            {
+              "taskId": "uuid-conflict-2",
+              "status": "needs_review",
+              "reviewType": "duplicate_conflict",
+              "existingLibraryPath": "/music/周杰伦/魔杰座/兰亭序.flac",
+              "meta": {
+                "artist": "周杰伦",
+                "album": "魔杰座",
+                "title": "兰亭序"
+              }
+            }
+        """.trimIndent()
+        val conflictPoll = ChartBridgeClient.parseImportPollJson(conflictJson)
+        assertEquals(ChartImportStatus.NEEDS_REVIEW, conflictPoll.status)
+        assertEquals(ChartImportReviewType.DUPLICATE_CONFLICT, conflictPoll.reviewType)
+        assertEquals("/music/周杰伦/魔杰座/兰亭序.flac", conflictPoll.existingLibraryPath)
+
+        val canceledPoll = ChartBridgeClient.parseImportPollJson(
+            """{"taskId":"uuid-3","status":"canceled","message":"任务已取消"}"""
+        )
+        assertEquals(ChartImportStatus.CANCELED, canceledPoll.status)
+        assertTrue(canceledPoll.status.isRetryable)
+        assertFalse(canceledPoll.status.isInFlight)
+    }
+
+    @Test
+    fun importTasksCodec_roundTripsReviewFieldsAndCanceledStatus() {
+        val tasks = listOf(
+            ChartImportTaskItem(
+                taskId = "review-meta-1",
+                trackKey = "k1",
+                title = "看见",
+                artist = "陈鸿宇",
+                album = "",
+                status = ChartImportStatus.NEEDS_REVIEW,
+                reviewType = ChartImportReviewType.METADATA,
+                reviewMeta = ChartImportMetadata(
+                    title = "看见",
+                    artist = "陈鸿宇",
+                    album = "《黑神话：悟空》游戏音乐精选集"
+                ),
+                reviewSuggestion = ChartImportSuggestion(
+                    title = "看见",
+                    artist = "陈鸿宇",
+                    album = "",
+                    confidence = 0.9,
+                    reason = "Album tag is empty"
+                )
+            ),
+            ChartImportTaskItem(
+                taskId = "review-dup-2",
+                trackKey = "k2",
+                title = "兰亭序",
+                artist = "周杰伦",
+                status = ChartImportStatus.NEEDS_REVIEW,
+                reviewType = ChartImportReviewType.DUPLICATE_CONFLICT,
+                existingLibraryPath = "/music/周杰伦/魔杰座/兰亭序.flac"
+            ),
+            ChartImportTaskItem(
+                taskId = "canceled-3",
+                trackKey = "k3",
+                title = "晴天",
+                artist = "周杰伦",
+                status = ChartImportStatus.CANCELED
+            )
+        )
+
+        val decoded = ChartImportTasksCodec.decode(ChartImportTasksCodec.encode(tasks))
+        assertEquals(3, decoded.size)
+
+        assertEquals(ChartImportReviewType.METADATA, decoded[0].effectiveReviewType)
+        assertEquals("《黑神话：悟空》游戏音乐精选集", decoded[0].preferredReviewAlbum)
+        assertEquals(0.9, decoded[0].reviewSuggestion?.confidence ?: 0.0, 0.001)
+
+        assertEquals(ChartImportReviewType.DUPLICATE_CONFLICT, decoded[1].effectiveReviewType)
+        assertEquals("/music/周杰伦/魔杰座/兰亭序.flac", decoded[1].existingLibraryPath)
+
+        assertEquals(ChartImportStatus.CANCELED, decoded[2].status)
     }
 }
