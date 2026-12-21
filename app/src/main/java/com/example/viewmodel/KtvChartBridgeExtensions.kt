@@ -94,6 +94,160 @@ object ChartImportTasksCodec {
 }
 
 /**
+ * Pure matching helper used when music-bridge marks a track `done` before returning its
+ * `jellyfinItemId`, or when resolving a chart track directly against Jellyfin search results.
+ */
+object ChartTrackMatchHelper {
+    private fun normalizeTitle(raw: String): String =
+        raw.lowercase().replace(Regex("[^\\p{L}\\p{N}]"), "")
+
+    private fun normalizeBaseTitle(raw: String): String {
+        val stripped = raw
+            .replace(Regex("[（(][^）)]*(?:live|版|remix|feat|ft\\.|伴奏|纯音乐|dj)[^）)]*[)）]", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("\\s*-\\s*(?:live|remix).*$", RegexOption.IGNORE_CASE), "")
+        return normalizeTitle(stripped).ifEmpty { normalizeTitle(raw) }
+    }
+
+    private fun extractArtistTokens(raw: String): List<String> =
+        raw.split('/', ',', '、', '&', '×', ';', '，')
+            .map { it.trim().lowercase().replace("未知歌手", "").replace(Regex("[^\\p{L}\\p{N}]"), "") }
+            .filter { it.isNotEmpty() }
+
+    fun findBestJellyfinMatch(
+        targetTitle: String,
+        targetArtist: String,
+        candidates: List<JellyfinTrack>
+    ): JellyfinTrack? {
+        val cleanTitle = normalizeTitle(targetTitle)
+        if (cleanTitle.isEmpty()) return null
+        val baseTitle = normalizeBaseTitle(targetTitle)
+        val targetArtists = extractArtistTokens(targetArtist)
+
+        var bestTrack: JellyfinTrack? = null
+        var bestScore = 0
+
+        for (candidate in candidates) {
+            if (candidate.isAudiobook || candidate.isChartPreview) continue
+            val candTitle = normalizeTitle(candidate.title)
+            val candBaseTitle = normalizeBaseTitle(candidate.title)
+            if (candTitle.isEmpty()) continue
+
+            val titleScore = when {
+                candTitle == cleanTitle -> 60
+                candBaseTitle == baseTitle && baseTitle.length >= 2 -> 50
+                candTitle.contains(cleanTitle) || cleanTitle.contains(candTitle) -> 35
+                else -> 0
+            }
+            if (titleScore == 0) continue
+
+            val candArtists = extractArtistTokens(candidate.artist)
+            val artistScore = when {
+                targetArtists.isEmpty() -> 15
+                candArtists.isEmpty() -> 5
+                targetArtists.any { ta -> candArtists.any { ca -> ca == ta } } -> 40
+                targetArtists.any { ta -> candArtists.any { ca -> ca.contains(ta) || ta.contains(ca) } } -> 30
+                else -> 0
+            }
+
+            // Require artist match if title was only a fuzzy substring
+            if (titleScore < 50 && artistScore < 30) continue
+
+            val total = titleScore + artistScore
+            if (total > bestScore) {
+                bestScore = total
+                bestTrack = candidate
+            }
+        }
+        return if (bestScore >= 60) bestTrack else null
+    }
+}
+
+/**
+ * Pure, unit-testable playback queue operations implementing mainstream music player semantics:
+ * - Single search click: insert after current track & play immediately (or jump if already present),
+ *   preserving the user's existing playback queue.
+ * - Add to queue ("下一首播放"): insert/move right after current track without duplicates.
+ * - Preview-to-lossless hot swap: seamlessly replace chart preview entries in-place when import finishes.
+ */
+object MusicQueueOperations {
+    data class PreviewReplacementResult(
+        val queue: List<JellyfinTrack>,
+        val currentIndex: Int,
+        val replacedAny: Boolean,
+        val replacedCurrent: Boolean
+    )
+
+    fun insertAndPlay(
+        queue: List<JellyfinTrack>,
+        currentIndex: Int,
+        track: JellyfinTrack
+    ): Pair<List<JellyfinTrack>, Int> {
+        if (queue.isEmpty()) return listOf(track) to 0
+        val existingIdx = queue.indexOfFirst { it.id == track.id }
+        if (existingIdx >= 0) {
+            return queue to existingIdx
+        }
+        val insertIdx = if (currentIndex in queue.indices) currentIndex + 1 else 0
+        val mutable = queue.toMutableList()
+        mutable.add(insertIdx, track)
+        return mutable to insertIdx
+    }
+
+    fun insertNextUp(
+        queue: List<JellyfinTrack>,
+        currentIndex: Int,
+        track: JellyfinTrack
+    ): Pair<List<JellyfinTrack>, Int> {
+        if (queue.isEmpty()) return listOf(track) to 0
+        if (currentIndex in queue.indices && queue[currentIndex].id == track.id) {
+            return queue to currentIndex
+        }
+        val mutable = queue.toMutableList()
+        var adjustedCur = currentIndex
+        val existingIdx = mutable.indexOfFirst { it.id == track.id }
+        if (existingIdx >= 0) {
+            mutable.removeAt(existingIdx)
+            if (existingIdx < adjustedCur) {
+                adjustedCur--
+            }
+        }
+        val insertIdx = if (adjustedCur in mutable.indices) adjustedCur + 1 else mutable.size
+        mutable.add(insertIdx.coerceIn(0, mutable.size), track)
+        return mutable to adjustedCur.coerceIn(0, mutable.lastIndex)
+    }
+
+    fun replaceMatchingPreviewInQueue(
+        queue: List<JellyfinTrack>,
+        currentIndex: Int,
+        targetSongKey: String,
+        losslessTrack: JellyfinTrack
+    ): PreviewReplacementResult {
+        if (queue.isEmpty() || targetSongKey.isBlank()) {
+            return PreviewReplacementResult(queue, currentIndex, replacedAny = false, replacedCurrent = false)
+        }
+        var replacedAny = false
+        var replacedCurrent = false
+        val nextQueue = queue.mapIndexed { idx, item ->
+            val matchesPreview = item.isChartPreview &&
+                MediaFileParser.normalizeSongKey(item.title, item.artist) == targetSongKey
+            if (matchesPreview) {
+                replacedAny = true
+                if (idx == currentIndex) replacedCurrent = true
+                losslessTrack
+            } else {
+                item
+            }
+        }
+        return PreviewReplacementResult(
+            queue = nextQueue,
+            currentIndex = currentIndex,
+            replacedAny = replacedAny,
+            replacedCurrent = replacedCurrent
+        )
+    }
+}
+
+/**
  * Extension methods on [KtvViewModel] for configurable music-bridge Chart integration:
  * - Zero hardcoded private server addresses; completely hidden when unconfigured.
  * - Matches live music-bridge API:
@@ -479,35 +633,177 @@ private fun KtvViewModel.resolvePlayableChartTrack(chartTrack: MusicChartTrack):
     return null
 }
 
+private suspend fun KtvViewModel.resolveTrackFromJellyfinServer(
+    title: String,
+    artist: String,
+    album: String = "",
+    durationMs: Long = 0L,
+    coverUrl: String? = null,
+    preferredItemId: String? = null
+): JellyfinTrack? {
+    val jfCfg = settings.value.jellyfinConfig
+    if (!jfCfg.isConfigured) return null
+    val favIds = _musicState.value.favoriteTracks.map { it.id }.toSet()
+
+    // 1. If we already have a Jellyfin ItemId, build lossless stream (resolving token if needed)
+    val cleanId = preferredItemId?.trim()
+    if (!cleanId.isNullOrEmpty()) {
+        val existing = (_musicState.value.tracks + _musicState.value.dailyPicks + _musicState.value.favoriteTracks)
+            .firstOrNull { it.id == cleanId && !it.isChartPreview }
+        if (existing != null) {
+            return existing.copy(isFavorite = existing.isFavorite || cleanId in favIds)
+        }
+        jellyfinClient.buildDirectTrackResolved(
+            config = jfCfg,
+            itemId = cleanId,
+            title = title,
+            artist = artist,
+            album = album,
+            durationMs = durationMs,
+            fallbackImageUrl = coverUrl,
+            isFavorite = cleanId in favIds
+        )?.let { return it }
+    }
+
+    // 2. Live Jellyfin search fallback (handles completed imports whose jellyfinItemId was not yet returned)
+    val selectedLibId = _musicState.value.selectedLibraryId
+    val primaryCandidates = jellyfinClient.fetchTracks(
+        config = jfCfg,
+        parentId = selectedLibId,
+        searchTerm = title.trim(),
+        limit = 25
+    ).getOrDefault(emptyList())
+    val matchedPrimary = ChartTrackMatchHelper.findBestJellyfinMatch(title, artist, primaryCandidates)
+    if (matchedPrimary != null) {
+        return matchedPrimary.copy(isFavorite = matchedPrimary.isFavorite || matchedPrimary.id in favIds)
+    }
+
+    // 3. Retry across all Jellyfin music libraries if active library filter missed it
+    if (!selectedLibId.isNullOrBlank()) {
+        val globalCandidates = jellyfinClient.fetchTracks(
+            config = jfCfg,
+            parentId = null,
+            searchTerm = title.trim(),
+            limit = 25
+        ).getOrDefault(emptyList())
+        val matchedGlobal = ChartTrackMatchHelper.findBestJellyfinMatch(title, artist, globalCandidates)
+        if (matchedGlobal != null) {
+            return matchedGlobal.copy(isFavorite = matchedGlobal.isFavorite || matchedGlobal.id in favIds)
+        }
+    }
+
+    return null
+}
+
+private fun KtvViewModel.backfillResolvedJellyfinId(
+    trackKey: String,
+    title: String,
+    artist: String,
+    jellyfinItemId: String,
+    taskId: String? = null
+) {
+    val cleanId = jellyfinItemId.trim()
+    if (cleanId.isEmpty()) return
+    updateChartTrackInSelected(trackKey, title, artist) { cur ->
+        cur.copy(
+            jellyfinItemId = cleanId,
+            importStatus = ChartImportStatus.DONE
+        )
+    }
+    val targetNorm = MediaFileParser.normalizeSongKey(title, artist)
+    val curTasks = _chartHubState.value.importTasks
+    var changed = false
+    val nextTasks = curTasks.map { t ->
+        val matches = (taskId != null && t.taskId == taskId) ||
+            (targetNorm.isNotBlank() && MediaFileParser.normalizeSongKey(t.title, t.artist) == targetNorm)
+        if (matches && t.jellyfinItemId != cleanId) {
+            changed = true
+            t.copy(
+                jellyfinItemId = cleanId,
+                status = ChartImportStatus.DONE,
+                progress = 100,
+                updatedAtMs = System.currentTimeMillis()
+            )
+        } else {
+            t
+        }
+    }
+    if (changed) {
+        _chartHubState.value = _chartHubState.value.copy(importTasks = nextTasks)
+        persistChartImportTasks(nextTasks)
+    }
+}
+
 fun KtvViewModel.playChartTrack(chartTrack: MusicChartTrack) {
     val detail = _chartHubState.value.selectedChart
     val resolvedTarget = resolvePlayableChartTrack(chartTrack)
-    if (resolvedTarget == null) {
-        if (!chartTrack.jellyfinItemId.isNullOrBlank() && !settings.value.jellyfinConfig.isConfigured) {
-            showToast("请先在设置中连接 Jellyfin 服务，即可无损直连播放")
+    if (resolvedTarget != null) {
+        val filterMatched = _chartHubState.value.onlyMatchedFilter
+        val sourceTracks = detail?.tracks.orEmpty().let { list ->
+            if (filterMatched) list.filter { it.isMatchedInLibrary } else list
+        }
+        val playableQueue = sourceTracks.mapNotNull { resolvePlayableChartTrack(it) }
+        val finalQueue = if (playableQueue.any { it.id == resolvedTarget.id }) {
+            playableQueue
         } else {
-            showToast("《${chartTrack.title}》暂未入库，请点击右侧「补全」提交下载入库")
+            listOf(resolvedTarget)
+        }
+        playJellyfinTrack(
+            track = resolvedTarget,
+            contextList = finalQueue,
+            resumeIfAvailable = false
+        )
+        if (resolvedTarget.isChartPreview) {
+            showToast("正在尝试代理试听《${chartTrack.title}》· 点「补全」可入库无损版")
         }
         return
     }
 
-    val filterMatched = _chartHubState.value.onlyMatchedFilter
-    val sourceTracks = detail?.tracks.orEmpty().let { list ->
-        if (filterMatched) list.filter { it.isMatchedInLibrary } else list
+    // Fallback: if track is marked matched/DONE (or Jellyfin is configured), actively resolve via Jellyfin API
+    val jfCfg = settings.value.jellyfinConfig
+    if (!jfCfg.isConfigured) {
+        showToast(
+            if (chartTrack.isMatchedInLibrary) "请先在设置中连接 Jellyfin 服务，即可无损直连播放"
+            else "《${chartTrack.title}》暂未入库，请点击右侧「补全」提交下载入库"
+        )
+        return
     }
-    val playableQueue = sourceTracks.mapNotNull { resolvePlayableChartTrack(it) }
-    val finalQueue = if (playableQueue.any { it.id == resolvedTarget.id }) {
-        playableQueue
-    } else {
-        listOf(resolvedTarget)
+
+    if (!chartTrack.isMatchedInLibrary) {
+        showToast("《${chartTrack.title}》暂未入库，请点击右侧「补全」提交下载入库")
+        return
     }
-    playJellyfinTrack(
-        track = resolvedTarget,
-        contextList = finalQueue,
-        resumeIfAvailable = false
-    )
-    if (resolvedTarget.isChartPreview) {
-        showToast("正在尝试代理试听《${chartTrack.title}》· 点「补全」可入库无损版")
+
+    viewModelScope.launch {
+        val found = resolveTrackFromJellyfinServer(
+            title = chartTrack.title,
+            artist = chartTrack.artist,
+            album = chartTrack.album,
+            durationMs = chartTrack.durationMs,
+            coverUrl = chartTrack.coverUrl,
+            preferredItemId = chartTrack.jellyfinItemId
+        )
+        if (found != null) {
+            backfillResolvedJellyfinId(
+                trackKey = chartTrack.uniqueKey,
+                title = chartTrack.title,
+                artist = chartTrack.artist,
+                jellyfinItemId = found.id,
+                taskId = chartTrack.importTaskId
+            )
+            val filterMatched = _chartHubState.value.onlyMatchedFilter
+            val latestDetail = _chartHubState.value.selectedChart
+            val sourceTracks = latestDetail?.tracks.orEmpty().let { list ->
+                if (filterMatched) list.filter { it.isMatchedInLibrary } else list
+            }
+            val playableQueue = sourceTracks.mapNotNull { t ->
+                if (t.uniqueKey == chartTrack.uniqueKey) found else resolvePlayableChartTrack(t)
+            }
+            val finalQueue = if (playableQueue.any { it.id == found.id }) playableQueue else listOf(found)
+            playJellyfinTrack(track = found, contextList = finalQueue, resumeIfAvailable = false)
+        } else {
+            showToast("《${chartTrack.title}》刚完成入库，Jellyfin 媒体库仍在刷新索引，请稍等几秒再试或点右上角刷新")
+        }
     }
 }
 
@@ -520,6 +816,11 @@ fun KtvViewModel.playAllChartTracks(onlyMatched: Boolean = _chartHubState.value.
     }
     val playableQueue = sourceTracks.mapNotNull { resolvePlayableChartTrack(it) }
     if (playableQueue.isEmpty()) {
+        val doneWithoutId = sourceTracks.firstOrNull { it.isMatchedInLibrary && it.jellyfinItemId.isNullOrBlank() }
+        if (doneWithoutId != null && settings.value.jellyfinConfig.isConfigured) {
+            playChartTrack(doneWithoutId)
+            return
+        }
         showToast(
             if (onlyMatched) "该榜单当前暂无已入库曲目，可先点击「补全」入库"
             else "该榜单暂无可播放曲目，请先点击「补全」提交入库"
@@ -543,29 +844,70 @@ fun KtvViewModel.playAllChartTracks(onlyMatched: Boolean = _chartHubState.value.
 
 fun KtvViewModel.playCompletedImportTask(task: ChartImportTaskItem) {
     val jfCfg = settings.value.jellyfinConfig
-    val jfId = task.jellyfinItemId?.trim()
     if (!jfCfg.isConfigured) {
         showToast("请先在设置中配置 Jellyfin 服务")
         return
     }
-    if (jfId.isNullOrEmpty()) {
-        showToast("尚未获取到 Jellyfin 曲目 ID，请先点右上角刷新状态")
-        return
+    viewModelScope.launch {
+        val track = resolveTrackFromJellyfinServer(
+            title = task.title,
+            artist = task.artist,
+            album = task.album,
+            coverUrl = task.coverUrl,
+            preferredItemId = task.jellyfinItemId
+        )
+        if (track != null) {
+            backfillResolvedJellyfinId(
+                trackKey = task.trackKey,
+                title = task.title,
+                artist = task.artist,
+                jellyfinItemId = track.id,
+                taskId = task.taskId
+            )
+            playTrackFromSearch(track = track, resumeIfAvailable = false)
+            showToast("正在无损播放《${task.title}》")
+        } else {
+            showToast("未在 Jellyfin 曲库检索到《${task.title}》，媒体库可能仍在扫描中，请稍后重试")
+        }
     }
-    val track = jellyfinClient.buildDirectTrack(
-        config = jfCfg,
-        itemId = jfId,
-        title = task.title,
-        artist = task.artist,
-        album = task.album,
-        fallbackImageUrl = task.coverUrl
+}
+
+private suspend fun KtvViewModel.resolveCompletedImportAndAutoUpgrade(
+    taskId: String,
+    trackKey: String,
+    title: String,
+    artist: String,
+    album: String,
+    coverUrl: String?,
+    preferredItemId: String?,
+    maxAttempts: Int = 3
+): Boolean {
+    if (!settings.value.jellyfinConfig.isConfigured) return false
+    var resolved: JellyfinTrack? = null
+    for (attempt in 0 until maxAttempts) {
+        if (attempt > 0) delay(2_500L)
+        resolved = resolveTrackFromJellyfinServer(
+            title = title,
+            artist = artist,
+            album = album,
+            coverUrl = coverUrl,
+            preferredItemId = preferredItemId
+        )
+        if (resolved != null) break
+    }
+    if (resolved == null) return false
+    backfillResolvedJellyfinId(
+        trackKey = trackKey,
+        title = title,
+        artist = artist,
+        jellyfinItemId = resolved.id,
+        taskId = taskId
     )
-    if (track == null) {
-        showToast("构建 Jellyfin 无损流失败，请检查 Jellyfin 连接状态")
-        return
-    }
-    playJellyfinTrack(track = track, contextList = listOf(track), resumeIfAvailable = false)
-    showToast("正在无损播放《${task.title}》")
+    return upgradeCurrentOrQueuedPreviewTrack(
+        targetTitle = title,
+        targetArtist = artist,
+        losslessTrack = resolved
+    )
 }
 
 fun KtvViewModel.requestChartTrackImport(chartTrack: MusicChartTrack) {
@@ -675,15 +1017,33 @@ private fun KtvViewModel.submitChartImportInternal(
                     )
                 }
 
+                val isImmediatelyDone = result.alreadyInLibrary || result.status == ChartImportStatus.DONE
+                val autoSwitched = if (isImmediatelyDone) {
+                    resolveCompletedImportAndAutoUpgrade(
+                        taskId = resolvedTaskId,
+                        trackKey = trackKey,
+                        title = title,
+                        artist = artist,
+                        album = album,
+                        coverUrl = coverUrl,
+                        preferredItemId = result.jellyfinItemId,
+                        maxAttempts = 1
+                    )
+                } else {
+                    false
+                }
+
                 val toastText = when {
-                    result.alreadyInLibrary || result.status == ChartImportStatus.DONE ->
+                    autoSwitched ->
+                        "《$title》已在曲库中，已自动切换为无损音源"
+                    isImmediatelyDone ->
                         "《$title》已在曲库中，现在可直接无损播放"
                     result.status == ChartImportStatus.NEEDS_REVIEW ->
                         result.message.ifBlank { "《$title》需人工审核确认（已记录到补全进度）" }
                     result.status == ChartImportStatus.FAILED ->
                         "《$title》补全失败：${result.errorMessage.ifBlank { result.message }}"
                     else ->
-                        result.message.ifBlank { "已提交《$title》补全任务，可在「补全进度」查看实时阶段" }
+                        result.message.ifBlank { "已提交《$title》补全任务，入库完成后若正在试听将自动切无损" }
                 }
                 showToast(toastText)
 
@@ -751,7 +1111,21 @@ fun KtvViewModel.refreshAllChartImportTasks(silentIfEmpty: Boolean = false) {
             val poll = chartBridgeClient.pollImportTask(cfg, task.taskId).getOrNull() ?: return@forEach
             updatedCount++
             applyPollResultToState(task.taskId, task.trackKey, task.title, task.artist, poll)
-            if (poll.status.isInFlight && !chartImportPollJobs.containsKey(task.taskId)) {
+            if (poll.status == ChartImportStatus.DONE) {
+                val switched = resolveCompletedImportAndAutoUpgrade(
+                    taskId = task.taskId,
+                    trackKey = task.trackKey,
+                    title = task.title,
+                    artist = task.artist,
+                    album = task.album,
+                    coverUrl = task.coverUrl,
+                    preferredItemId = poll.jellyfinItemId ?: task.jellyfinItemId,
+                    maxAttempts = 2
+                )
+                if (switched) {
+                    showToast("《${task.title}》补全完成，已自动切换为无损音源")
+                }
+            } else if (poll.status.isInFlight && !chartImportPollJobs.containsKey(task.taskId)) {
                 startPollingChartImportTask(cfg, task.taskId, task.trackKey, task.title)
             }
         }
@@ -798,7 +1172,21 @@ private fun KtvViewModel.startPollingChartImportTask(
                 )
                 when (poll.status) {
                     ChartImportStatus.DONE -> {
-                        showToast("《$trackTitle》补全入库完成，已解锁无损播放")
+                        val effectiveTitle = taskRef?.title ?: trackTitle
+                        val switched = resolveCompletedImportAndAutoUpgrade(
+                            taskId = taskId,
+                            trackKey = trackKey,
+                            title = effectiveTitle,
+                            artist = taskRef?.artist.orEmpty(),
+                            album = taskRef?.album.orEmpty(),
+                            coverUrl = taskRef?.coverUrl,
+                            preferredItemId = poll.jellyfinItemId ?: taskRef?.jellyfinItemId,
+                            maxAttempts = 3
+                        )
+                        showToast(
+                            if (switched) "《$effectiveTitle》补全完成，已自动切换为无损音源"
+                            else "《$effectiveTitle》补全入库完成，已解锁无损播放"
+                        )
                         return@launch
                     }
                     ChartImportStatus.NEEDS_REVIEW -> {

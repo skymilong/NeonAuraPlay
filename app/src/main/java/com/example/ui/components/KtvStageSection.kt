@@ -32,17 +32,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicVideo
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode2
-import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.RepeatOne
@@ -54,6 +53,8 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -148,14 +149,16 @@ fun DockedMiniPlayerBar(
     musicPlayMode: MusicPlayMode,
     voiceStatus: VoiceUiStatus,
     isWideScreen: Boolean,
+    queueCount: Int = 0,
     onTogglePlayPause: () -> Unit,
     onSkipPreviousOrReplay: () -> Unit,
     onSkipNext: () -> Unit,
     onToggleVocalOrPlayMode: () -> Unit,
     onEnterFullscreen: () -> Unit,
-    onOpenQr: () -> Unit,
-    onVoiceClick: () -> Unit,
-    onOpenAiConsole: () -> Unit,
+    onOpenQueue: () -> Unit = {},
+    onOpenQr: () -> Unit = {},
+    onVoiceClick: () -> Unit = {},
+    onOpenAiConsole: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isVideoCinema = appMode == AppMode.VIDEO && videoSubMode == VideoSubMode.CINEMA
@@ -231,13 +234,15 @@ fun DockedMiniPlayerBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Left: Clickable Thumbnail + Track Info -> Enter Fullscreen Stage
+            // Left: Clickable Thumbnail + Track Info -> Enter Fullscreen Stage (whole bar left area)
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .clip(RoundedCornerShape(10.dp))
                     .clickable(onClick = onEnterFullscreen)
-                    .padding(vertical = 2.dp),
+                    .padding(vertical = 3.dp)
+                    .testTag("mini_player_open_fullscreen_area")
+                    .aiControllable("stage_fullscreen", if (appMode == AppMode.MUSIC) "展开播放详情页" else "进入全屏播放", AiNodeType.BUTTON, "STAGE", onClick = onEnterFullscreen),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (appMode == AppMode.MUSIC) {
@@ -375,22 +380,8 @@ fun DockedMiniPlayerBar(
                 }
             }
 
-            // Right Actions: Fullscreen Stage, QR (KTV wide), Subtle AI Voice Mic
+            // Right Actions: Playback Queue Sheet button (replaces standalone Queue tab; Fullscreen & Voice buttons removed)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onEnterFullscreen,
-                    modifier = Modifier
-                        .testTag("mini_fullscreen_btn")
-                        .aiControllable("stage_fullscreen", if (appMode == AppMode.MUSIC) "展开播放详情页" else "进入全屏播放", AiNodeType.BUTTON, "STAGE", onClick = onEnterFullscreen)
-                ) {
-                    Icon(
-                        Icons.Default.Fullscreen,
-                        contentDescription = if (appMode == AppMode.MUSIC) "展开播放页" else "全屏播放",
-                        tint = TextPrimary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-
                 if (isWideScreen && isVideoKtv) {
                     IconButton(onClick = onOpenQr, modifier = Modifier.testTag("mini_qr_btn")) {
                         Icon(Icons.Default.QrCode2, contentDescription = "扫码点歌", tint = TextSecondary, modifier = Modifier.size(20.dp))
@@ -398,33 +389,35 @@ fun DockedMiniPlayerBar(
                 }
 
                 IconButton(
-                    onClick = onVoiceClick,
-                    modifier = Modifier.testTag("floating_voice_orb")
+                    onClick = onOpenQueue,
+                    modifier = Modifier
+                        .testTag("mini_queue_btn")
+                        .aiControllable("stage_open_queue", "打开当前播放列表", AiNodeType.BUTTON, "STAGE", onClick = onOpenQueue)
                 ) {
-                    Icon(
-                        imageVector = if (voiceActive) Icons.Default.GraphicEq else Icons.Default.Mic,
-                        contentDescription = "AI 语音控制",
-                        tint = when {
-                            voiceActive -> NeonMagenta
-                            voiceStatus.state == VoiceEngineState.STANDBY_WAKE -> EmeraldReady
-                            else -> TextSecondary
-                        },
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-
-                if (isWideScreen) {
-                    Surface(
-                        onClick = onOpenAiConsole,
-                        shape = RoundedCornerShape(8.dp),
-                        color = ObsidianSurfaceElevated,
-                        modifier = Modifier.testTag("voice_orb_console_pill")
-                    ) {
-                        Text(
-                            text = if (voiceActive) "监听中" else if (appMode == AppMode.MUSIC) "AI 助手" else "AI/日志",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (voiceActive) NeonMagenta else TextSecondary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                    if (queueCount > 0) {
+                        BadgedBox(
+                            badge = {
+                                Badge(
+                                    containerColor = accentColor,
+                                    contentColor = tokens.onAccent
+                                ) {
+                                    Text(if (queueCount > 99) "99+" else "$queueCount")
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                                contentDescription = "当前播放列表",
+                                tint = TextPrimary,
+                                modifier = Modifier.size(23.dp)
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                            contentDescription = "当前播放列表",
+                            tint = TextSecondary,
+                            modifier = Modifier.size(23.dp)
                         )
                     }
                 }
@@ -715,7 +708,7 @@ fun KtvFullscreenStage(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                Icon(Icons.Default.QueueMusic, contentDescription = "已点抽屉", tint = Color.White, modifier = Modifier.size(18.dp))
+                                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "已点抽屉", tint = Color.White, modifier = Modifier.size(18.dp))
                                 Text("已点 (${activeQueue.size})", style = MaterialTheme.typography.labelLarge, color = Color.White)
                             }
                         }

@@ -213,4 +213,100 @@ class ChartBridgeClientTest {
         assertEquals("http://192.168.1.100:5290", restored.settings.chartBridgeConfig.baseUrl)
         assertEquals("我的精选榜单", restored.settings.chartBridgeConfig.serviceName)
     }
+
+    @Test
+    fun chartTrackMatchHelper_resolvesCompletedTrackByTitleAndArtist() {
+        val candidates = listOf(
+            com.example.data.model.JellyfinTrack(
+                id = "jf-wrong-artist",
+                title = "我还想她",
+                artist = "翻唱歌手",
+                album = "翻唱合集",
+                streamUrl = "http://jf/audio/1"
+            ),
+            com.example.data.model.JellyfinTrack(
+                id = "jf-jj-lin-100",
+                title = "我还想她",
+                artist = "林俊杰",
+                album = "JJ陆",
+                streamUrl = "http://jf/audio/2"
+            )
+        )
+        val matched = com.example.viewmodel.ChartTrackMatchHelper.findBestJellyfinMatch(
+            targetTitle = "我还想她",
+            targetArtist = "林俊杰",
+            candidates = candidates
+        )
+        assertEquals("jf-jj-lin-100", matched?.id)
+    }
+
+    @Test
+    fun musicQueueOperations_searchInsertAndPlay_preservesExistingQueueAndDeduplicates() {
+        val a = com.example.data.model.JellyfinTrack(id = "a", title = "晴天", artist = "周杰伦", album = "叶惠美", streamUrl = "http://jf/a")
+        val b = com.example.data.model.JellyfinTrack(id = "b", title = "兰亭序", artist = "周杰伦", album = "魔杰座", streamUrl = "http://jf/b")
+        val c = com.example.data.model.JellyfinTrack(id = "c", title = "七里香", artist = "周杰伦", album = "七里香", streamUrl = "http://jf/c")
+        val searched = com.example.data.model.JellyfinTrack(id = "x", title = "我还想她", artist = "林俊杰", album = "JJ陆", streamUrl = "http://jf/x")
+
+        // Currently playing B (index 1): inserting searched track X places it at index 2 and preserves A, B, C
+        val (queue1, idx1) = com.example.viewmodel.MusicQueueOperations.insertAndPlay(
+            queue = listOf(a, b, c),
+            currentIndex = 1,
+            track = searched
+        )
+        assertEquals(listOf("a", "b", "x", "c"), queue1.map { it.id })
+        assertEquals(2, idx1)
+
+        // Searching an already-queued track A jumps directly to index 0 without duplicating
+        val (queue2, idx2) = com.example.viewmodel.MusicQueueOperations.insertAndPlay(
+            queue = queue1,
+            currentIndex = idx1,
+            track = a
+        )
+        assertEquals(listOf("a", "b", "x", "c"), queue2.map { it.id })
+        assertEquals(0, idx2)
+
+        // Play-next moves C right after current track A (index 0 -> inserted at index 1)
+        val (queue3, idx3) = com.example.viewmodel.MusicQueueOperations.insertNextUp(
+            queue = queue2,
+            currentIndex = idx2,
+            track = c
+        )
+        assertEquals(listOf("a", "c", "b", "x"), queue3.map { it.id })
+        assertEquals(0, idx3)
+    }
+
+    @Test
+    fun musicQueueOperations_previewToLosslessUpgrade_replacesActivePreviewInPlace() {
+        val preview = com.example.data.model.JellyfinTrack(
+            id = "chart_preview:4_雨爱_杨丞琳",
+            title = "雨爱",
+            artist = "杨丞琳",
+            album = "Rainie & Love",
+            itemType = "ChartPreview",
+            streamUrl = "http://bridge/stream"
+        )
+        val other = com.example.data.model.JellyfinTrack(id = "jf-other", title = "晴天", artist = "周杰伦", album = "叶惠美", streamUrl = "http://jf/other")
+        val lossless = com.example.data.model.JellyfinTrack(
+            id = "jf-lossless-yuai",
+            title = "雨爱",
+            artist = "杨丞琳",
+            album = "Rainie & Love",
+            itemType = "Audio",
+            container = "flac",
+            streamUrl = "http://jf/lossless"
+        )
+
+        val key = com.example.data.model.MediaFileParser.normalizeSongKey("雨爱", "杨丞琳")
+        val result = com.example.viewmodel.MusicQueueOperations.replaceMatchingPreviewInQueue(
+            queue = listOf(other, preview),
+            currentIndex = 1,
+            targetSongKey = key,
+            losslessTrack = lossless
+        )
+        assertTrue(result.replacedAny)
+        assertTrue(result.replacedCurrent)
+        assertEquals(1, result.currentIndex)
+        assertEquals("jf-lossless-yuai", result.queue[1].id)
+        assertFalse(result.queue[1].isChartPreview)
+    }
 }

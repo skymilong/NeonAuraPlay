@@ -3372,16 +3372,123 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Mainstream player single-track search playback (NetEase / QQ Music / Apple Music style):
+     * Does NOT wipe the user's current playback queue.
+     * - If the track is already in the queue, jumps directly to it and plays immediately.
+     * - Otherwise inserts it right after the currently playing track and plays immediately.
+     */
+    fun playTrackFromSearch(
+        track: JellyfinTrack,
+        resumeIfAvailable: Boolean = false
+    ) {
+        audiobookQueueBuildJob?.cancel()
+        activeAudiobookQueueWindow = null
+        viewModelScope.launch {
+            if (settings.value.appMode != AppMode.MUSIC) {
+                settingsStore.updateAppMode(AppMode.MUSIC)
+            }
+            val curState = _musicState.value
+            val (nextQueue, targetIdx) = MusicQueueOperations.insertAndPlay(
+                queue = curState.queue,
+                currentIndex = curState.currentIndex,
+                track = track
+            )
+            _musicState.value = curState.copy(
+                queue = nextQueue,
+                currentIndex = targetIdx,
+                currentLyrics = emptyList()
+            )
+            startPlayingMusicTrackAt(targetIdx, resumeIfAvailable = resumeIfAvailable)
+        }
+    }
+
+    /**
+     * Mainstream "Play Next" (下一首播放) action:
+     * - If queue is empty, starts playing immediately.
+     * - If already playing, notifies without duplicating.
+     * - Otherwise inserts (or moves) right after the currently playing track.
+     */
     fun addTrackToMusicQueue(track: JellyfinTrack) {
-        val currentQueue = _musicState.value.queue
+        val curState = _musicState.value
+        val currentQueue = curState.queue
         if (currentQueue.isEmpty()) {
-            playJellyfinTrack(track, listOf(track))
+            playJellyfinTrack(track, listOf(track), resumeIfAvailable = false)
             return
         }
-        val nextQueue = currentQueue + track
-        _musicState.value = _musicState.value.copy(queue = nextQueue)
+        val curIdx = curState.currentIndex
+        if (curIdx in currentQueue.indices && currentQueue[curIdx].id == track.id) {
+            showToast("《${track.title}》正在播放中")
+            return
+        }
+        val alreadyQueued = currentQueue.any { it.id == track.id }
+        val (nextQueue, nextCurIdx) = MusicQueueOperations.insertNextUp(
+            queue = currentQueue,
+            currentIndex = curIdx,
+            track = track
+        )
+        _musicState.value = curState.copy(
+            queue = nextQueue,
+            currentIndex = nextCurIdx
+        )
         schedulePersistSession(immediate = false)
-        showToast("已加入播放列表：《${track.title}》")
+        showToast(
+            if (alreadyQueued) "已移至下一首播放：《${track.title}》"
+            else "已添加到下一首播放：《${track.title}》"
+        )
+    }
+
+    /**
+     * Seamlessly upgrades any matching chart preview track in the current playback queue
+     * to the newly imported Jellyfin lossless track.
+     *
+     * Returns `true` if the active (currently playing or loaded) preview track was switched
+     * live to the lossless source.
+     */
+    internal fun upgradeCurrentOrQueuedPreviewTrack(
+        targetTitle: String,
+        targetArtist: String,
+        losslessTrack: JellyfinTrack
+    ): Boolean {
+        val curState = _musicState.value
+        if (curState.queue.isEmpty()) return false
+        val targetNorm = MediaFileParser.normalizeSongKey(targetTitle, targetArtist)
+        if (targetNorm.isBlank()) return false
+
+        val result = MusicQueueOperations.replaceMatchingPreviewInQueue(
+            queue = curState.queue,
+            currentIndex = curState.currentIndex,
+            targetSongKey = targetNorm,
+            losslessTrack = losslessTrack
+        )
+        if (!result.replacedAny) return false
+
+        if (result.replacedCurrent && settings.value.appMode == AppMode.MUSIC) {
+            val pState = playerController.state.value
+            val livePos = pState.positionMs
+            val liveDur = pState.durationMs
+            val keepPosition = pState.isPlaying &&
+                livePos > 3_000L &&
+                (liveDur <= 0L || livePos < liveDur - 6_000L)
+            _musicState.value = curState.copy(
+                queue = result.queue,
+                currentIndex = result.currentIndex,
+                currentLyrics = emptyList()
+            )
+            startPlayingMusicTrackAt(
+                index = result.currentIndex,
+                resumeIfAvailable = false,
+                explicitResumePositionMs = if (keepPosition) livePos else null
+            )
+            return true
+        }
+
+        _musicState.value = curState.copy(
+            queue = result.queue,
+            currentIndex = result.currentIndex
+        )
+        schedulePersistSession(immediate = false)
+        return false
     }
 
     fun playMusicQueueIndex(index: Int) {

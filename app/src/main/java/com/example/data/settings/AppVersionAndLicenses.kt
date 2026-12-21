@@ -137,6 +137,17 @@ object AppVersionCatalog {
     fun buildHistory(currentVersionName: String = BuildConfig.VERSION_NAME): List<AppReleaseEntry> = listOf(
         AppReleaseEntry(
             versionName = "v$currentVersionName",
+            title = "经典左侧抽屉交互、播放条队列弹窗、试听补全自动切无损与搜索插播逻辑",
+            highlights = listOf(
+                "【新特性】试听榜单歌曲时点击「补全」，后台入库完成后自动定位无损音源并无缝切换续播，同步替换队列里的试听项",
+                "【新特性】搜索单曲点击播放升级为主流播放器逻辑：不再清空原播放列表，改为插入当前歌曲后立即播放（已在队列则直接跳转）；加入队列升级为「下一首播放」",
+                "【新特性】底部迷你播放条精简清爽：移除多余全屏与语音按钮（点播放条直接进全屏），新增右侧「播放列表」按钮一键弹出当前队列面板",
+                "【新特性】采用经典安卓左侧滑出抽屉（左边缘滑出或点左上角菜单打开），收纳定时关闭/倍速、媒体库切换、补全进度、日夜模式与应用设置；AI 助手移至右上角快捷入口",
+                "【修复】修复榜单曲目补全完成显示「无损」但服务端暂未返回曲目 ID 时点击播放误报未入库的问题"
+            )
+        ),
+        AppReleaseEntry(
+            versionName = "v1.0.9",
             title = "可选榜单扩展服务（music-bridge）、独立补全进度页与发现页重排",
             highlights = listOf(
                 "【新特性】设置页新增可选「榜单扩展服务 (music-bridge)」配置（未配置时完全隐藏），支持可选 Bearer Token 鉴权、?refresh=1 强制刷新、连通验证与加密配置备份同步",

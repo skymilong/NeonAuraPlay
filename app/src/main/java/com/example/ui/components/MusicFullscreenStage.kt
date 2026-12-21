@@ -321,17 +321,8 @@ fun MusicFullscreenStage(
                     )
                 }
 
-                IconButton(
-                    onClick = onVoiceClick,
-                    modifier = Modifier.testTag("music_stage_voice_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Mic,
-                        contentDescription = "语音控制",
-                        tint = VinylTextSecondary,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
+                // Voice mic temporarily hidden; balanced 48dp spacer keeps title centered
+                Spacer(Modifier.size(48.dp))
             }
 
             // Shared 5-Icon Light-Glass Utility Deck

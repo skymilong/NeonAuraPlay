@@ -191,6 +191,44 @@ class JellyfinApiClient {
         )
     }
 
+    /**
+     * Suspend variant of [buildDirectTrack] that resolves credentials via [ensureResolved]
+     * if [config.apiKey] is empty (e.g. username/password login not yet hydrated).
+     */
+    suspend fun buildDirectTrackResolved(
+        config: JellyfinConfig,
+        itemId: String,
+        title: String,
+        artist: String,
+        album: String = "",
+        durationMs: Long = 0L,
+        fallbackImageUrl: String? = null,
+        isFavorite: Boolean = false
+    ): JellyfinTrack? = withContext(Dispatchers.IO) {
+        buildDirectTrack(
+            config = config,
+            itemId = itemId,
+            title = title,
+            artist = artist,
+            album = album,
+            durationMs = durationMs,
+            fallbackImageUrl = fallbackImageUrl,
+            isFavorite = isFavorite
+        ) ?: runCatching {
+            val resolved = ensureResolved(config)
+            buildDirectTrack(
+                config = resolved,
+                itemId = itemId,
+                title = title,
+                artist = artist,
+                album = album,
+                durationMs = durationMs,
+                fallbackImageUrl = fallbackImageUrl,
+                isFavorite = isFavorite
+            )
+        }.getOrNull()
+    }
+
     private fun authedGet(url: String, token: String): Request = Request.Builder()
         .url(url)
         .applyJellyfinAuth(token)

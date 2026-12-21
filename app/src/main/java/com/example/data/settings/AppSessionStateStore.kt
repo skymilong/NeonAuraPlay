@@ -54,7 +54,7 @@ object AppSessionStateStore {
             val root = JSONObject(rawJson)
             val tabName = root.optString("selectedTab", AppTab.DISCOVER.name)
             val selectedTab = AppTab.entries.firstOrNull { it.name == tabName }
-                ?.takeUnless { it == AppTab.AI_AGENT }
+                ?.takeUnless { it == AppTab.AI_AGENT || it == AppTab.QUEUE }
                 ?: AppTab.DISCOVER
 
             val sectionName = root.optString("musicLibrarySection", "ALBUMS").ifBlank { "ALBUMS" }

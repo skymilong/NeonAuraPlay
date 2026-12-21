@@ -304,7 +304,7 @@ data class ChartImportTaskItem(
     val updatedAtMs: Long = System.currentTimeMillis()
 ) {
     val canPlayLossless: Boolean
-        get() = status == ChartImportStatus.DONE && !jellyfinItemId.isNullOrBlank()
+        get() = status == ChartImportStatus.DONE
 }
 
 data class ChartHubUiState(

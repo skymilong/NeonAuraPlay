@@ -42,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
 import androidx.compose.material.icons.automirrored.filled.MenuOpen
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DarkMode
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Menu
@@ -57,17 +59,18 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.QrCode2
-import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -76,6 +79,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -83,6 +87,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -115,6 +120,7 @@ import com.example.data.model.VideoSourceTab
 import com.example.data.model.VideoSubMode
 import com.example.player.MusicPlaybackService
 import com.example.ui.components.AddToPlaylistDialog
+import com.example.ui.components.AppNavigationDrawerSheet
 import com.example.ui.components.AppUpdatePromptDialog
 import com.example.ui.components.CreatePlaylistDialog
 import com.example.ui.components.DockedMiniPlayerBar
@@ -122,6 +128,7 @@ import com.example.ui.components.LanQrDialog
 import com.example.ui.components.LibraryPickerDialog
 import com.example.ui.components.MusicFullscreenStage
 import com.example.ui.components.MusicTimerAndSpeedDialog
+import com.example.ui.components.PlaybackQueueBottomSheet
 import com.example.ui.components.SubtitleMountDialog
 import com.example.ui.components.VideoFullscreenStage
 import com.example.ui.components.VideoSubModeTogglePill
@@ -208,6 +215,7 @@ import com.example.viewmodel.updateLocalVideoSearchQuery
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private val _remoteVoiceBargeInEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
@@ -389,8 +397,18 @@ private fun NeonKtvAppContent(
     var showMusicTimerDialog by remember { mutableStateOf(false) }
     var showLibraryPickerDialog by remember { mutableStateOf(false) }
     var showSearchScreen by remember { mutableStateOf(false) }
+    var showPlaybackQueueSheet by remember { mutableStateOf(false) }
+    var lastPrimaryTab by remember { mutableStateOf(AppTab.DISCOVER) }
+    val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
+    val drawerScope = rememberCoroutineScope()
     val searchHistory = remember(settings.searchHistoryJson) {
         SearchHistoryCodec.decode(settings.searchHistoryJson)
+    }
+
+    LaunchedEffect(selectedTab) {
+        if (selectedTab != AppTab.SETTINGS && selectedTab != AppTab.AI_AGENT && selectedTab != AppTab.QUEUE) {
+            lastPrimaryTab = selectedTab
+        }
     }
 
     var hasAudioPermission by remember {
@@ -420,16 +438,21 @@ private fun NeonKtvAppContent(
     }
 
     BackHandler(
-        enabled = showSearchScreen ||
+        enabled = drawerState.isOpen ||
+            showPlaybackQueueSheet ||
+            showSearchScreen ||
             isStageFullscreen ||
             (selectedTab == AppTab.DISCOVER && (chartHubState.showImportTasksScreen || chartHubState.selectedChart != null)) ||
             selectedTab != AppTab.DISCOVER
     ) {
         when {
+            drawerState.isOpen -> drawerScope.launch { drawerState.close() }
+            showPlaybackQueueSheet -> showPlaybackQueueSheet = false
             showSearchScreen -> showSearchScreen = false
             isStageFullscreen -> viewModel.setStageFullscreen(false)
             selectedTab == AppTab.DISCOVER && chartHubState.showImportTasksScreen -> viewModel.closeChartImportTasksScreen()
             selectedTab == AppTab.DISCOVER && chartHubState.selectedChart != null -> viewModel.closeMusicChart()
+            selectedTab == AppTab.SETTINGS || selectedTab == AppTab.AI_AGENT -> viewModel.selectTab(lastPrimaryTab)
             else -> viewModel.selectTab(AppTab.DISCOVER)
         }
     }
@@ -499,19 +522,28 @@ private fun NeonKtvAppContent(
         else -> "NeonAuraPlay"
     }
     val hasActiveMusicTimer = musicState.sleepTimerRemainingSec > 0 || settings.musicPlaybackSchedule.hasActiveRule
-    // Primary mode-exclusive navigation tabs ONLY (Settings is accessed from top bar / sidebar)
+    val musicTimerSummary = when {
+        musicState.sleepTimerRemainingSec > 0 -> {
+            val mins = (musicState.sleepTimerRemainingSec + 59) / 60
+            "睡眠定时剩余约 $mins 分钟"
+        }
+        settings.musicPlaybackSchedule.hasActiveRule -> "定时计划已开启：${settings.musicPlaybackSchedule.shortBadgeLabel()}"
+        kotlin.math.abs(musicState.playbackSpeed - 1.0f) > 0.02f -> "当前倍速 ${String.format("%.2gx", musicState.playbackSpeed)}"
+        else -> ""
+    }
+    // Primary mode-exclusive navigation tabs (Queue lives on Mini Player Bar; AI lives in top-right; Settings/Timer in left drawer)
     val wideSidebarTabs = remember(appMode, videoSubMode) {
         when {
-            appMode == AppMode.MUSIC -> listOf(AppTab.DISCOVER, AppTab.MUSIC_LIBRARY, AppTab.QUEUE, AppTab.AI_AGENT)
-            videoSubMode == VideoSubMode.KTV -> listOf(AppTab.DISCOVER, AppTab.QUEUE, AppTab.SINGERS, AppTab.CACHE, AppTab.AI_AGENT)
-            else -> listOf(AppTab.DISCOVER, AppTab.QUEUE, AppTab.CACHE, AppTab.AI_AGENT)
+            appMode == AppMode.MUSIC -> listOf(AppTab.DISCOVER, AppTab.MUSIC_LIBRARY, AppTab.AI_AGENT)
+            videoSubMode == VideoSubMode.KTV -> listOf(AppTab.DISCOVER, AppTab.SINGERS, AppTab.CACHE, AppTab.AI_AGENT)
+            else -> listOf(AppTab.DISCOVER, AppTab.CACHE, AppTab.AI_AGENT)
         }
     }
     val compactBottomTabs = remember(appMode, videoSubMode) {
         when {
-            appMode == AppMode.MUSIC -> listOf(AppTab.DISCOVER, AppTab.MUSIC_LIBRARY, AppTab.QUEUE, AppTab.AI_AGENT)
-            videoSubMode == VideoSubMode.KTV -> listOf(AppTab.DISCOVER, AppTab.QUEUE, AppTab.SINGERS, AppTab.CACHE)
-            else -> listOf(AppTab.DISCOVER, AppTab.QUEUE, AppTab.CACHE, AppTab.AI_AGENT)
+            appMode == AppMode.MUSIC -> listOf(AppTab.DISCOVER, AppTab.MUSIC_LIBRARY)
+            videoSubMode == VideoSubMode.KTV -> listOf(AppTab.DISCOVER, AppTab.SINGERS, AppTab.CACHE)
+            else -> listOf(AppTab.DISCOVER, AppTab.CACHE)
         }
     }
     val queueBadgeCount = when {
@@ -989,6 +1021,7 @@ private fun NeonKtvAppContent(
                             musicPlayMode = musicState.playMode,
                             voiceStatus = voiceStatus,
                             isWideScreen = isWideLayout,
+                            queueCount = queueBadgeCount,
                             onTogglePlayPause = { viewModel.toggleMusicOrActivePlayPause() },
                             onSkipPreviousOrReplay = {
                                 when {
@@ -1009,6 +1042,7 @@ private fun NeonKtvAppContent(
                                 else viewModel.showToast(viewModel.playerController.toggleVocalAccompaniment())
                             },
                             onEnterFullscreen = { viewModel.setStageFullscreen(true) },
+                            onOpenQueue = { showPlaybackQueueSheet = true },
                             onOpenQr = { viewModel.setShowLanQrDialog(true) },
                             onVoiceClick = triggerVoiceInput,
                             onOpenAiConsole = { viewModel.selectTab(AppTab.AI_AGENT) }
@@ -1016,13 +1050,17 @@ private fun NeonKtvAppContent(
                     }
 
                     val isSettingsOpen = selectedTab == AppTab.SETTINGS
+                    val isAiOpen = selectedTab == AppTab.AI_AGENT
+                    val isChartSubPageOpen = appMode == AppMode.MUSIC &&
+                        selectedTab == AppTab.DISCOVER &&
+                        (chartHubState.showImportTasksScreen || chartHubState.selectedChart != null)
                     val isAudiobookDetailOpen = appMode == AppMode.MUSIC &&
                         selectedTab == AppTab.MUSIC_LIBRARY &&
                         audiobookDetailState.album != null
                     val isMusicCollectionDetailOpen = appMode == AppMode.MUSIC &&
                         selectedTab == AppTab.MUSIC_LIBRARY &&
                         (musicState.selectedAlbum != null || musicState.selectedPlaylist != null || musicState.selectedArtist != null)
-                    val showMiniPlayerBar = selectedTab != AppTab.AI_AGENT &&
+                    val showMiniPlayerBar = !isAiOpen &&
                         !isSettingsOpen &&
                         !isAudiobookDetailOpen
 
@@ -1048,147 +1086,208 @@ private fun NeonKtvAppContent(
                         else -> discoverState.searchQuery
                     }
 
-                    Scaffold(
-                        containerColor = Color.Transparent,
-                        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                        snackbarHost = { SnackbarHost(snackbarHostState) },
-                        bottomBar = {
-                            if (!isWideLayout && !isSettingsOpen && !isAudiobookDetailOpen) {
-                                Column(modifier = Modifier.navigationBarsPadding()) {
-                                    if (showMiniPlayerBar) {
-                                        dockedMiniPlayer()
+                    val mainScaffold: @Composable () -> Unit = {
+                        Scaffold(
+                            containerColor = Color.Transparent,
+                            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+                            snackbarHost = { SnackbarHost(snackbarHostState) },
+                            bottomBar = {
+                                if (!isWideLayout && !isSettingsOpen && !isAiOpen && !isAudiobookDetailOpen) {
+                                    Column(modifier = Modifier.navigationBarsPadding()) {
+                                        if (showMiniPlayerBar) {
+                                            dockedMiniPlayer()
+                                        }
+                                        PlanBBottomNavBar(
+                                            appMode = appMode,
+                                            videoSubMode = videoSubMode,
+                                            tabs = compactBottomTabs,
+                                            selectedTab = selectedTab,
+                                            queueCount = queueBadgeCount,
+                                            onSelectTab = { viewModel.selectTab(it) }
+                                        )
                                     }
-                                    PlanBBottomNavBar(
-                                        appMode = appMode,
-                                        videoSubMode = videoSubMode,
-                                        tabs = compactBottomTabs,
-                                        selectedTab = selectedTab,
-                                        queueCount = queueBadgeCount,
-                                        onSelectTab = { viewModel.selectTab(it) }
-                                    )
                                 }
                             }
-                        }
-                    ) { innerPadding ->
-                        if (isWideLayout) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(innerPadding)
-                                    .testTag("hd_split_layout")
-                            ) {
-                                Row(modifier = Modifier.fillMaxSize()) {
-                                    if (settings.sidebarDisplayMode != SidebarDisplayMode.HIDDEN) {
-                                        PlanBSidebarNav(
+                        ) { innerPadding ->
+                            if (isWideLayout) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(innerPadding)
+                                        .testTag("hd_split_layout")
+                                ) {
+                                    Row(modifier = Modifier.fillMaxSize()) {
+                                        if (settings.sidebarDisplayMode != SidebarDisplayMode.HIDDEN) {
+                                            PlanBSidebarNav(
+                                                brandTitle = brandTitle,
+                                                appMode = appMode,
+                                                videoSubMode = videoSubMode,
+                                                sidebarMode = settings.sidebarDisplayMode,
+                                                isDark = tokens.isDark,
+                                                compactHeight = isCompactHeight,
+                                                tabs = wideSidebarTabs,
+                                                selectedTab = selectedTab,
+                                                queueCount = queueBadgeCount,
+                                                lanRunning = lanStatus.isRunning,
+                                                guestCount = lanStatus.activeGuestCount,
+                                                hasActiveMusicTimer = hasActiveMusicTimer,
+                                                showLibraryPicker = showLibraryPickerAction,
+                                                activeLibraryLabel = activeLibraryLabel,
+                                                hasActiveSearch = activeSearchQuery.isNotBlank(),
+                                                onSelectTab = { viewModel.selectTab(it) },
+                                                onSwitchVideoSubMode = { viewModel.switchVideoSubMode(it) },
+                                                onCycleSidebarMode = { viewModel.cycleSidebarDisplayMode() },
+                                                onOpenSearch = { showSearchScreen = true },
+                                                onOpenLibraryPicker = { showLibraryPickerDialog = true },
+                                                onOpenQr = { viewModel.setShowLanQrDialog(true) },
+                                                onOpenMusicTimer = { showMusicTimerDialog = true },
+                                                onToggleDayNight = { viewModel.toggleLightDarkQuick() },
+                                                onOpenSettings = { viewModel.selectTab(AppTab.SETTINGS) }
+                                            )
+                                        }
+
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxHeight()
+                                                .statusBarsPadding()
+                                                .navigationBarsPadding()
+                                                .displayCutoutPadding()
+                                        ) {
+                                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                                activeTabContent(Modifier.fillMaxSize())
+                                                if (settings.sidebarDisplayMode == SidebarDisplayMode.HIDDEN) {
+                                                    Surface(
+                                                        shape = CircleShape,
+                                                        color = ObsidianSurface.copy(alpha = 0.92f),
+                                                        modifier = Modifier
+                                                            .align(Alignment.TopStart)
+                                                            .padding(start = 10.dp, top = 6.dp)
+                                                            .border(1.dp, ObsidianBorder, CircleShape)
+                                                    ) {
+                                                        IconButton(
+                                                            onClick = { viewModel.setSidebarDisplayMode(SidebarDisplayMode.EXPANDED) },
+                                                            modifier = Modifier.testTag("sidebar_expand_btn")
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Menu,
+                                                                contentDescription = "展开左侧导航菜单",
+                                                                tint = TextPrimary
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            if (showMiniPlayerBar) {
+                                                dockedMiniPlayer()
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .statusBarsPadding()
+                                        .then(if (isSettingsOpen || isAiOpen || isAudiobookDetailOpen) Modifier.navigationBarsPadding() else Modifier)
+                                        .padding(innerPadding)
+                                ) {
+                                    when {
+                                        isSettingsOpen -> SettingsTopHeaderBar(
+                                            appMode = appMode,
+                                            videoSubMode = videoSubMode,
+                                            onBack = { viewModel.selectTab(lastPrimaryTab) }
+                                        )
+                                        isAiOpen -> AiTopHeaderBar(
+                                            onBack = { viewModel.selectTab(lastPrimaryTab) }
+                                        )
+                                        !isAudiobookDetailOpen && !isMusicCollectionDetailOpen -> PlanBCompactTopBar(
                                             brandTitle = brandTitle,
                                             appMode = appMode,
                                             videoSubMode = videoSubMode,
-                                            sidebarMode = settings.sidebarDisplayMode,
-                                            isDark = tokens.isDark,
-                                            compactHeight = isCompactHeight,
-                                            tabs = wideSidebarTabs,
-                                            selectedTab = selectedTab,
-                                            queueCount = queueBadgeCount,
+                                            isAiSelected = isAiOpen,
                                             lanRunning = lanStatus.isRunning,
-                                            guestCount = lanStatus.activeGuestCount,
                                             hasActiveMusicTimer = hasActiveMusicTimer,
                                             showLibraryPicker = showLibraryPickerAction,
                                             activeLibraryLabel = activeLibraryLabel,
                                             hasActiveSearch = activeSearchQuery.isNotBlank(),
-                                            onSelectTab = { viewModel.selectTab(it) },
+                                            onOpenDrawer = { drawerScope.launch { drawerState.open() } },
                                             onSwitchVideoSubMode = { viewModel.switchVideoSubMode(it) },
-                                            onCycleSidebarMode = { viewModel.cycleSidebarDisplayMode() },
                                             onOpenSearch = { showSearchScreen = true },
                                             onOpenLibraryPicker = { showLibraryPickerDialog = true },
                                             onOpenQr = { viewModel.setShowLanQrDialog(true) },
-                                            onOpenMusicTimer = { showMusicTimerDialog = true },
-                                            onToggleDayNight = { viewModel.toggleLightDarkQuick() },
-                                            onOpenSettings = { viewModel.selectTab(AppTab.SETTINGS) }
+                                            onOpenAiPage = { viewModel.selectTab(AppTab.AI_AGENT) }
                                         )
                                     }
+                                    activeTabContent(Modifier.weight(1f).fillMaxWidth())
+                                }
+                            }
+                        }
+                    }
 
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                            .statusBarsPadding()
-                                            .navigationBarsPadding()
-                                            .displayCutoutPadding()
-                                    ) {
-                                        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                            activeTabContent(Modifier.fillMaxSize())
-                                            if (settings.sidebarDisplayMode == SidebarDisplayMode.HIDDEN) {
-                                                Surface(
-                                                    shape = CircleShape,
-                                                    color = ObsidianSurface.copy(alpha = 0.92f),
-                                                    modifier = Modifier
-                                                        .align(Alignment.TopStart)
-                                                        .padding(start = 10.dp, top = 6.dp)
-                                                        .border(1.dp, ObsidianBorder, CircleShape)
-                                                ) {
-                                                    IconButton(
-                                                        onClick = { viewModel.setSidebarDisplayMode(SidebarDisplayMode.EXPANDED) },
-                                                        modifier = Modifier.testTag("sidebar_expand_btn")
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.Menu,
-                                                            contentDescription = "展开左侧导航菜单",
-                                                            tint = TextPrimary
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        if (showMiniPlayerBar) {
-                                            dockedMiniPlayer()
-                                        }
+                    if (isWideLayout) {
+                        mainScaffold()
+                    } else {
+                        val canSwipeDrawer = !isSettingsOpen &&
+                            !isAiOpen &&
+                            !isAudiobookDetailOpen &&
+                            !isMusicCollectionDetailOpen &&
+                            !isChartSubPageOpen &&
+                            !showSearchScreen &&
+                            !showPlaybackQueueSheet
+                        ModalNavigationDrawer(
+                            drawerState = drawerState,
+                            gesturesEnabled = canSwipeDrawer,
+                            drawerContent = {
+                                AppNavigationDrawerSheet(
+                                    brandTitle = brandTitle,
+                                    appMode = appMode,
+                                    videoSubMode = videoSubMode,
+                                    isDark = tokens.isDark,
+                                    hasActiveMusicTimer = hasActiveMusicTimer,
+                                    musicTimerSummary = musicTimerSummary,
+                                    showLibraryPicker = showLibraryPickerAction,
+                                    activeLibraryLabel = activeLibraryLabel,
+                                    showChartImportTasks = settings.chartBridgeConfig.isConfigured,
+                                    inFlightImportCount = chartHubState.activeImportCount,
+                                    lanRunning = lanStatus.isRunning,
+                                    guestCount = lanStatus.activeGuestCount,
+                                    onOpenMusicTimer = {
+                                        drawerScope.launch { drawerState.close() }
+                                        showMusicTimerDialog = true
+                                    },
+                                    onOpenLibraryPicker = {
+                                        drawerScope.launch { drawerState.close() }
+                                        showLibraryPickerDialog = true
+                                    },
+                                    onOpenChartImportTasks = {
+                                        drawerScope.launch { drawerState.close() }
+                                        viewModel.selectTab(AppTab.DISCOVER)
+                                        viewModel.openChartImportTasksScreen()
+                                    },
+                                    onOpenQr = {
+                                        drawerScope.launch { drawerState.close() }
+                                        viewModel.setShowLanQrDialog(true)
+                                    },
+                                    onToggleDayNight = {
+                                        viewModel.toggleLightDarkQuick()
+                                    },
+                                    onSwitchAppMode = { targetMode ->
+                                        drawerScope.launch { drawerState.close() }
+                                        viewModel.switchAppMode(targetMode)
+                                    },
+                                    onOpenAiPage = {
+                                        drawerScope.launch { drawerState.close() }
+                                        viewModel.selectTab(AppTab.AI_AGENT)
+                                    },
+                                    onOpenSettings = {
+                                        drawerScope.launch { drawerState.close() }
+                                        viewModel.selectTab(AppTab.SETTINGS)
                                     }
-                                }
+                                )
                             }
-                        } else {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .statusBarsPadding()
-                                    .then(if (isSettingsOpen || isAudiobookDetailOpen) Modifier.navigationBarsPadding() else Modifier)
-                                    .padding(innerPadding)
-                            ) {
-                                if (isSettingsOpen) {
-                                    SettingsTopHeaderBar(
-                                        appMode = appMode,
-                                        videoSubMode = videoSubMode,
-                                        onBack = { viewModel.selectTab(AppTab.DISCOVER) }
-                                    )
-                                } else if (!isAudiobookDetailOpen && !isMusicCollectionDetailOpen) {
-                                    PlanBCompactTopBar(
-                                        brandTitle = brandTitle,
-                                        appMode = appMode,
-                                        videoSubMode = videoSubMode,
-                                        isDark = tokens.isDark,
-                                        isAiSelected = selectedTab == AppTab.AI_AGENT,
-                                        lanRunning = lanStatus.isRunning,
-                                        hasActiveMusicTimer = hasActiveMusicTimer,
-                                        showLibraryPicker = showLibraryPickerAction,
-                                        activeLibraryLabel = activeLibraryLabel,
-                                        hasActiveSearch = activeSearchQuery.isNotBlank(),
-                                        onSwitchVideoSubMode = { viewModel.switchVideoSubMode(it) },
-                                        onOpenSearch = { showSearchScreen = true },
-                                        onOpenLibraryPicker = { showLibraryPickerDialog = true },
-                                        onOpenQr = { viewModel.setShowLanQrDialog(true) },
-                                        onOpenMusicTimer = { showMusicTimerDialog = true },
-                                        onOpenAiPage = {
-                                            if (selectedTab == AppTab.AI_AGENT) {
-                                                viewModel.selectTab(AppTab.DISCOVER)
-                                            } else {
-                                                viewModel.selectTab(AppTab.AI_AGENT)
-                                            }
-                                        },
-                                        onToggleDayNight = { viewModel.toggleLightDarkQuick() },
-                                        onOpenSettings = { viewModel.selectTab(AppTab.SETTINGS) }
-                                    )
-                                }
-                                activeTabContent(Modifier.weight(1f).fillMaxWidth())
-                            }
+                        ) {
+                            mainScaffold()
                         }
                     }
                 }
@@ -1400,8 +1499,8 @@ private fun NeonKtvAppContent(
                     },
                     onRemoveHistory = { viewModel.removeSearchHistoryItem(it) },
                     onClearHistory = { viewModel.clearSearchHistory() },
-                    onPlayMusicTrack = { track, list ->
-                        viewModel.playJellyfinTrack(track, list)
+                    onPlayMusicTrack = { track, _ ->
+                        viewModel.playTrackFromSearch(track)
                         viewModel.setStageFullscreen(true)
                     },
                     onPlayAudiobookEpisode = { track ->
@@ -1448,6 +1547,25 @@ private fun NeonKtvAppContent(
                         viewModel.playLocalVideo(video, list)
                     },
                     onClose = { showSearchScreen = false }
+                )
+            }
+
+            if (showPlaybackQueueSheet) {
+                PlaybackQueueBottomSheet(
+                    appMode = appMode,
+                    videoSubMode = videoSubMode,
+                    musicState = musicState,
+                    videoHubState = videoHubState,
+                    ktvQueue = activeQueue,
+                    onDismiss = { showPlaybackQueueSheet = false },
+                    onPlayMusicIndex = { viewModel.playMusicQueueIndex(it) },
+                    onRemoveMusicIndex = { viewModel.removeMusicQueueIndex(it) },
+                    onCycleMusicPlayMode = { viewModel.cycleMusicPlayMode() },
+                    onClearMusicQueue = { viewModel.clearMusicQueue() },
+                    onPlayCinemaIndex = { viewModel.playCinemaPlaylistIndex(it) },
+                    onPinKtvItem = { viewModel.pinQueueItem(it) },
+                    onRemoveKtvItem = { viewModel.removeQueueItem(it) },
+                    onClearKtvQueue = { viewModel.clearQueue() }
                 )
             }
         }
@@ -1499,6 +1617,45 @@ private fun SettingsTopHeaderBar(
                 .background(tokens.accentSoft)
                 .padding(horizontal = 10.dp, vertical = 4.dp)
         )
+    }
+    HorizontalDivider(color = ObsidianBorder, thickness = 0.5.dp)
+}
+
+@Composable
+private fun AiTopHeaderBar(
+    onBack: () -> Unit
+) {
+    val tokens = KtvTheme.tokens
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(ObsidianSurface)
+            .padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack, modifier = Modifier.testTag("ai_back_btn")) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "返回",
+                    tint = TextPrimary
+                )
+            }
+            Icon(
+                imageVector = Icons.Default.AutoAwesome,
+                contentDescription = null,
+                tint = tokens.accent,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = "AI 助手",
+                style = MaterialTheme.typography.titleLarge,
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold
+            )
+        }
     }
     HorizontalDivider(color = ObsidianBorder, thickness = 0.5.dp)
 }
@@ -1896,21 +2053,18 @@ private fun PlanBCompactTopBar(
     brandTitle: String,
     appMode: AppMode,
     videoSubMode: VideoSubMode = VideoSubMode.CINEMA,
-    isDark: Boolean,
     isAiSelected: Boolean,
     lanRunning: Boolean,
     hasActiveMusicTimer: Boolean = false,
     showLibraryPicker: Boolean = false,
     activeLibraryLabel: String = "",
     hasActiveSearch: Boolean = false,
+    onOpenDrawer: () -> Unit,
     onSwitchVideoSubMode: (VideoSubMode) -> Unit = {},
     onOpenSearch: () -> Unit = {},
     onOpenLibraryPicker: () -> Unit = {},
     onOpenQr: () -> Unit,
-    onOpenMusicTimer: () -> Unit = {},
-    onOpenAiPage: () -> Unit,
-    onToggleDayNight: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenAiPage: () -> Unit
 ) {
     val tokens = KtvTheme.tokens
     val isVideoKtv = appMode == AppMode.VIDEO && videoSubMode == VideoSubMode.KTV
@@ -1919,50 +2073,95 @@ private fun PlanBCompactTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 4.dp),
+            .padding(horizontal = 6.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        if (appMode == AppMode.VIDEO) {
-            VideoSubModeTogglePill(
-                currentSubMode = videoSubMode,
-                onSwitch = onSwitchVideoSubMode,
-                compact = true,
-                modifier = Modifier.testTag("video_submode_toggle")
-            )
-        } else {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            // Classic Android Top-Left Drawer Menu Button (also accessible via left-edge swipe)
+            IconButton(
+                onClick = onOpenDrawer,
+                modifier = Modifier.testTag("header_drawer_btn")
             ) {
-                Icon(
-                    imageVector = Icons.Default.Headphones,
-                    contentDescription = null,
-                    tint = NeonMagenta,
-                    modifier = Modifier.size(21.dp)
-                )
-                Column {
-                    Text(
-                        text = brandTitle,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = TextPrimary,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1,
-                        modifier = Modifier.testTag("header_brand_title")
-                    )
-                    if (showLibraryPicker && activeLibraryLabel.isNotBlank()) {
-                        Text(
-                            text = activeLibraryLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TextSecondary,
-                            maxLines = 1
+                if (hasActiveMusicTimer && appMode == AppMode.MUSIC) {
+                    BadgedBox(
+                        badge = {
+                            Badge(containerColor = modeAccent)
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Menu,
+                            contentDescription = "打开左侧菜单",
+                            tint = TextPrimary
                         )
+                    }
+                } else {
+                    Icon(
+                        imageVector = Icons.Default.Menu,
+                        contentDescription = "打开左侧菜单",
+                        tint = TextPrimary
+                    )
+                }
+            }
+
+            if (appMode == AppMode.VIDEO) {
+                VideoSubModeTogglePill(
+                    currentSubMode = videoSubMode,
+                    onSwitch = onSwitchVideoSubMode,
+                    compact = true,
+                    modifier = Modifier.testTag("video_submode_toggle")
+                )
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .then(
+                            if (showLibraryPicker) Modifier.clickable(onClick = onOpenLibraryPicker)
+                            else Modifier
+                        )
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .testTag("header_library_picker_btn")
+                ) {
+                    Column {
+                        Text(
+                            text = brandTitle,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            modifier = Modifier.testTag("header_brand_title")
+                        )
+                        if (showLibraryPicker && activeLibraryLabel.isNotBlank()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = activeLibraryLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextSecondary,
+                                    maxLines = 1
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "切换媒体库",
+                                    tint = TextSecondary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+
         Row(verticalAlignment = Alignment.CenterVertically) {
-            // Search Popup trigger right beside Library & Settings
             IconButton(
                 onClick = onOpenSearch,
                 modifier = Modifier.testTag("header_search_btn")
@@ -1973,51 +2172,24 @@ private fun PlanBCompactTopBar(
                     tint = if (hasActiveSearch) modeAccent else TextSecondary
                 )
             }
-            // Media Library Picker Popup trigger right beside Settings
-            if (showLibraryPicker) {
-                IconButton(
-                    onClick = onOpenLibraryPicker,
-                    modifier = Modifier.testTag("header_library_picker_btn")
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.LibraryBooks,
-                        contentDescription = "切换媒体库",
-                        tint = TextSecondary
-                    )
-                }
-            }
             if (isVideoKtv) {
                 IconButton(onClick = onOpenQr, modifier = Modifier.testTag("header_qr_btn")) {
-                    Icon(Icons.Default.QrCode2, contentDescription = "扫码点歌", tint = if (lanRunning) EmeraldReady else TextSecondary)
-                }
-                IconButton(onClick = onOpenAiPage, modifier = Modifier.testTag("header_ai_console_btn")) {
                     Icon(
-                        imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = "AI 对话助手",
-                        tint = if (isAiSelected) NeonMagenta else TextSecondary
-                    )
-                }
-            } else if (appMode == AppMode.MUSIC) {
-                IconButton(onClick = onOpenMusicTimer, modifier = Modifier.testTag("header_music_timer_btn")) {
-                    Icon(
-                        imageVector = Icons.Default.Timer,
-                        contentDescription = "定时播放与倍速",
-                        tint = if (hasActiveMusicTimer) NeonMagenta else TextSecondary
+                        imageVector = Icons.Default.QrCode2,
+                        contentDescription = "扫码点歌",
+                        tint = if (lanRunning) EmeraldReady else TextSecondary
                     )
                 }
             }
-            IconButton(onClick = onToggleDayNight, modifier = Modifier.testTag("header_day_night_btn")) {
+            // AI Assistant placed cleanly at top-right (replacing old Settings slot)
+            IconButton(
+                onClick = onOpenAiPage,
+                modifier = Modifier.testTag("header_ai_console_btn")
+            ) {
                 Icon(
-                    imageVector = if (isDark) Icons.Default.LightMode else Icons.Default.DarkMode,
-                    contentDescription = if (isDark) "切换日间模式" else "切换夜间模式",
-                    tint = TextSecondary
-                )
-            }
-            IconButton(onClick = onOpenSettings, modifier = Modifier.testTag("header_settings_btn")) {
-                Icon(
-                    imageVector = Icons.Default.Settings,
-                    contentDescription = "应用设置",
-                    tint = TextSecondary
+                    imageVector = Icons.Default.AutoAwesome,
+                    contentDescription = "AI 助手",
+                    tint = if (isAiSelected) modeAccent else TextSecondary
                 )
             }
         }
@@ -2094,7 +2266,7 @@ private fun tabDisplayIcon(tab: AppTab, appMode: AppMode, videoSubMode: VideoSub
     appMode == AppMode.VIDEO && videoSubMode == VideoSubMode.CINEMA && tab == AppTab.DISCOVER -> Icons.Default.VideoLibrary
     tab == AppTab.MUSIC_LIBRARY -> Icons.Default.LibraryMusic
     tab == AppTab.DISCOVER -> Icons.Default.MusicNote
-    tab == AppTab.QUEUE -> Icons.Default.QueueMusic
+    tab == AppTab.QUEUE -> Icons.AutoMirrored.Filled.QueueMusic
     tab == AppTab.SINGERS -> Icons.Default.EmojiEvents
     tab == AppTab.CACHE -> Icons.Default.DownloadDone
     tab == AppTab.AI_AGENT -> Icons.Default.AutoAwesome
