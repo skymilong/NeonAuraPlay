@@ -3,11 +3,12 @@ import NeonAuraCore
 
 struct KtvStageSection: View {
     @EnvironmentObject private var store: NeonAuraStore
+    @EnvironmentObject private var playback: PlaybackStateObserver
     @EnvironmentObject private var platform: IOSPlatformServices
     @Environment(\.neonTheme) private var theme
 
     private var hasKtvMedia: Bool {
-        store.currentQueueItem != nil || store.playerState.loadedStreamUrl != nil || store.playerState.loadedVideoPath != nil
+        store.currentQueueItem != nil || playback.state.loadedStreamUrl != nil || playback.state.loadedVideoPath != nil
     }
 
     var body: some View {
@@ -96,21 +97,21 @@ struct KtvStageSection: View {
                 Button {
                     store.togglePlayPause()
                 } label: {
-                    Image(systemName: store.playerState.isPlaying ? "pause.fill" : "play.fill")
+                    Image(systemName: playback.state.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 13, weight: .bold))
                 }
                 .buttonStyle(NeonPrimaryButtonStyle(compact: true))
                 .disabled(!hasKtvMedia)
 
                 Button {
-                    store.setVocalChannel(store.playerState.vocalChannelMode.nextMode)
+                    store.setVocalChannel(playback.state.vocalChannelMode.nextMode)
                 } label: {
-                    Label(store.playerState.vocalChannelMode.displayLabel, systemImage: "mic.fill")
+                    Label(playback.state.vocalChannelMode.displayLabel, systemImage: "mic.fill")
                 }
                 .buttonStyle(
                     NeonSecondaryButtonStyle(
                         compact: true,
-                        tint: store.playerState.vocalChannelMode == .LEFT_ONLY ? theme.secondary : theme.textPrimary
+                        tint: playback.state.vocalChannelMode == .LEFT_ONLY ? theme.secondary : theme.textPrimary
                     )
                 )
 

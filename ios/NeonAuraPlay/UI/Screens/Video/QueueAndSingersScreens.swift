@@ -5,6 +5,7 @@ import NeonAuraCore
 
 struct QueueScreen: View {
     @EnvironmentObject private var store: NeonAuraStore
+    @EnvironmentObject private var playback: PlaybackStateObserver
     @Environment(\.neonTheme) private var theme
 
     @State private var confirmClearQueue = false
@@ -81,14 +82,14 @@ struct QueueScreen: View {
                             Button {
                                 store.togglePlayPause()
                             } label: {
-                                Label(store.playerState.isPlaying ? "暂停" : "播放", systemImage: store.playerState.isPlaying ? "pause.fill" : "play.fill")
+                                Label(playback.state.isPlaying ? "暂停" : "播放", systemImage: playback.state.isPlaying ? "pause.fill" : "play.fill")
                             }
                             .buttonStyle(NeonPrimaryButtonStyle(compact: true))
 
                             Button {
                                 store.toggleVocal()
                             } label: {
-                                Label(store.playerState.vocalChannelMode.shortLabel, systemImage: "mic.fill")
+                                Label(playback.state.vocalChannelMode.shortLabel, systemImage: "mic.fill")
                             }
                             .buttonStyle(NeonSecondaryButtonStyle(compact: true, tint: theme.secondary))
 

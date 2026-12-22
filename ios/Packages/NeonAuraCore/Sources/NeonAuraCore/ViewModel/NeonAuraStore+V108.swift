@@ -22,16 +22,53 @@ extension NeonAuraStore {
         log("切换 Jellyfin 媒体库：\(libName)")
 
         audiobookSearchTask?.cancel()
+        audiobookSegmentTask?.cancel()
         suggestionSearchTask?.cancel()
         catalogSearchTask?.cancel()
-        detailSearchTask?.cancel()
+        libraryLoadTask?.cancel()
+        librarySectionLoadTask?.cancel()
+        cancelDrillDownAndPaginationTasks()
+        collectionLoadEpoch += 1
         audiobookDetail = AudiobookDetailState()
         mediaSearch = MediaSearchUiState()
         if !isTargetAudiobook && selectedTab == .PODCASTS {
             selectedTab = .DISCOVER
         }
+        if isTargetAudiobook && chartHub.selectedChart != nil {
+            closeMusicChart()
+        }
+
+        let cfg = settings.jellyfinConfig
+        let accountScope = cfg.isConfigured ? ensureCacheAccountScope(cfg) : ""
 
         if previousLibId != libraryId {
+            // Snapshot outgoing library catalog before switching so returning is instantaneous
+            if !accountScope.isEmpty {
+                let outgoingCatalog = LibraryCatalogSnapshot(
+                    libraryId: previousLibId,
+                    playlists: music.playlists,
+                    dailyPicks: music.dailyPicks,
+                    recentTracks: music.recentTracks,
+                    latestAlbums: music.latestAlbums,
+                    artists: music.artists,
+                    artistsTotalCount: music.artistsTotalCount,
+                    hasMoreArtists: music.hasMoreArtists,
+                    albums: music.albums,
+                    albumsTotalCount: music.albumsTotalCount,
+                    hasMoreAlbums: music.hasMoreAlbums,
+                    tracks: music.tracks,
+                    tracksTotalCount: music.tracksTotalCount,
+                    hasMoreTracks: music.hasMoreTracks,
+                    cachedAtMs: music.lastSyncAtMs > 0 ? music.lastSyncAtMs : Date.nowMilliseconds
+                )
+                if outgoingCatalog.hasContent {
+                    libraryCatalogCache.put(
+                        MediaCacheKeys.libraryKey(accountScope: accountScope, libraryId: previousLibId),
+                        value: outgoingCatalog
+                    )
+                }
+            }
+
             let outgoingTrack = music.currentTrack
             let savedOutgoingPos = currentMusicLivePositionMs()
 
@@ -40,7 +77,6 @@ extension NeonAuraStore {
                 playerEngine.stop()
             }
 
-            let cfg = settings.jellyfinConfig
             if cfg.isConfigured, let outgoingTrack, !outgoingTrack.isChartPreview, savedOutgoingPos > 0 {
                 Task { [jellyfin] in
                     try? await jellyfin.reportPlaybackProgress(cfg, itemId: outgoingTrack.id, positionMs: savedOutgoingPos, paused: true)
@@ -95,9 +131,62 @@ extension NeonAuraStore {
         music.selectedPlaylist = nil
         music.searchQuery = ""
         music.detailSearchQuery = ""
+        clearCollectionDetailState()
+        music.isLoadingMoreAlbums = false
+        music.isLoadingMoreArtists = false
+        music.isLoadingMoreTracks = false
+
+        let cachedTarget: LibraryCatalogSnapshot? = !accountScope.isEmpty
+            ? libraryCatalogCache.get(MediaCacheKeys.libraryKey(accountScope: accountScope, libraryId: libraryId))
+            : nil
+
+        if let cachedTarget, cachedTarget.hasContent {
+            let favIds = Set(music.favoriteTracks.map(\.id))
+            music.playlists = cachedTarget.playlists
+            music.dailyPicks = reconcileTrackList(cachedTarget.dailyPicks, favIds: favIds)
+            music.recentTracks = reconcileTrackList(cachedTarget.recentTracks, favIds: favIds)
+            music.latestAlbums = cachedTarget.latestAlbums
+            music.artists = cachedTarget.artists
+            music.artistsTotalCount = cachedTarget.artistsTotalCount
+            music.hasMoreArtists = cachedTarget.hasMoreArtists
+            music.albums = cachedTarget.albums
+            music.albumsTotalCount = cachedTarget.albumsTotalCount
+            music.hasMoreAlbums = cachedTarget.hasMoreAlbums
+            music.tracks = reconcileTrackList(cachedTarget.tracks, favIds: favIds)
+            music.tracksTotalCount = cachedTarget.tracksTotalCount
+            music.hasMoreTracks = cachedTarget.hasMoreTracks
+            music.isLoading = false
+            music.error = nil
+            music.lastSyncAtMs = cachedTarget.cachedAtMs
+        } else if previousLibId != libraryId {
+            // Clear outgoing library content immediately so Music and Audiobook never bleed across switches
+            music.dailyPicks = []
+            music.recentTracks = []
+            music.latestAlbums = []
+            music.artists = []
+            music.artistsTotalCount = 0
+            music.hasMoreArtists = false
+            music.albums = []
+            music.albumsTotalCount = 0
+            music.hasMoreAlbums = false
+            music.tracks = []
+            music.tracksTotalCount = 0
+            music.hasMoreTracks = false
+            music.isLoading = cfg.isConfigured
+            music.error = nil
+        }
 
         schedulePersistSession(immediate: true)
-        loadMusicHub()
+
+        if let cachedTarget, cachedTarget.hasContent {
+            if libraryCatalogCache.isStale(cachedTarget) {
+                loadMusicHub(userInitiatedRefresh: false, silentBackgroundRefresh: true)
+            } else {
+                libraryLoadEpoch += 1
+            }
+        } else {
+            loadMusicHub(userInitiatedRefresh: false, silentBackgroundRefresh: false)
+        }
     }
 
     // MARK: - Playlist Permissions & Guards (v1.0.6)
@@ -175,11 +264,25 @@ extension NeonAuraStore {
                 if let refreshed = try? await self.jellyfin.fetchPlaylists(cfg, limit: 80) {
                     self.music.playlists = refreshed
                 }
+                let scope = self.ensureCacheAccountScope(cfg)
+                let playlistCacheKey = MediaCacheKeys.playlistKey(accountScope: scope, playlistId: playlistId)
+                self.collectionDetailCache.remove(playlistCacheKey)
                 if self.music.selectedPlaylist?.id == playlistId,
                    let updatedTracks = try? await self.jellyfin.fetchPlaylistTracks(cfg, playlistId: playlistId) {
-                    self.music.tracks = updatedTracks
-                    self.music.tracksTotalCount = updatedTracks.count
-                    self.reconcileFavoriteFlags()
+                    let favIds = Set(self.music.favoriteTracks.map(\.id))
+                    let reconciled = self.reconcileTrackList(updatedTracks, favIds: favIds)
+                    self.music.collectionTracks = reconciled
+                    self.music.collectionTracksTotalCount = reconciled.count
+                    self.music.hasMoreCollectionTracks = false
+                    self.collectionDetailCache.put(
+                        playlistCacheKey,
+                        value: CollectionDetailSnapshot(
+                            key: playlistCacheKey,
+                            tracks: reconciled,
+                            totalCount: reconciled.count,
+                            hasMore: false
+                        )
+                    )
                 }
                 if let first = tracks.first, tracks.count == 1 {
                     self.toastMessage = "已将《\(first.title)》加入歌单「\(playlistName)」"
@@ -211,9 +314,22 @@ extension NeonAuraStore {
         Task {
             do {
                 try await self.jellyfin.removeTrackFromPlaylist(cfg, playlistId: playlistId, playlistItemId: entryId)
+                let scope = self.ensureCacheAccountScope(cfg)
+                let playlistCacheKey = MediaCacheKeys.playlistKey(accountScope: scope, playlistId: playlistId)
                 if self.music.selectedPlaylist?.id == playlistId {
-                    self.music.tracks.removeAll { $0.id == track.id && ($0.playlistItemId == nil || $0.playlistItemId == entryId) }
-                    self.music.tracksTotalCount = self.music.tracks.count
+                    self.music.collectionTracks.removeAll { $0.id == track.id && ($0.playlistItemId == nil || $0.playlistItemId == entryId) }
+                    self.music.collectionTracksTotalCount = self.music.collectionTracks.count
+                    self.collectionDetailCache.put(
+                        playlistCacheKey,
+                        value: CollectionDetailSnapshot(
+                            key: playlistCacheKey,
+                            tracks: self.music.collectionTracks,
+                            totalCount: self.music.collectionTracks.count,
+                            hasMore: false
+                        )
+                    )
+                } else {
+                    self.collectionDetailCache.remove(playlistCacheKey)
                 }
                 if let refreshed = try? await self.jellyfin.fetchPlaylists(cfg, limit: 80) {
                     self.music.playlists = refreshed
@@ -243,10 +359,12 @@ extension NeonAuraStore {
         Task {
             do {
                 try await self.jellyfin.deletePlaylist(cfg, playlistId: playlistId)
+                let scope = self.ensureCacheAccountScope(cfg)
+                self.collectionDetailCache.remove(MediaCacheKeys.playlistKey(accountScope: scope, playlistId: playlistId))
                 self.music.playlists.removeAll { $0.id == playlistId }
                 if self.music.selectedPlaylist?.id == playlistId {
                     self.music.selectedPlaylist = nil
-                    self.music.tracks = []
+                    self.clearCollectionDetailState()
                 }
                 self.toastMessage = "已删除歌单「\(playlistName)」"
             } catch let permError as PlaylistPermissionError {

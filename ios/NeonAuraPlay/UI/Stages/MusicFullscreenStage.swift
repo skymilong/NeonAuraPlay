@@ -10,6 +10,7 @@ private struct LyricsRowMidYPreferenceKey: PreferenceKey {
 
 struct MusicFullscreenStage: View {
     @EnvironmentObject private var store: NeonAuraStore
+    @EnvironmentObject private var playback: PlaybackStateObserver
     @Environment(\.neonTheme) private var theme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -72,7 +73,7 @@ struct MusicFullscreenStage: View {
                 AlbumAmbientBloomBackdrop(
                     imageUrl: track?.imageUrl,
                     authHeader: track?.authHeader,
-                    isPlaying: store.playerState.isPlaying
+                    isPlaying: playback.state.isPlaying
                 ) { extracted in
                     ambientPalette = extracted
                 }
@@ -108,9 +109,9 @@ struct MusicFullscreenStage: View {
             SubtitleMountDialog()
         }
         .onAppear {
-            scrubPositionMs = Double(store.playerState.positionMs)
+            scrubPositionMs = Double(playback.state.positionMs)
         }
-        .onChange(of: store.playerState.positionMs) { newPos in
+        .onChange(of: playback.state.positionMs) { newPos in
             if !isScrubbing {
                 scrubPositionMs = Double(newPos)
             }
@@ -308,8 +309,8 @@ struct MusicFullscreenStage: View {
             )
             .frame(width: side, height: side)
             .shadow(color: Color.black.opacity(0.45), radius: 26, y: 12)
-            .scaleEffect(store.playerState.isPlaying ? 1.0 : 0.93)
-            .animation(.spring(response: 0.45, dampingFraction: 0.78), value: store.playerState.isPlaying)
+            .scaleEffect(playback.state.isPlaying ? 1.0 : 0.93)
+            .animation(.spring(response: 0.45, dampingFraction: 0.78), value: playback.state.isPlaying)
 
             HStack(alignment: .center, spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -576,7 +577,7 @@ struct MusicFullscreenStage: View {
             VStack(spacing: 4) {
                 Slider(
                     value: $scrubPositionMs,
-                    in: 0...Double(max(store.playerState.durationMs, 1000)),
+                    in: 0...Double(max(playback.state.durationMs, 1000)),
                     onEditingChanged: { editing in
                         isScrubbing = editing
                         if !editing {
@@ -589,7 +590,7 @@ struct MusicFullscreenStage: View {
                 HStack {
                     Text(MediaFileParser.formatDurationMs(Int64(scrubPositionMs)))
                     Spacer()
-                    Text(MediaFileParser.formatDurationMs(store.playerState.durationMs))
+                    Text(MediaFileParser.formatDurationMs(playback.state.durationMs))
                 }
                 .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.72))
@@ -621,7 +622,7 @@ struct MusicFullscreenStage: View {
                 Button {
                     store.togglePlayPause()
                 } label: {
-                    Image(systemName: store.playerState.isPlaying ? "pause.fill" : "play.fill")
+                    Image(systemName: playback.state.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 26, weight: .bold))
                         .foregroundStyle(Color(hex: "#14161F"))
                         .frame(width: 64, height: 64)

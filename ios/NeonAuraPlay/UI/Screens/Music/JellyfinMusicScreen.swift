@@ -17,10 +17,13 @@ struct JellyfinMusicScreen: View {
         Group {
             if let artist = store.music.selectedArtist {
                 JellyfinArtistDetailView(artist: artist)
+                    .id("artist:\(artist.id)")
             } else if let album = store.music.selectedAlbum {
                 JellyfinAlbumDetailView(album: album)
+                    .id("album:\(album.id)")
             } else if let playlist = store.music.selectedPlaylist {
                 JellyfinPlaylistDetailView(playlist: playlist)
+                    .id("playlist:\(playlist.id)")
             } else {
                 mainLibraryView
             }

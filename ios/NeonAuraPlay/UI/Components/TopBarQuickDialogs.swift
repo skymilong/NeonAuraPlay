@@ -426,6 +426,7 @@ struct LibraryPickerDialog: View {
 
 struct SubtitleMountDialog: View {
     @EnvironmentObject private var store: NeonAuraStore
+    @EnvironmentObject private var playback: PlaybackStateObserver
     @EnvironmentObject private var platform: IOSPlatformServices
     @Environment(\.neonTheme) private var theme
     @Environment(\.dismiss) private var dismiss
@@ -473,7 +474,7 @@ struct SubtitleMountDialog: View {
                     .neonCard()
 
                     // Embedded tracks (when in video mode)
-                    if !store.playerState.subtitleTracks.isEmpty {
+                    if !playback.state.subtitleTracks.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             NeonSectionHeader(title: "内嵌字幕轨道", icon: "captions.bubble")
                             Button {
@@ -484,7 +485,7 @@ struct SubtitleMountDialog: View {
                                         .font(theme.bodyFont(13.5))
                                         .foregroundStyle(theme.textPrimary)
                                     Spacer()
-                                    if !store.playerState.subtitleTracks.contains(where: \.isSelected) {
+                                    if !playback.state.subtitleTracks.contains(where: \.isSelected) {
                                         Image(systemName: "checkmark").foregroundStyle(theme.accent)
                                     }
                                 }
@@ -492,7 +493,7 @@ struct SubtitleMountDialog: View {
                             }
                             .buttonStyle(.plain)
 
-                            ForEach(store.playerState.subtitleTracks) { track in
+                            ForEach(playback.state.subtitleTracks) { track in
                                 Button {
                                     store.selectSubtitleTrack(id: track.id)
                                 } label: {

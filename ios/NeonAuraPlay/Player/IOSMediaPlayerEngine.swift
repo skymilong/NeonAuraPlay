@@ -64,6 +64,9 @@ private func makeAudioTap(context: ChannelTapContext) -> MTAudioProcessingTap? {
     private var request: MediaPlaybackRequest?
     private var commandTargets: [(MPRemoteCommand, Any)] = []
     private var loadID = UUID()
+    private var artworkTask: Task<Void, Never>?
+    private var lastMetadataKey: String = ""
+    private var lastMetadataSecond: Int64 = -1
     private var audioOptions: [AVMediaSelectionOption] = [], subtitleOptions: [AVMediaSelectionOption] = []
     private var audioGroup: AVMediaSelectionGroup?, subtitleGroup: AVMediaSelectionGroup?
     private var failedPrimary = false
@@ -91,7 +94,14 @@ private func makeAudioTap(context: ChannelTapContext) -> MTAudioProcessingTap? {
         configureCommands()
         ticker = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in Task { @MainActor in self?.updateState() } }
     }
-    deinit { ticker?.invalidate(); observations.forEach(NotificationCenter.default.removeObserver); commandTargets.forEach { $0.0.removeTarget($0.1) } }
+    deinit {
+        ticker?.invalidate()
+        ticker = nil
+        artworkTask?.cancel()
+        itemObservation?.invalidate()
+        observations.forEach(NotificationCenter.default.removeObserver)
+        commandTargets.forEach { $0.0.removeTarget($0.1) }
+    }
     private var usingKS: Bool {
         #if canImport(KSPlayer)
         return ksPlayer != nil
@@ -116,11 +126,12 @@ private func makeAudioTap(context: ChannelTapContext) -> MTAudioProcessingTap? {
         #else
         try await loadAV(request)
         #endif
-        updateMetadata()
+        updateMetadata(force: true)
         if let url = request.artworkURL {
             let id = loadID
-            Task { [weak self] in
-                guard let (data, _) = try? await URLSession.shared.data(from: url), let image = UIImage(data: data), let self, self.loadID == id else { return }
+            artworkTask?.cancel()
+            artworkTask = Task { [weak self] in
+                guard let (data, _) = try? await URLSession.shared.data(from: url), !Task.isCancelled, let image = UIImage(data: data), let self, self.loadID == id else { return }
                 var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
                 info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
                 MPNowPlayingInfoCenter.default().nowPlayingInfo = info
@@ -156,21 +167,26 @@ private func makeAudioTap(context: ChannelTapContext) -> MTAudioProcessingTap? {
         #else
         avPlayer.playImmediately(atRate: Float(state.playbackSpeed))
         #endif
-        state.isPlaying = true; updateMetadata()
+        state.isPlaying = true; updateMetadata(force: true)
     }
     func pause() {
         #if canImport(KSPlayer)
         ksPlayer?.pause()
         #endif
-        avPlayer.pause(); state.isPlaying = false; updateMetadata()
+        avPlayer.pause(); state.isPlaying = false; updateMetadata(force: true)
     }
     func stop() {
-        loadID = UUID(); itemObservation = nil; audioGroup = nil; subtitleGroup = nil; hasPausedSnapshot = false
+        loadID = UUID(); artworkTask?.cancel(); artworkTask = nil
+        itemObservation?.invalidate(); itemObservation = nil
+        audioGroup = nil; subtitleGroup = nil; hasPausedSnapshot = false
+        lastMetadataKey = ""; lastMetadataSecond = -1
         audioOptions = []; subtitleOptions = []
         #if canImport(KSPlayer)
         ksPlayer?.shutdown(); ksPlayer = nil; ksOptions = nil
         #endif
-        avPlayer.pause(); avPlayer.replaceCurrentItem(with: nil); surface.setBackendView(nil); request = nil; state = PlayerUiState()
+        avPlayer.pause(); avPlayer.replaceCurrentItem(with: nil); surface.setBackendView(nil); request = nil
+        let reset = PlayerUiState()
+        if state != reset { state = reset }
     }
     func setPausedSnapshotPosition(positionMs: Int64, durationMs: Int64) {
         let safePos = max(0, positionMs)
@@ -237,8 +253,14 @@ private func makeAudioTap(context: ChannelTapContext) -> MTAudioProcessingTap? {
     private func updateState() {
         #if canImport(KSPlayer)
         if let player = ksPlayer {
-            state.positionMs = Int64(max(0, player.currentPlaybackTime.isFinite ? player.currentPlaybackTime : 0) * 1000); state.durationMs = Int64(max(0, player.duration.isFinite ? player.duration : 0) * 1000); state.isPlaying = player.isPlaying; state.playbackState = player.isReadyToPlay ? 3 : 2
-            state.audioTracks = player.tracks(mediaType: .audio).map { AudioTrackOption(trackIndex: Int($0.trackID), label: $0.name, language: $0.languageCode, isSelected: $0.isEnabled) }; state.subtitleTracks = player.tracks(mediaType: .subtitle).map { SubtitleTrackOption(trackIndex: Int($0.trackID), label: $0.name, language: $0.languageCode, isSelected: $0.isEnabled) }
+            var next = state
+            next.positionMs = Int64(max(0, player.currentPlaybackTime.isFinite ? player.currentPlaybackTime : 0) * 1000)
+            next.durationMs = Int64(max(0, player.duration.isFinite ? player.duration : 0) * 1000)
+            next.isPlaying = player.isPlaying
+            next.playbackState = player.isReadyToPlay ? 3 : 2
+            next.audioTracks = player.tracks(mediaType: .audio).map { AudioTrackOption(trackIndex: Int($0.trackID), label: $0.name, language: $0.languageCode, isSelected: $0.isEnabled) }
+            next.subtitleTracks = player.tracks(mediaType: .subtitle).map { SubtitleTrackOption(trackIndex: Int($0.trackID), label: $0.name, language: $0.languageCode, isSelected: $0.isEnabled) }
+            if next != state { state = next }
             let parts = player.subtitleDataSouce?.infos.filter(\.isEnabled).flatMap { $0.search(for: player.currentPlaybackTime) } ?? []
             surface.showEmbeddedSubtitles(text: parts.compactMap { $0.text?.string }.joined(separator: "\n"), image: parts.compactMap(\.image).first)
             updateMetadata(); return
@@ -247,7 +269,19 @@ private func makeAudioTap(context: ChannelTapContext) -> MTAudioProcessingTap? {
         if avPlayer.currentItem == nil && hasPausedSnapshot {
             return
         }
-        let time = avPlayer.currentTime().seconds, duration = avPlayer.currentItem?.duration.seconds ?? 0; state.positionMs = Int64(max(0, time.isFinite ? time : 0) * 1000); state.durationMs = Int64(max(0, duration.isFinite ? duration : 0) * 1000); state.isPlaying = avPlayer.rate > 0; state.playbackState = avPlayer.currentItem?.status == .readyToPlay ? 3 : avPlayer.currentItem == nil ? 1 : 2; updateMetadata()
+        if avPlayer.currentItem == nil && !state.isPlaying && state.playbackState == 1 && state.positionMs == 0 && state.durationMs == 0 {
+            return
+        }
+        let time = avPlayer.currentTime().seconds, duration = avPlayer.currentItem?.duration.seconds ?? 0
+        var next = state
+        next.positionMs = Int64(max(0, time.isFinite ? time : 0) * 1000)
+        next.durationMs = Int64(max(0, duration.isFinite ? duration : 0) * 1000)
+        next.isPlaying = avPlayer.rate > 0
+        next.playbackState = avPlayer.currentItem?.status == .readyToPlay ? 3 : avPlayer.currentItem == nil ? 1 : 2
+        if next != state {
+            state = next
+            updateMetadata()
+        }
     }
     private func configureCommands() {
         let center = MPRemoteCommandCenter.shared()
@@ -256,7 +290,21 @@ private func makeAudioTap(context: ChannelTapContext) -> MTAudioProcessingTap? {
         add(center.nextTrackCommand) { [weak self] _ in self?.onNext?() }; add(center.previousTrackCommand) { [weak self] _ in self?.onPrevious?() }
         add(center.changePlaybackPositionCommand) { [weak self] event in if let event = event as? MPChangePlaybackPositionCommandEvent { self?.seek(toMs: Int64(event.positionTime * 1000)) } }
     }
-    private func updateMetadata() { guard let request else { return }; var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]; info[MPMediaItemPropertyTitle] = request.title; info[MPMediaItemPropertyArtist] = request.artist; info[MPMediaItemPropertyPlaybackDuration] = Double(state.durationMs) / 1000; info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = Double(state.positionMs) / 1000; info[MPNowPlayingInfoPropertyPlaybackRate] = state.isPlaying ? state.playbackSpeed : 0; MPNowPlayingInfoCenter.default().nowPlayingInfo = info }
+    private func updateMetadata(force: Bool = false) {
+        guard let request else { return }
+        let sec = state.positionMs / 1000
+        let metaKey = "\(request.url.absoluteString)|\(state.isPlaying)|\(state.durationMs)|\(state.playbackSpeed)"
+        guard force || metaKey != lastMetadataKey || (state.isPlaying && sec != lastMetadataSecond) else { return }
+        lastMetadataKey = metaKey
+        lastMetadataSecond = sec
+        var info = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+        info[MPMediaItemPropertyTitle] = request.title
+        info[MPMediaItemPropertyArtist] = request.artist
+        info[MPMediaItemPropertyPlaybackDuration] = Double(state.durationMs) / 1000
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = Double(state.positionMs) / 1000
+        info[MPNowPlayingInfoPropertyPlaybackRate] = state.isPlaying ? state.playbackSpeed : 0
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
 }
 #if canImport(KSPlayer)
 extension IOSMediaPlayerEngine: MediaPlayerDelegate {

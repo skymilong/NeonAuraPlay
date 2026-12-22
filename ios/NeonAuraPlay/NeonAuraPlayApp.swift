@@ -27,6 +27,7 @@ import NeonAuraCore
         WindowGroup {
             NeonAuraRootView()
                 .environmentObject(store)
+                .environmentObject(store.playbackObserver)
                 .environmentObject(platform)
                 .task { await store.bootstrap() }
                 .onChange(of: scenePhase) { phase in

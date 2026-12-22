@@ -33,9 +33,7 @@ struct ChartDetailScreen: View {
                             }
 
                             if hub.isLoadingDetail && detail.tracks.isEmpty {
-                                ProgressView("正在拉取榜单曲目与曲库匹配结果...")
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 48)
+                                CollectionTrackSkeletonRows(showCover: true)
                             } else if displayedTracks.isEmpty {
                                 NeonEmptyStateView(
                                     icon: hub.onlyMatchedFilter ? "line.3.horizontal.decrease.circle" : "music.note.list",
@@ -55,6 +53,7 @@ struct ChartDetailScreen: View {
                         .padding(.bottom, 120)
                     }
                 }
+                .id("chart:\(detail.id)")
             }
         }
         .neonAppBackground()

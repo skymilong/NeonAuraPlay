@@ -4,6 +4,7 @@ import NeonAuraCore
 
 struct VideoFullscreenStage: View {
     @EnvironmentObject private var store: NeonAuraStore
+    @EnvironmentObject private var playback: PlaybackStateObserver
     @EnvironmentObject private var platform: IOSPlatformServices
     @Environment(\.neonTheme) private var theme
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -154,7 +155,7 @@ struct VideoFullscreenStage: View {
                     }
 
                     // Audio / Playback warning banners
-                    if let err = store.playerState.playbackError ?? store.playerState.audioWarning {
+                    if let err = playback.state.playbackError ?? playback.state.audioWarning {
                         VStack {
                             Text(err)
                                 .font(theme.captionFont(12, weight: .semibold))
@@ -213,14 +214,14 @@ struct VideoFullscreenStage: View {
             SubtitleMountDialog()
         }
         .onAppear {
-            scrubPositionMs = Double(store.playerState.positionMs)
+            scrubPositionMs = Double(playback.state.positionMs)
             scheduleAutoHideHud()
         }
         .onDisappear {
             hudHideTask?.cancel()
             store.persistCurrentPlayback()
         }
-        .onChange(of: store.playerState.positionMs) { newPos in
+        .onChange(of: playback.state.positionMs) { newPos in
             if !isScrubbing {
                 scrubPositionMs = Double(newPos)
             }
@@ -236,17 +237,17 @@ struct VideoFullscreenStage: View {
                 guard !isLocked else { return }
                 let ratio = location.x / max(1, size.width)
                 if ratio < 0.30 {
-                    let target = max(0, store.playerState.positionMs - 10_000)
+                    let target = max(0, playback.state.positionMs - 10_000)
                     store.seek(toMs: target)
                     flashDoubleTap("⏪ -10s")
                 } else if ratio > 0.70 {
-                    let cap = store.playerState.durationMs > 0 ? store.playerState.durationMs : store.playerState.positionMs + 10_000
-                    let target = min(cap, store.playerState.positionMs + 10_000)
+                    let cap = playback.state.durationMs > 0 ? playback.state.durationMs : playback.state.positionMs + 10_000
+                    let target = min(cap, playback.state.positionMs + 10_000)
                     store.seek(toMs: target)
                     flashDoubleTap("+10s ⏩")
                 } else {
                     store.togglePlayPause()
-                    flashDoubleTap(store.playerState.isPlaying ? "暂停" : "播放")
+                    flashDoubleTap(playback.state.isPlaying ? "暂停" : "播放")
                 }
             }
             .onTapGesture(count: 1) {
@@ -264,13 +265,13 @@ struct VideoFullscreenStage: View {
                         if dragMode == .none {
                             if abs(dx) > abs(dy) {
                                 dragMode = .seek
-                                dragStartValue = Double(store.playerState.positionMs)
+                                dragStartValue = Double(playback.state.positionMs)
                             } else if value.startLocation.x < size.width * 0.5 {
                                 dragMode = .brightness
                                 dragStartValue = Double(UIScreen.main.brightness)
                             } else {
                                 dragMode = .volume
-                                dragStartValue = store.playerState.volume
+                                dragStartValue = playback.state.volume
                             }
                         }
 
@@ -289,7 +290,7 @@ struct VideoFullscreenStage: View {
                             gestureHudText = "音量 \(Int(next * 100))%"
                         case .seek:
                             let deltaSec = Double(dx) * 0.35
-                            let duration = Double(max(store.playerState.durationMs, 1))
+                            let duration = Double(max(playback.state.durationMs, 1))
                             let target = Int64(min(duration, max(0, dragStartValue + deltaSec * 1000)))
                             seekPreviewMs = target
                             let sign = deltaSec >= 0 ? "+" : ""
@@ -327,7 +328,7 @@ struct VideoFullscreenStage: View {
             try? await Task.sleep(nanoseconds: 4_500_000_000)
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                if store.playerState.isPlaying && activeSheet == nil && !isScrubbing {
+                if playback.state.isPlaying && activeSheet == nil && !isScrubbing {
                     withAnimation(.easeInOut(duration: 0.25)) {
                         showHud = false
                     }
@@ -469,7 +470,7 @@ struct VideoFullscreenStage: View {
 
                     Slider(
                         value: $scrubPositionMs,
-                        in: 0...Double(max(store.playerState.durationMs, 1000)),
+                        in: 0...Double(max(playback.state.durationMs, 1000)),
                         onEditingChanged: { editing in
                             isScrubbing = editing
                             if !editing {
@@ -480,7 +481,7 @@ struct VideoFullscreenStage: View {
                     )
                     .tint(theme.accentBright)
 
-                    Text(MediaFileParser.formatDurationMs(store.playerState.durationMs))
+                    Text(MediaFileParser.formatDurationMs(playback.state.durationMs))
                         .font(.system(size: 12, weight: .medium, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.72))
                         .frame(width: 48, alignment: .leading)
@@ -503,7 +504,7 @@ struct VideoFullscreenStage: View {
                         store.togglePlayPause()
                         scheduleAutoHideHud()
                     } label: {
-                        Image(systemName: store.playerState.isPlaying ? "pause.fill" : "play.fill")
+                        Image(systemName: playback.state.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 20, weight: .bold))
                             .foregroundStyle(theme.onAccent)
                             .frame(width: 44, height: 44)
@@ -528,30 +529,30 @@ struct VideoFullscreenStage: View {
                         HStack(spacing: 8) {
                             // KTV zero-pause vocal channel pill
                             hudPillButton(
-                                title: store.playerState.vocalChannelMode.displayLabel,
+                                title: playback.state.vocalChannelMode.displayLabel,
                                 icon: "mic.fill",
-                                highlighted: store.playerState.vocalChannelMode != .STEREO
+                                highlighted: playback.state.vocalChannelMode != .STEREO
                             ) {
-                                store.setVocalChannel(store.playerState.vocalChannelMode.nextMode)
+                                store.setVocalChannel(playback.state.vocalChannelMode.nextMode)
                                 scheduleAutoHideHud()
                             }
 
                             // Playback Speed
                             hudPillButton(
-                                title: String(format: "%.2gx", store.playerState.playbackSpeed),
+                                title: String(format: "%.2gx", playback.state.playbackSpeed),
                                 icon: "gauge.medium",
-                                highlighted: abs(store.playerState.playbackSpeed - 1.0) > 0.03
+                                highlighted: abs(playback.state.playbackSpeed - 1.0) > 0.03
                             ) {
                                 activeSheet = .speed
                             }
 
                             // Resize Mode
                             hudPillButton(
-                                title: store.playerState.resizeMode.displayLabel,
+                                title: playback.state.resizeMode.displayLabel,
                                 icon: "aspectratio",
-                                highlighted: store.playerState.resizeMode != .FIT
+                                highlighted: playback.state.resizeMode != .FIT
                             ) {
-                                store.setResizeMode(store.playerState.resizeMode.nextMode)
+                                store.setResizeMode(playback.state.resizeMode.nextMode)
                                 scheduleAutoHideHud()
                             }
 
@@ -559,7 +560,7 @@ struct VideoFullscreenStage: View {
                             hudPillButton(
                                 title: "音轨",
                                 icon: "waveform.and.mic",
-                                highlighted: store.playerState.audioTracks.count > 1
+                                highlighted: playback.state.audioTracks.count > 1
                             ) {
                                 activeSheet = .audioTracks
                             }
@@ -568,7 +569,7 @@ struct VideoFullscreenStage: View {
                             hudPillButton(
                                 title: "字幕",
                                 icon: "captions.bubble",
-                                highlighted: !store.subtitleCues.isEmpty || store.playerState.subtitleTracks.contains(where: \.isSelected)
+                                highlighted: !store.subtitleCues.isEmpty || playback.state.subtitleTracks.contains(where: \.isSelected)
                             ) {
                                 activeSheet = .subtitleTracks
                             }
@@ -762,7 +763,7 @@ struct VideoFullscreenStage: View {
                     let speeds: [Double] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 74), spacing: 8)], spacing: 8) {
                         ForEach(speeds, id: \.self) { spd in
-                            let selected = abs(store.playerState.playbackSpeed - spd) < 0.03
+                            let selected = abs(playback.state.playbackSpeed - spd) < 0.03
                             Button {
                                 store.setPlaybackSpeed(spd)
                             } label: {
@@ -784,7 +785,7 @@ struct VideoFullscreenStage: View {
                             .foregroundStyle(.white.opacity(0.75))
                         HStack(spacing: 8) {
                             ForEach(VocalChannelMode.allCases) { mode in
-                                let selected = store.playerState.vocalChannelMode == mode
+                                let selected = playback.state.vocalChannelMode == mode
                                 Button {
                                     store.setVocalChannel(mode)
                                 } label: {
@@ -799,12 +800,12 @@ struct VideoFullscreenStage: View {
                             }
                         }
 
-                        if !store.playerState.audioTracks.isEmpty {
+                        if !playback.state.audioTracks.isEmpty {
                             Text("内嵌音轨")
                                 .font(theme.captionFont(12, weight: .semibold))
                                 .foregroundStyle(.white.opacity(0.75))
                                 .padding(.top, 4)
-                            ForEach(store.playerState.audioTracks) { track in
+                            ForEach(playback.state.audioTracks) { track in
                                 Button {
                                     store.selectAudioTrack(id: track.id)
                                 } label: {
@@ -858,13 +859,13 @@ struct VideoFullscreenStage: View {
                             .tint(theme.accentBright)
                         }
 
-                        if !store.playerState.subtitleTracks.isEmpty {
+                        if !playback.state.subtitleTracks.isEmpty {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
-                                    hudPillButton(title: "关闭内嵌", icon: "nosign", highlighted: !store.playerState.subtitleTracks.contains(where: \.isSelected)) {
+                                    hudPillButton(title: "关闭内嵌", icon: "nosign", highlighted: !playback.state.subtitleTracks.contains(where: \.isSelected)) {
                                         store.selectSubtitleTrack(id: nil)
                                     }
-                                    ForEach(store.playerState.subtitleTracks) { track in
+                                    ForEach(playback.state.subtitleTracks) { track in
                                         hudPillButton(title: track.label.isEmpty ? "字幕 \(track.trackIndex)" : track.label, icon: "captions.bubble", highlighted: track.isSelected) {
                                             store.selectSubtitleTrack(id: track.id)
                                         }

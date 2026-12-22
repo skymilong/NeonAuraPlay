@@ -57,6 +57,12 @@ public struct MusicUiState: Codable, Equatable, Sendable {
     public var tracksTotalCount: Int
     public var hasMoreTracks: Bool
     public var isLoadingMoreTracks: Bool
+    public var activeCollectionKey: String?
+    public var collectionTracks: [JellyfinTrack]
+    public var collectionTracksTotalCount: Int
+    public var hasMoreCollectionTracks: Bool
+    public var isLoadingCollection: Bool
+    public var isLoadingMoreCollectionTracks: Bool
     public var detailSearchQuery: String
     public var isLoading: Bool
     public var isRefreshingDaily: Bool
@@ -102,6 +108,12 @@ public struct MusicUiState: Codable, Equatable, Sendable {
         tracksTotalCount: Int = 0,
         hasMoreTracks: Bool = false,
         isLoadingMoreTracks: Bool = false,
+        activeCollectionKey: String? = nil,
+        collectionTracks: [JellyfinTrack] = [],
+        collectionTracksTotalCount: Int = 0,
+        hasMoreCollectionTracks: Bool = false,
+        isLoadingCollection: Bool = false,
+        isLoadingMoreCollectionTracks: Bool = false,
         detailSearchQuery: String = "",
         isLoading: Bool = false,
         isRefreshingDaily: Bool = false,
@@ -146,6 +158,12 @@ public struct MusicUiState: Codable, Equatable, Sendable {
         self.tracksTotalCount = tracksTotalCount
         self.hasMoreTracks = hasMoreTracks
         self.isLoadingMoreTracks = isLoadingMoreTracks
+        self.activeCollectionKey = activeCollectionKey
+        self.collectionTracks = collectionTracks
+        self.collectionTracksTotalCount = collectionTracksTotalCount
+        self.hasMoreCollectionTracks = hasMoreCollectionTracks
+        self.isLoadingCollection = isLoadingCollection
+        self.isLoadingMoreCollectionTracks = isLoadingMoreCollectionTracks
         self.detailSearchQuery = detailSearchQuery
         self.isLoading = isLoading
         self.isRefreshingDaily = isRefreshingDaily
@@ -163,6 +181,74 @@ public struct MusicUiState: Codable, Equatable, Sendable {
         self.connectionStatus = connectionStatus
         self.lastSyncAtMs = lastSyncAtMs
         self.isOfflineFallback = isOfflineFallback
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case searchQuery, libraries, selectedLibraryId, librarySection, libraryDisplayLayout
+        case playlists, selectedPlaylist, dailyPicks, recentTracks, favoriteTracks, latestAlbums
+        case artists, artistsTotalCount, hasMoreArtists, isLoadingMoreArtists, selectedArtist, selectedArtistAlbums
+        case albums, albumsTotalCount, hasMoreAlbums, isLoadingMoreAlbums, selectedAlbum
+        case tracks, tracksTotalCount, hasMoreTracks, isLoadingMoreTracks
+        case activeCollectionKey, collectionTracks, collectionTracksTotalCount, hasMoreCollectionTracks
+        case isLoadingCollection, isLoadingMoreCollectionTracks
+        case detailSearchQuery, isLoading, isRefreshingDaily, error, queue, currentIndex, playMode
+        case audiobookQueueWindow, currentLyrics, sleepTimerRemainingSec, sleepTimerPresetMinutes
+        case playbackSpeed, testStatus, isTesting, connectionStatus, lastSyncAtMs, isOfflineFallback
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            searchQuery: try c.decodeIfPresent(String.self, forKey: .searchQuery) ?? "",
+            libraries: try c.decodeIfPresent([JellyfinLibraryView].self, forKey: .libraries) ?? [],
+            selectedLibraryId: try c.decodeIfPresent(String.self, forKey: .selectedLibraryId),
+            librarySection: try c.decodeIfPresent(MusicLibrarySection.self, forKey: .librarySection) ?? .ALBUMS,
+            libraryDisplayLayout: try c.decodeIfPresent(MusicLibraryDisplayLayout.self, forKey: .libraryDisplayLayout) ?? .GRID,
+            playlists: try c.decodeIfPresent([JellyfinPlaylist].self, forKey: .playlists) ?? [],
+            selectedPlaylist: try c.decodeIfPresent(JellyfinPlaylist.self, forKey: .selectedPlaylist),
+            dailyPicks: try c.decodeIfPresent([JellyfinTrack].self, forKey: .dailyPicks) ?? [],
+            recentTracks: try c.decodeIfPresent([JellyfinTrack].self, forKey: .recentTracks) ?? [],
+            favoriteTracks: try c.decodeIfPresent([JellyfinTrack].self, forKey: .favoriteTracks) ?? [],
+            latestAlbums: try c.decodeIfPresent([JellyfinAlbum].self, forKey: .latestAlbums) ?? [],
+            artists: try c.decodeIfPresent([JellyfinArtist].self, forKey: .artists) ?? [],
+            artistsTotalCount: try c.decodeIfPresent(Int.self, forKey: .artistsTotalCount) ?? 0,
+            hasMoreArtists: try c.decodeIfPresent(Bool.self, forKey: .hasMoreArtists) ?? false,
+            isLoadingMoreArtists: try c.decodeIfPresent(Bool.self, forKey: .isLoadingMoreArtists) ?? false,
+            selectedArtist: try c.decodeIfPresent(JellyfinArtist.self, forKey: .selectedArtist),
+            selectedArtistAlbums: try c.decodeIfPresent([JellyfinAlbum].self, forKey: .selectedArtistAlbums) ?? [],
+            albums: try c.decodeIfPresent([JellyfinAlbum].self, forKey: .albums) ?? [],
+            albumsTotalCount: try c.decodeIfPresent(Int.self, forKey: .albumsTotalCount) ?? 0,
+            hasMoreAlbums: try c.decodeIfPresent(Bool.self, forKey: .hasMoreAlbums) ?? false,
+            isLoadingMoreAlbums: try c.decodeIfPresent(Bool.self, forKey: .isLoadingMoreAlbums) ?? false,
+            selectedAlbum: try c.decodeIfPresent(JellyfinAlbum.self, forKey: .selectedAlbum),
+            tracks: try c.decodeIfPresent([JellyfinTrack].self, forKey: .tracks) ?? [],
+            tracksTotalCount: try c.decodeIfPresent(Int.self, forKey: .tracksTotalCount) ?? 0,
+            hasMoreTracks: try c.decodeIfPresent(Bool.self, forKey: .hasMoreTracks) ?? false,
+            isLoadingMoreTracks: try c.decodeIfPresent(Bool.self, forKey: .isLoadingMoreTracks) ?? false,
+            activeCollectionKey: try c.decodeIfPresent(String.self, forKey: .activeCollectionKey),
+            collectionTracks: try c.decodeIfPresent([JellyfinTrack].self, forKey: .collectionTracks) ?? [],
+            collectionTracksTotalCount: try c.decodeIfPresent(Int.self, forKey: .collectionTracksTotalCount) ?? 0,
+            hasMoreCollectionTracks: try c.decodeIfPresent(Bool.self, forKey: .hasMoreCollectionTracks) ?? false,
+            isLoadingCollection: try c.decodeIfPresent(Bool.self, forKey: .isLoadingCollection) ?? false,
+            isLoadingMoreCollectionTracks: try c.decodeIfPresent(Bool.self, forKey: .isLoadingMoreCollectionTracks) ?? false,
+            detailSearchQuery: try c.decodeIfPresent(String.self, forKey: .detailSearchQuery) ?? "",
+            isLoading: try c.decodeIfPresent(Bool.self, forKey: .isLoading) ?? false,
+            isRefreshingDaily: try c.decodeIfPresent(Bool.self, forKey: .isRefreshingDaily) ?? false,
+            error: try c.decodeIfPresent(String.self, forKey: .error),
+            queue: try c.decodeIfPresent([JellyfinTrack].self, forKey: .queue) ?? [],
+            currentIndex: try c.decodeIfPresent(Int.self, forKey: .currentIndex) ?? -1,
+            playMode: try c.decodeIfPresent(MusicPlayMode.self, forKey: .playMode) ?? .LOOP_ALL,
+            audiobookQueueWindow: try c.decodeIfPresent(AudiobookQueueWindow.self, forKey: .audiobookQueueWindow),
+            currentLyrics: try c.decodeIfPresent([SubtitleCue].self, forKey: .currentLyrics) ?? [],
+            sleepTimerRemainingSec: try c.decodeIfPresent(Int.self, forKey: .sleepTimerRemainingSec) ?? 0,
+            sleepTimerPresetMinutes: try c.decodeIfPresent(Int.self, forKey: .sleepTimerPresetMinutes) ?? 0,
+            playbackSpeed: try c.decodeIfPresent(Double.self, forKey: .playbackSpeed) ?? 1.0,
+            testStatus: try c.decodeIfPresent(String.self, forKey: .testStatus),
+            isTesting: try c.decodeIfPresent(Bool.self, forKey: .isTesting) ?? false,
+            connectionStatus: try c.decodeIfPresent(HomeConnectionStatus.self, forKey: .connectionStatus) ?? .IDLE,
+            lastSyncAtMs: try c.decodeIfPresent(Int64.self, forKey: .lastSyncAtMs) ?? 0,
+            isOfflineFallback: try c.decodeIfPresent(Bool.self, forKey: .isOfflineFallback) ?? false
+        )
     }
 }
 

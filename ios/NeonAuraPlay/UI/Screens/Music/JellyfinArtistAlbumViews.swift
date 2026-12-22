@@ -34,7 +34,7 @@ struct JellyfinArtistDetailView: View {
     @State private var overviewExpanded = false
 
     private var isRegular: Bool { horizontalSizeClass == .regular }
-    private var visibleTracks: [JellyfinTrack] { filterTracks(store.music.tracks, query: inlineQuery) }
+    private var visibleTracks: [JellyfinTrack] { filterTracks(store.music.collectionTracks, query: inlineQuery) }
     private var latestAlbum: JellyfinAlbum? {
         store.music.selectedArtistAlbums.max(by: { ($0.year ?? 0) < ($1.year ?? 0) })
             ?? store.music.selectedArtistAlbums.first
@@ -78,7 +78,7 @@ struct JellyfinArtistDetailView: View {
                             store.openAlbum(latest)
                         } label: {
                             HStack(spacing: 12) {
-                                AsyncArtworkImage(urlString: latest.imageUrl, cornerRadius: 10, placeholderIcon: "opticaldisc")
+                                AsyncArtworkImage(urlString: latest.imageUrl, cornerRadius: 10, placeholderIcon: "opticaldisc", maxPixelSize: 160)
                                     .frame(width: 48, height: 48)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("最新专辑")
@@ -131,30 +131,36 @@ struct JellyfinArtistDetailView: View {
                     .padding(.top, 2)
 
                     if selectedTab == .songs || !inlineQuery.trimmed.isEmpty {
-                        LazyVStack(spacing: 8) {
-                            ForEach(Array(visibleTracks.enumerated()), id: \.element.id) { idx, track in
-                                JellyfinTrackRow(
-                                    track: track,
-                                    isPlaying: store.music.currentTrack?.id == track.id,
-                                    indexNumber: idx + 1,
-                                    onPlay: { store.playMusic(track, queue: visibleTracks) },
-                                    onAddToPlaylist: { addToPlaylistTrack = track }
-                                )
+                        if store.music.isLoadingCollection && visibleTracks.isEmpty {
+                            CollectionTrackSkeletonRows(showCover: true)
+                        } else if visibleTracks.isEmpty {
+                            NeonEmptyStateView(icon: "music.note", title: inlineQuery.trimmed.isEmpty ? "暂无曲目" : "未筛选到匹配歌曲", message: "尝试清空筛选词或切换其他歌手。")
+                        } else {
+                            LazyVStack(spacing: 8) {
+                                ForEach(Array(visibleTracks.enumerated()), id: \.element.id) { idx, track in
+                                    JellyfinTrackRow(
+                                        track: track,
+                                        isPlaying: store.music.currentTrack?.id == track.id,
+                                        indexNumber: idx + 1,
+                                        onPlay: { store.playMusic(track, queue: visibleTracks) },
+                                        onAddToPlaylist: { addToPlaylistTrack = track }
+                                    )
+                                }
                             }
                         }
 
-                        if store.music.hasMoreTracks && inlineQuery.trimmed.isEmpty {
+                        if store.music.hasMoreCollectionTracks && !store.music.isLoadingCollection && inlineQuery.trimmed.isEmpty {
                             Button {
                                 store.loadMoreDetailTracks()
                             } label: {
                                 HStack(spacing: 8) {
-                                    if store.music.isLoadingMoreTracks { ProgressView() }
-                                    Text(store.music.isLoadingMoreTracks ? "正在加载更多..." : "加载更多曲目（\(store.music.tracks.count) / \(store.music.tracksTotalCount)）")
+                                    if store.music.isLoadingMoreCollectionTracks { ProgressView() }
+                                    Text(store.music.isLoadingMoreCollectionTracks ? "正在加载更多..." : "加载更多曲目（\(store.music.collectionTracks.count) / \(store.music.collectionTracksTotalCount)）")
                                 }
                                 .frame(maxWidth: .infinity)
                             }
                             .buttonStyle(NeonSecondaryButtonStyle())
-                            .disabled(store.music.isLoadingMoreTracks)
+                            .disabled(store.music.isLoadingMoreCollectionTracks)
                         }
                     } else {
                         if store.music.selectedArtistAlbums.isEmpty {
@@ -231,7 +237,7 @@ struct JellyfinArtistDetailView: View {
                 .accessibilityLabel("筛选曲目")
             }
 
-            AsyncArtworkImage(urlString: artist.imageUrl, cornerRadius: 999, placeholderIcon: "person.fill")
+            AsyncArtworkImage(urlString: artist.imageUrl, cornerRadius: 999, placeholderIcon: "person.fill", maxPixelSize: 512)
                 .frame(width: 112, height: 112)
                 .clipShape(Circle())
                 .overlay(Circle().stroke(Color.white.opacity(0.28), lineWidth: 2))
@@ -299,7 +305,7 @@ struct JellyfinArtistDetailView: View {
             // Full-bleed blurred artist photo backdrop inside .background so .scaledToFill never inflates layout width/height
             GeometryReader { geo in
                 ZStack {
-                    AsyncArtworkImage(urlString: artist.imageUrl, cornerRadius: 0, placeholderIcon: "person.fill")
+                    AsyncArtworkImage(urlString: artist.imageUrl, cornerRadius: 0, placeholderIcon: "person.fill", maxPixelSize: 240)
                         .scaledToFill()
                         .frame(width: geo.size.width, height: geo.size.height)
                         .blur(radius: 26)
@@ -336,7 +342,7 @@ struct JellyfinAlbumDetailView: View {
     @State private var artistPickerCandidates: [String] = []
     @State private var showArtistPicker = false
 
-    private var visibleTracks: [JellyfinTrack] { filterTracks(store.music.tracks, query: inlineQuery) }
+    private var visibleTracks: [JellyfinTrack] { filterTracks(store.music.collectionTracks, query: inlineQuery) }
 
     private func handleArtistTap() {
         let candidates = JellyfinMetadataParser.extractArtistCandidates(
@@ -397,7 +403,7 @@ struct JellyfinAlbumDetailView: View {
                             if let year = album.year {
                                 Text("\(year)")
                             }
-                            let total = store.music.tracksTotalCount > 0 ? store.music.tracksTotalCount : store.music.tracks.count
+                            let total = store.music.collectionTracksTotalCount > 0 ? store.music.collectionTracksTotalCount : store.music.collectionTracks.count
                             Text("· \(total) 首曲目")
                         }
                         .font(theme.captionFont(12))
@@ -455,30 +461,36 @@ struct JellyfinAlbumDetailView: View {
                         .neonCard(padding: 12)
                     }
 
-                    LazyVStack(spacing: 8) {
-                        ForEach(Array(visibleTracks.enumerated()), id: \.element.id) { idx, track in
-                            JellyfinTrackRow(
-                                track: track,
-                                isPlaying: store.music.currentTrack?.id == track.id,
-                                indexNumber: track.indexNumber ?? (idx + 1),
-                                onPlay: { store.playMusic(track, queue: visibleTracks) },
-                                onAddToPlaylist: { addToPlaylistTrack = track }
-                            )
+                    if store.music.isLoadingCollection && visibleTracks.isEmpty {
+                        CollectionTrackSkeletonRows(showCover: false)
+                    } else if visibleTracks.isEmpty {
+                        NeonEmptyStateView(icon: "opticaldisc", title: inlineQuery.trimmed.isEmpty ? "专辑暂无曲目" : "未筛选到匹配歌曲", message: "尝试清空筛选词或刷新媒体库。")
+                    } else {
+                        LazyVStack(spacing: 8) {
+                            ForEach(Array(visibleTracks.enumerated()), id: \.element.id) { idx, track in
+                                JellyfinTrackRow(
+                                    track: track,
+                                    isPlaying: store.music.currentTrack?.id == track.id,
+                                    indexNumber: track.indexNumber ?? (idx + 1),
+                                    onPlay: { store.playMusic(track, queue: visibleTracks) },
+                                    onAddToPlaylist: { addToPlaylistTrack = track }
+                                )
+                            }
                         }
                     }
 
-                    if store.music.hasMoreTracks && inlineQuery.trimmed.isEmpty {
+                    if store.music.hasMoreCollectionTracks && !store.music.isLoadingCollection && inlineQuery.trimmed.isEmpty {
                         Button {
                             store.loadMoreDetailTracks()
                         } label: {
                             HStack(spacing: 8) {
-                                if store.music.isLoadingMoreTracks { ProgressView() }
-                                Text(store.music.isLoadingMoreTracks ? "正在加载更多..." : "加载更多曲目（\(store.music.tracks.count) / \(store.music.tracksTotalCount)）")
+                                if store.music.isLoadingMoreCollectionTracks { ProgressView() }
+                                Text(store.music.isLoadingMoreCollectionTracks ? "正在加载更多..." : "加载更多曲目（\(store.music.collectionTracks.count) / \(store.music.collectionTracksTotalCount)）")
                             }
                             .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(NeonSecondaryButtonStyle())
-                        .disabled(store.music.isLoadingMoreTracks)
+                        .disabled(store.music.isLoadingMoreCollectionTracks)
                     }
                 }
                 .padding(.horizontal, 16)
@@ -519,7 +531,7 @@ struct JellyfinPlaylistDetailView: View {
             ?? playlist
     }
 
-    private var visibleTracks: [JellyfinTrack] { filterTracks(store.music.tracks, query: inlineQuery) }
+    private var visibleTracks: [JellyfinTrack] { filterTracks(store.music.collectionTracks, query: inlineQuery) }
 
     var body: some View {
         ScrollView {
@@ -570,7 +582,7 @@ struct JellyfinPlaylistDetailView: View {
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 2)
                                 .background(Capsule().fill(Color.white.opacity(0.2)))
-                            Text("\(store.music.tracks.count) 首歌曲")
+                            Text("\(store.music.collectionTracks.count) 首歌曲")
                                 .font(theme.captionFont(12))
                                 .foregroundStyle(.white.opacity(0.82))
                         }
@@ -641,7 +653,9 @@ struct JellyfinPlaylistDetailView: View {
                         .neonCard(padding: 12)
                     }
 
-                    if visibleTracks.isEmpty {
+                    if store.music.isLoadingCollection && visibleTracks.isEmpty {
+                        CollectionTrackSkeletonRows(showCover: true)
+                    } else if visibleTracks.isEmpty {
                         NeonEmptyStateView(icon: "music.note", title: inlineQuery.trimmed.isEmpty ? "歌单暂无曲目" : "未筛选到匹配歌曲", message: "在曲目菜单中选择「添加到歌单」即可充实此歌单。")
                     } else {
                         LazyVStack(spacing: 8) {

@@ -20,7 +20,8 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     @Published public internal(set) var musicCache = MusicCacheUiState()
     @Published public internal(set) var audiobookDetail = AudiobookDetailState()
     @Published public var mediaSearch = MediaSearchUiState()
-    @Published public private(set) var playerState = PlayerUiState()
+    public let playbackObserver = PlaybackStateObserver()
+    public var playerState: PlayerUiState { playbackObserver.state }
     @Published public private(set) var servers: [MediaServerEntity] = []
     @Published public private(set) var cachedSongs: [CachedSongEntity] = []
     @Published public private(set) var queueItems: [QueueItemEntity] = []
@@ -78,7 +79,23 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     internal var externalSearchTask: Task<Void, Never>?
     internal var subscriptionLoadTask: Task<Void, Never>?
     internal var audiobookSearchTask: Task<Void, Never>?
+    internal var audiobookSegmentTask: Task<Void, Never>?
     internal var detailSearchTask: Task<Void, Never>?
+    internal var libraryLoadTask: Task<Void, Never>?
+    internal var libraryLoadEpoch: Int64 = 0
+    internal var librarySectionLoadTask: Task<Void, Never>?
+    internal var collectionLoadTask: Task<Void, Never>?
+    internal var collectionLoadEpoch: Int64 = 0
+    internal var openArtistLookupTask: Task<Void, Never>?
+    internal var loadMoreAlbumsTask: Task<Void, Never>?
+    internal var loadMoreArtistsTask: Task<Void, Never>?
+    internal var loadMoreCollectionTracksTask: Task<Void, Never>?
+    internal var chartDetailLoadTask: Task<Void, Never>?
+    internal var chartDetailLoadEpoch: Int64 = 0
+    internal var libraryCatalogCache = BoundedLruTtlCache<LibraryCatalogSnapshot>(maxEntries: 8, staleAfterMs: 90_000) { $0.cachedAtMs }
+    internal var collectionDetailCache = BoundedLruTtlCache<CollectionDetailSnapshot>(maxEntries: 24, staleAfterMs: 180_000) { $0.cachedAtMs }
+    internal var chartDetailCache = BoundedLruTtlCache<CachedChartDetailEntry>(maxEntries: 8, staleAfterMs: 120_000) { $0.cachedAtMs }
+    internal var lastCacheAccountScope: String = ""
     internal var sessionPersistTask: Task<Void, Never>?
     internal var startupUpdateTask: Task<Void, Never>?
     internal var chartImportPollTasks: [String: Task<Void, Never>] = [:]
@@ -167,8 +184,11 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         }
         playerEngine.statePublisher.sink { [weak self] next in
             guard let self else { return }
-            let paused = self.playerState.isPlaying && !next.isPlaying && next.loadedStreamUrl == self.playerState.loadedStreamUrl
-            self.playerState = next
+            let previous = self.playbackObserver.state
+            let paused = previous.isPlaying && !next.isPlaying && next.loadedStreamUrl == previous.loadedStreamUrl
+            if previous != next {
+                self.playbackObserver.state = next
+            }
             if paused {
                 self.persistCurrentPlayback()
                 self.schedulePersistSession()
@@ -212,8 +232,66 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public func shutdown() {
         onAppBackgrounded()
         cancelAllChartImportPolls()
+        cancelDrillDownAndPaginationTasks()
+        libraryLoadTask?.cancel()
+        librarySectionLoadTask?.cancel()
+        chartDetailLoadTask?.cancel()
+        audiobookSegmentTask?.cancel()
         ticker?.cancel(); searchTask?.cancel(); suggestionSearchTask?.cancel(); catalogSearchTask?.cancel(); externalSearchTask?.cancel(); subscriptionLoadTask?.cancel(); audiobookSearchTask?.cancel(); detailSearchTask?.cancel(); startupUpdateTask?.cancel()
+        clearAllSessionCaches()
         voiceEngine?.stopListening(); lanServer.stop(); playerEngine.stop()
+    }
+
+    internal func ensureCacheAccountScope(_ config: JellyfinConfig) -> String {
+        let userPart = config.userId.trimmed.isEmpty ? config.username.trimmed : config.userId.trimmed
+        let scope = MediaCacheKeys.accountScope(serverUrl: config.serverUrl, userId: userPart)
+        if !lastCacheAccountScope.isEmpty && lastCacheAccountScope != scope {
+            libraryCatalogCache.clear()
+            collectionDetailCache.clear()
+        }
+        lastCacheAccountScope = scope
+        return scope
+    }
+
+    internal func cancelDrillDownAndPaginationTasks() {
+        collectionLoadTask?.cancel()
+        collectionLoadTask = nil
+        detailSearchTask?.cancel()
+        detailSearchTask = nil
+        loadMoreCollectionTracksTask?.cancel()
+        loadMoreCollectionTracksTask = nil
+        loadMoreAlbumsTask?.cancel()
+        loadMoreAlbumsTask = nil
+        loadMoreArtistsTask?.cancel()
+        loadMoreArtistsTask = nil
+        openArtistLookupTask?.cancel()
+        openArtistLookupTask = nil
+    }
+
+    internal func clearAllSessionCaches() {
+        libraryCatalogCache.clear()
+        collectionDetailCache.clear()
+        chartDetailCache.clear()
+    }
+
+    internal func clearCollectionDetailState() {
+        music.activeCollectionKey = nil
+        music.collectionTracks = []
+        music.collectionTracksTotalCount = 0
+        music.hasMoreCollectionTracks = false
+        music.isLoadingCollection = false
+        music.isLoadingMoreCollectionTracks = false
+    }
+
+    internal func reconcileTrackList(_ list: [JellyfinTrack], favIds: Set<String>) -> [JellyfinTrack] {
+        guard !list.isEmpty else { return list }
+        return list.map { track in
+            let flag = favIds.contains(track.id)
+            if track.isFavorite == flag { return track }
+            var copy = track
+            copy.isFavorite = flag
+            return copy
+        }
     }
     public func refreshDatabase() async {
         let snapshot = await database.snapshot()
@@ -316,13 +394,21 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
                 next.jellyfinConfig = result.resolvedConfig
                 try await self.updateSettings(next)
                 if switchedAccount {
+                    self.libraryLoadTask?.cancel()
+                    self.librarySectionLoadTask?.cancel()
+                    self.cancelDrillDownAndPaginationTasks()
+                    self.libraryLoadEpoch += 1
+                    self.collectionLoadEpoch += 1
+                    self.clearAllSessionCaches()
                     self.libraryQueueStore.clearAll()
                     self.pendingRestoredLibraryTrackId = nil
                     self.pendingRestoredPositionMs = 0
                     self.music.selectedLibraryId = nil
                     self.music.selectedAlbum = nil
                     self.music.selectedArtist = nil
+                    self.music.selectedArtistAlbums = []
                     self.music.selectedPlaylist = nil
+                    self.clearCollectionDetailState()
                     self.music.queue = []
                     self.music.currentIndex = -1
                     self.music.audiobookQueueWindow = nil
@@ -594,17 +680,37 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         await refreshDatabase()
     }
     public func adjustSubtitleOffset(_ deltaMs: Int64) { subtitleOffsetMs += deltaMs; if let id = activeCachedSong?.id { perform { try await self.database.transaction { state in if let i = state.cachedSongs.firstIndex(where: { $0.id == id }) { state.cachedSongs[i].subtitleOffsetMs = self.subtitleOffsetMs } } } } }
-    public func loadMusicHub() {
-        guard settings.jellyfinConfig.isConfigured else { return }
-        hydrateOfflineCatalogIfNeeded()
-        music.isLoading = true
-        music.connectionStatus = .SYNCING
-        Task {
-            defer { self.music.isLoading = false }
-            let c = self.settings.jellyfinConfig
+    public func loadMusicHub(userInitiatedRefresh: Bool = false, silentBackgroundRefresh: Bool = false) {
+        let c = settings.jellyfinConfig
+        guard c.isConfigured else { return }
+        let accountScope = ensureCacheAccountScope(c)
+        if userInitiatedRefresh {
+            libraryCatalogCache.clear()
+            collectionDetailCache.clear()
+        }
+        libraryLoadTask?.cancel()
+        librarySectionLoadTask?.cancel()
+        libraryLoadEpoch += 1
+        let requestEpoch = libraryLoadEpoch
+
+        if !silentBackgroundRefresh {
+            hydrateOfflineCatalogIfNeeded()
+            music.isLoading = true
+            music.connectionStatus = .SYNCING
+        }
+
+        libraryLoadTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.libraryLoadEpoch == requestEpoch {
+                    self.music.isLoading = false
+                }
+            }
             await self.hydrateLocalFavorites(config: c)
+            guard self.libraryLoadEpoch == requestEpoch && !Task.isCancelled else { return }
             do {
                 let libs = try await self.jellyfin.fetchMediaLibraries(c)
+                guard self.libraryLoadEpoch == requestEpoch && !Task.isCancelled else { return }
                 self.music.libraries = libs
                 if let sel = self.music.selectedLibraryId, !libs.contains(where: { $0.id == sel }) {
                     self.music.selectedLibraryId = nil
@@ -612,11 +718,16 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
                 let libId = self.music.selectedLibraryId
                 let includeFolders = self.isCurrentLibraryAudiobookLike
                 let isActiveAudiobook = self.isSelectedLibrarySpecificallyAudiobook
+                let needsArtists = !isActiveAudiobook && self.music.librarySection == .ARTISTS
+
                 async let dailyTask = self.jellyfin.fetchDailyRecommendations(c, parentId: libId)
                 async let recentTask = try? self.jellyfin.fetchResumeAndRecent(c, parentId: libId)
                 async let latestTask = try? self.jellyfin.fetchLatestAdditions(c, parentId: libId)
                 async let playlistTask = try? self.jellyfin.fetchPlaylists(c)
                 async let albumPageTask = try? self.jellyfin.fetchAlbumsPaged(c, parentId: libId, includeFolders: includeFolders, startIndex: 0, limit: 60)
+                async let artistPageTask: JellyfinPage<JellyfinArtist>? = needsArtists
+                    ? (try? await self.jellyfin.fetchArtistsPaged(c, parentId: libId, startIndex: 0, limit: 60))
+                    : nil
                 async let latestEpisodesTask: JellyfinPage<JellyfinTrack>? = isActiveAudiobook
                     ? (try? await self.jellyfin.fetchTracksPaged(
                         c,
@@ -628,29 +739,71 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
                     ))
                     : nil
 
-                self.music.dailyPicks = (try? await dailyTask) ?? self.music.dailyPicks
-                self.music.recentTracks = (await recentTask) ?? self.music.recentTracks
-                self.music.latestAlbums = (await latestTask) ?? self.music.latestAlbums
-                self.music.playlists = (await playlistTask) ?? self.music.playlists
-                if let albumPage = await albumPageTask {
+                let daily = (try? await dailyTask) ?? self.music.dailyPicks
+                let recent = (await recentTask) ?? self.music.recentTracks
+                let latest = (await latestTask) ?? self.music.latestAlbums
+                let playlists = (await playlistTask) ?? self.music.playlists
+                let albumPage = await albumPageTask
+                let artistPage = await artistPageTask
+                let episodesPage = await latestEpisodesTask
+
+                guard self.libraryLoadEpoch == requestEpoch && !Task.isCancelled else { return }
+
+                self.music.dailyPicks = daily
+                self.music.recentTracks = recent
+                self.music.latestAlbums = latest
+                self.music.playlists = playlists
+                if let albumPage {
                     self.music.albums = albumPage.items
                     self.music.albumsTotalCount = albumPage.totalCount
                     self.music.hasMoreAlbums = albumPage.hasMore
                 }
-                if let episodesPage = await latestEpisodesTask {
+                if let artistPage {
+                    self.music.artists = artistPage.items
+                    self.music.artistsTotalCount = artistPage.totalCount
+                    self.music.hasMoreArtists = artistPage.hasMore
+                }
+                if let episodesPage {
                     self.music.tracks = episodesPage.items
                     self.music.tracksTotalCount = episodesPage.totalCount
                     self.music.hasMoreTracks = episodesPage.hasMore
                 }
                 await self.syncAndMergeFavorites(config: c)
+                guard self.libraryLoadEpoch == requestEpoch && !Task.isCancelled else { return }
+
+                let nowMs = Date.nowMilliseconds
                 self.music.error = nil
                 self.music.connectionStatus = .ONLINE
                 self.music.isOfflineFallback = false
-                self.music.lastSyncAtMs = Date.nowMilliseconds
+                self.music.lastSyncAtMs = nowMs
+
+                let snapshot = LibraryCatalogSnapshot(
+                    libraryId: libId,
+                    playlists: self.music.playlists,
+                    dailyPicks: self.music.dailyPicks,
+                    recentTracks: self.music.recentTracks,
+                    latestAlbums: self.music.latestAlbums,
+                    artists: self.music.artists,
+                    artistsTotalCount: self.music.artistsTotalCount,
+                    hasMoreArtists: self.music.hasMoreArtists,
+                    albums: self.music.albums,
+                    albumsTotalCount: self.music.albumsTotalCount,
+                    hasMoreAlbums: self.music.hasMoreAlbums,
+                    tracks: self.music.tracks,
+                    tracksTotalCount: self.music.tracksTotalCount,
+                    hasMoreTracks: self.music.hasMoreTracks,
+                    cachedAtMs: nowMs
+                )
+                self.libraryCatalogCache.put(
+                    MediaCacheKeys.libraryKey(accountScope: accountScope, libraryId: libId),
+                    value: snapshot
+                )
                 self.persistOfflineCatalogSnapshot()
                 self.refreshMusicCacheStats()
+            } catch is CancellationError {
             } catch {
-                if !self.fallbackToOfflineCatalogIfAvailable(error: error) {
+                guard self.libraryLoadEpoch == requestEpoch && !Task.isCancelled else { return }
+                if !silentBackgroundRefresh && !self.fallbackToOfflineCatalogIfAvailable(error: error) {
                     self.music.connectionStatus = .OFFLINE
                     self.music.error = error.localizedDescription
                     self.report(error)
@@ -670,25 +823,62 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         }
     }
     public func setMusicLibrarySection(_ section: MusicLibrarySection) {
+        cancelDrillDownAndPaginationTasks()
+        collectionLoadEpoch += 1
+        music.selectedArtist = nil
+        music.selectedArtistAlbums = []
+        music.selectedAlbum = nil
+        music.selectedPlaylist = nil
+        music.detailSearchQuery = ""
+        clearCollectionDetailState()
         music.librarySection = section
         schedulePersistSession()
-        perform {
-            let c = self.settings.jellyfinConfig
-            switch section {
-            case .ARTISTS:
-                let page = try await self.jellyfin.fetchArtistsPaged(c, parentId: self.music.selectedLibraryId, startIndex: 0, limit: 60)
-                self.music.artists = page.items
-                self.music.artistsTotalCount = page.totalCount
-                self.music.hasMoreArtists = page.hasMore
-            case .ALBUMS:
-                let page = try await self.jellyfin.fetchAlbumsPaged(c, parentId: self.music.selectedLibraryId, includeFolders: self.isCurrentLibraryAudiobookLike, startIndex: 0, limit: 60)
-                self.music.albums = page.items
-                self.music.albumsTotalCount = page.totalCount
-                self.music.hasMoreAlbums = page.hasMore
-            case .PLAYLISTS:
-                self.music.playlists = (try? await self.jellyfin.fetchPlaylists(c)) ?? self.music.playlists
-            case .FAVORITES:
-                await self.syncAndMergeFavorites(config: c)
+
+        librarySectionLoadTask?.cancel()
+        let requestEpoch = libraryLoadEpoch
+        let activeLibId = music.selectedLibraryId
+        let c = settings.jellyfinConfig
+        let accountScope = ensureCacheAccountScope(c)
+
+        librarySectionLoadTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                switch section {
+                case .ARTISTS:
+                    let page = try await self.jellyfin.fetchArtistsPaged(c, parentId: activeLibId, startIndex: 0, limit: 60)
+                    guard self.libraryLoadEpoch == requestEpoch && self.music.selectedLibraryId == activeLibId && !Task.isCancelled else { return }
+                    self.music.artists = page.items
+                    self.music.artistsTotalCount = page.totalCount
+                    self.music.hasMoreArtists = page.hasMore
+                case .ALBUMS:
+                    let page = try await self.jellyfin.fetchAlbumsPaged(c, parentId: activeLibId, includeFolders: self.isCurrentLibraryAudiobookLike, startIndex: 0, limit: 60)
+                    guard self.libraryLoadEpoch == requestEpoch && self.music.selectedLibraryId == activeLibId && !Task.isCancelled else { return }
+                    self.music.albums = page.items
+                    self.music.albumsTotalCount = page.totalCount
+                    self.music.hasMoreAlbums = page.hasMore
+                case .PLAYLISTS:
+                    let lists = try await self.jellyfin.fetchPlaylists(c)
+                    guard self.libraryLoadEpoch == requestEpoch && !Task.isCancelled else { return }
+                    self.music.playlists = lists
+                case .FAVORITES:
+                    await self.syncAndMergeFavorites(config: c)
+                }
+                guard self.libraryLoadEpoch == requestEpoch && self.music.selectedLibraryId == activeLibId && !Task.isCancelled else { return }
+                let libKey = MediaCacheKeys.libraryKey(accountScope: accountScope, libraryId: activeLibId)
+                if var cached = self.libraryCatalogCache.get(libKey) {
+                    cached.artists = self.music.artists
+                    cached.artistsTotalCount = self.music.artistsTotalCount
+                    cached.hasMoreArtists = self.music.hasMoreArtists
+                    cached.albums = self.music.albums
+                    cached.albumsTotalCount = self.music.albumsTotalCount
+                    cached.hasMoreAlbums = self.music.hasMoreAlbums
+                    cached.playlists = self.music.playlists
+                    self.libraryCatalogCache.put(libKey, value: cached)
+                }
+            } catch is CancellationError {
+            } catch {
+                guard self.libraryLoadEpoch == requestEpoch && !Task.isCancelled else { return }
+                self.report(error)
             }
         }
     }
@@ -704,18 +894,71 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         }
     }
     public func openArtist(_ artist: JellyfinArtist) {
+        cancelDrillDownAndPaginationTasks()
+        collectionLoadEpoch += 1
+        let requestEpoch = collectionLoadEpoch
+        let cfg = settings.jellyfinConfig
+        let scope = ensureCacheAccountScope(cfg)
+        let cacheKey = MediaCacheKeys.artistKey(accountScope: scope, artistId: artist.id)
+        let cached = collectionDetailCache.get(cacheKey)
+        let favIds = Set(music.favoriteTracks.map(\.id))
+
         music.selectedArtist = artist
         music.selectedAlbum = nil
         music.selectedPlaylist = nil
         music.detailSearchQuery = ""
         audiobookDetail = AudiobookDetailState()
-        perform {
-            self.music.selectedArtistAlbums = try await self.jellyfin.fetchAlbumsPaged(self.settings.jellyfinConfig, artistId: artist.id, startIndex: 0, limit: 60).items
-            let page = try await self.jellyfin.fetchTracksPaged(self.settings.jellyfinConfig, artistId: artist.id, startIndex: 0, limit: 150)
-            self.music.tracks = page.items
-            self.music.tracksTotalCount = page.totalCount
-            self.music.hasMoreTracks = page.hasMore
-            self.reconcileFavoriteFlags()
+        music.activeCollectionKey = cacheKey
+        music.isLoadingMoreCollectionTracks = false
+
+        if let cached {
+            music.selectedArtistAlbums = cached.artistAlbums
+            music.collectionTracks = reconcileTrackList(cached.tracks, favIds: favIds)
+            music.collectionTracksTotalCount = cached.totalCount
+            music.hasMoreCollectionTracks = cached.hasMore
+            music.isLoadingCollection = false
+            if !collectionDetailCache.isStale(cached) {
+                return
+            }
+        } else {
+            music.selectedArtistAlbums = []
+            music.collectionTracks = []
+            music.collectionTracksTotalCount = 0
+            music.hasMoreCollectionTracks = false
+            music.isLoadingCollection = true
+        }
+
+        let silentRevalidate = cached != nil
+        collectionLoadTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                async let albumsTask = self.jellyfin.fetchAlbumsPaged(cfg, artistId: artist.id, startIndex: 0, limit: 60)
+                async let tracksTask = self.jellyfin.fetchTracksPaged(cfg, artistId: artist.id, startIndex: 0, limit: 150)
+                let (albumsPage, tracksPage) = try await (albumsTask, tracksTask)
+                guard self.collectionLoadEpoch == requestEpoch && self.music.selectedArtist?.id == artist.id && !Task.isCancelled else { return }
+                let latestFavs = Set(self.music.favoriteTracks.map(\.id))
+                let reconciled = self.reconcileTrackList(tracksPage.items, favIds: latestFavs)
+                let snap = CollectionDetailSnapshot(
+                    key: cacheKey,
+                    tracks: reconciled,
+                    totalCount: tracksPage.totalCount,
+                    hasMore: tracksPage.hasMore,
+                    artistAlbums: albumsPage.items
+                )
+                self.collectionDetailCache.put(cacheKey, value: snap)
+                self.music.selectedArtistAlbums = albumsPage.items
+                self.music.collectionTracks = reconciled
+                self.music.collectionTracksTotalCount = tracksPage.totalCount
+                self.music.hasMoreCollectionTracks = tracksPage.hasMore
+                self.music.isLoadingCollection = false
+            } catch is CancellationError {
+            } catch {
+                guard self.collectionLoadEpoch == requestEpoch && self.music.selectedArtist?.id == artist.id && !Task.isCancelled else { return }
+                self.music.isLoadingCollection = false
+                if !silentRevalidate {
+                    self.report(error)
+                }
+            }
         }
     }
     public func openAlbum(_ album: JellyfinAlbum) {
@@ -723,43 +966,146 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
             openAudiobookDetail(album)
             return
         }
+        cancelDrillDownAndPaginationTasks()
+        collectionLoadEpoch += 1
+        let requestEpoch = collectionLoadEpoch
+        let cfg = settings.jellyfinConfig
+        let scope = ensureCacheAccountScope(cfg)
+        let cacheKey = MediaCacheKeys.albumKey(accountScope: scope, albumId: album.id)
+        let cached = collectionDetailCache.get(cacheKey)
+        let favIds = Set(music.favoriteTracks.map(\.id))
+
         music.selectedArtist = nil
+        music.selectedArtistAlbums = []
         music.selectedPlaylist = nil
         music.selectedAlbum = album
         music.detailSearchQuery = ""
         audiobookDetail = AudiobookDetailState()
-        perform {
-            let page = try await self.jellyfin.fetchTracksPaged(self.settings.jellyfinConfig, albumId: album.id, startIndex: 0, limit: 150)
-            if page.totalCount > 80 || page.items.contains(where: \.isAudiobook) {
-                self.music.selectedAlbum = nil
-                self.openAudiobookDetail(album, initialTotal: page.totalCount)
+        music.activeCollectionKey = cacheKey
+        music.isLoadingMoreCollectionTracks = false
+
+        if let cached {
+            music.collectionTracks = reconcileTrackList(cached.tracks, favIds: favIds)
+            music.collectionTracksTotalCount = cached.totalCount
+            music.hasMoreCollectionTracks = cached.hasMore
+            music.isLoadingCollection = false
+            if !collectionDetailCache.isStale(cached) {
                 return
             }
-            self.music.tracks = page.items
-            self.music.tracksTotalCount = page.totalCount
-            self.music.hasMoreTracks = page.hasMore
-            self.reconcileFavoriteFlags()
+        } else {
+            music.collectionTracks = []
+            music.collectionTracksTotalCount = 0
+            music.hasMoreCollectionTracks = false
+            music.isLoadingCollection = true
+        }
+
+        let silentRevalidate = cached != nil
+        collectionLoadTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let page = try await self.jellyfin.fetchTracksPaged(cfg, albumId: album.id, startIndex: 0, limit: 150)
+                guard self.collectionLoadEpoch == requestEpoch && self.music.selectedAlbum?.id == album.id && !Task.isCancelled else { return }
+                if page.totalCount > 80 || page.items.contains(where: \.isAudiobook) {
+                    self.music.selectedAlbum = nil
+                    self.clearCollectionDetailState()
+                    self.openAudiobookDetail(album, initialTotal: page.totalCount)
+                    return
+                }
+                let latestFavs = Set(self.music.favoriteTracks.map(\.id))
+                let reconciled = self.reconcileTrackList(page.items, favIds: latestFavs)
+                let snap = CollectionDetailSnapshot(
+                    key: cacheKey,
+                    tracks: reconciled,
+                    totalCount: page.totalCount,
+                    hasMore: page.hasMore
+                )
+                self.collectionDetailCache.put(cacheKey, value: snap)
+                self.music.collectionTracks = reconciled
+                self.music.collectionTracksTotalCount = page.totalCount
+                self.music.hasMoreCollectionTracks = page.hasMore
+                self.music.isLoadingCollection = false
+            } catch is CancellationError {
+            } catch {
+                guard self.collectionLoadEpoch == requestEpoch && self.music.selectedAlbum?.id == album.id && !Task.isCancelled else { return }
+                self.music.isLoadingCollection = false
+                if !silentRevalidate {
+                    self.report(error)
+                }
+            }
         }
     }
     public func openPlaylist(_ playlist: JellyfinPlaylist) {
+        cancelDrillDownAndPaginationTasks()
+        collectionLoadEpoch += 1
+        let requestEpoch = collectionLoadEpoch
+        let cfg = settings.jellyfinConfig
+        let scope = ensureCacheAccountScope(cfg)
+        let cacheKey = MediaCacheKeys.playlistKey(accountScope: scope, playlistId: playlist.id)
+        let cached = collectionDetailCache.get(cacheKey)
+        let favIds = Set(music.favoriteTracks.map(\.id))
+
         music.selectedArtist = nil
+        music.selectedArtistAlbums = []
         music.selectedAlbum = nil
         music.selectedPlaylist = playlist
         music.detailSearchQuery = ""
         audiobookDetail = AudiobookDetailState()
-        perform {
-            let items = try await self.jellyfin.fetchPlaylistTracks(self.settings.jellyfinConfig, playlistId: playlist.id)
-            self.music.tracks = items
-            self.music.tracksTotalCount = items.count
-            self.music.hasMoreTracks = false
-            self.reconcileFavoriteFlags()
+        music.activeCollectionKey = cacheKey
+        music.isLoadingMoreCollectionTracks = false
+
+        if let cached {
+            music.collectionTracks = reconcileTrackList(cached.tracks, favIds: favIds)
+            music.collectionTracksTotalCount = cached.totalCount
+            music.hasMoreCollectionTracks = false
+            music.isLoadingCollection = false
+            if !collectionDetailCache.isStale(cached) {
+                return
+            }
+        } else {
+            music.collectionTracks = []
+            music.collectionTracksTotalCount = 0
+            music.hasMoreCollectionTracks = false
+            music.isLoadingCollection = true
+        }
+
+        let silentRevalidate = cached != nil
+        collectionLoadTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let items = try await self.jellyfin.fetchPlaylistTracks(cfg, playlistId: playlist.id)
+                guard self.collectionLoadEpoch == requestEpoch && self.music.selectedPlaylist?.id == playlist.id && !Task.isCancelled else { return }
+                let latestFavs = Set(self.music.favoriteTracks.map(\.id))
+                let reconciled = self.reconcileTrackList(items, favIds: latestFavs)
+                let snap = CollectionDetailSnapshot(
+                    key: cacheKey,
+                    tracks: reconciled,
+                    totalCount: reconciled.count,
+                    hasMore: false
+                )
+                self.collectionDetailCache.put(cacheKey, value: snap)
+                self.music.collectionTracks = reconciled
+                self.music.collectionTracksTotalCount = reconciled.count
+                self.music.hasMoreCollectionTracks = false
+                self.music.isLoadingCollection = false
+            } catch is CancellationError {
+            } catch {
+                guard self.collectionLoadEpoch == requestEpoch && self.music.selectedPlaylist?.id == playlist.id && !Task.isCancelled else { return }
+                self.music.isLoadingCollection = false
+                if !silentRevalidate {
+                    self.report(error)
+                }
+            }
         }
     }
     public func closeMusicDetail() {
+        cancelDrillDownAndPaginationTasks()
+        collectionLoadEpoch += 1
         music.selectedArtist = nil
+        music.selectedArtistAlbums = []
         music.selectedAlbum = nil
         music.selectedPlaylist = nil
         music.detailSearchQuery = ""
+        clearCollectionDetailState()
         audiobookDetail = AudiobookDetailState()
     }
     public func createMusicPlaylist(name: String, tracks: [JellyfinTrack] = [], isPublic: Bool = false, overview: String = "") {

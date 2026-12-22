@@ -310,6 +310,7 @@ struct AddToPlaylistDialog: View {
 
 struct MusicTimerAndSpeedContent: View {
     @EnvironmentObject private var store: NeonAuraStore
+    @EnvironmentObject private var playback: PlaybackStateObserver
     @Environment(\.neonTheme) private var theme
 
     @State private var selectedTab: MusicTimerTab
@@ -489,7 +490,7 @@ struct MusicTimerAndSpeedContent: View {
     }
 
     private var speedSection: some View {
-        let currentSpeed = store.appMode == .MUSIC ? store.music.playbackSpeed : store.playerState.playbackSpeed
+        let currentSpeed = store.appMode == .MUSIC ? store.music.playbackSpeed : playback.state.playbackSpeed
         return VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("当前播放倍速")

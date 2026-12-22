@@ -220,11 +220,16 @@ struct AudiobookDetailScreen: View {
 
     private var mainChapterView: some View {
         GeometryReader { proxy in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    if let album = detail.album {
-                        immersiveBookHero(album)
-                    }
+            ScrollViewReader { scrollProxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Color.clear
+                            .frame(height: 0)
+                            .id("audiobook_top")
+
+                        if let album = detail.album {
+                            immersiveBookHero(album)
+                        }
 
                     VStack(alignment: .leading, spacing: 14) {
                         if let album = detail.album, !album.overview.isEmpty {
@@ -264,7 +269,9 @@ struct AudiobookDetailScreen: View {
                             icon: "list.number"
                         )
 
-                        if detail.isLoadingSegment {
+                        if detail.isLoadingSegment && detail.segmentTracks.isEmpty {
+                            CollectionTrackSkeletonRows(showCover: false)
+                        } else if detail.isLoadingSegment {
                             ProgressView("正在加载剧集...")
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 36)
@@ -298,6 +305,14 @@ struct AudiobookDetailScreen: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
                     .padding(.bottom, 100)
+                }
+                }
+                .id("audiobook:\(detail.album?.id ?? "")")
+                .onChange(of: detail.selectedSegmentIndex) { _ in
+                    scrollProxy.scrollTo("audiobook_top", anchor: .top)
+                }
+                .onChange(of: detail.sortAscending) { _ in
+                    scrollProxy.scrollTo("audiobook_top", anchor: .top)
                 }
             }
         }

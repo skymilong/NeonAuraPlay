@@ -154,7 +154,8 @@ struct VinylPeekCoverArtwork: View {
             AsyncArtworkImage(
                 urlString: imageUrl,
                 cornerRadius: 16,
-                placeholderIcon: placeholderIcon
+                placeholderIcon: placeholderIcon,
+                maxPixelSize: 320
             )
             .frame(width: size, height: size)
             .shadow(color: Color.black.opacity(0.35), radius: 16, y: 8)
@@ -227,7 +228,8 @@ struct ImmersiveBlurredCoverHero<TopTrailing: View, MetaContent: View>: View {
                         AsyncArtworkImage(
                             urlString: coverUrl,
                             cornerRadius: 0,
-                            placeholderIcon: placeholderIcon
+                            placeholderIcon: placeholderIcon,
+                            maxPixelSize: 240
                         )
                         .scaledToFill()
                         .frame(width: geo.size.width, height: geo.size.height)
@@ -260,6 +262,58 @@ struct ImmersiveBlurredCoverHero<TopTrailing: View, MetaContent: View>: View {
                 HeroFloatingPillBar(actions: pillActions)
                     .padding(.top, -22)
                     .padding(.bottom, 6)
+            }
+        }
+    }
+}
+
+// MARK: - Collection Track Skeleton Rows (v1.0.18)
+
+struct CollectionTrackSkeletonRows: View {
+    @Environment(\.neonTheme) private var theme
+    var showCover: Bool = true
+    var rowCount: Int = 6
+    @State private var pulse = false
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ForEach(0..<rowCount, id: \.self) { index in
+                HStack(spacing: 12) {
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(theme.surfaceElevated.opacity(pulse ? 0.5 : 0.85))
+                        .frame(width: 20, height: 14)
+
+                    if showCover {
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(theme.surfaceElevated.opacity(pulse ? 0.5 : 0.85))
+                            .frame(width: 44, height: 44)
+                    }
+
+                    VStack(alignment: .leading, spacing: 7) {
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(theme.surfaceElevated.opacity(pulse ? 0.5 : 0.85))
+                            .frame(height: 14)
+                            .frame(maxWidth: index.isMultiple(of: 2) ? 210 : 165, alignment: .leading)
+
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(theme.surfaceElevated.opacity(pulse ? 0.35 : 0.65))
+                            .frame(height: 11)
+                            .frame(maxWidth: index.isMultiple(of: 2) ? 130 : 105, alignment: .leading)
+                    }
+
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .background(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(theme.surface.opacity(0.65))
+                )
+            }
+        }
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) {
+                pulse = true
             }
         }
     }

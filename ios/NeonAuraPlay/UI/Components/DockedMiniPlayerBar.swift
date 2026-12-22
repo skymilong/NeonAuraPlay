@@ -3,16 +3,17 @@ import NeonAuraCore
 
 struct DockedMiniPlayerBar: View {
     @EnvironmentObject private var store: NeonAuraStore
+    @EnvironmentObject private var playback: PlaybackStateObserver
     @Environment(\.neonTheme) private var theme
     var onOpenQueue: (() -> Void)? = nil
 
     private var hasActiveMedia: Bool {
         if store.appMode == .MUSIC {
-            return store.music.currentTrack != nil || store.playerState.loadedStreamUrl != nil
+            return store.music.currentTrack != nil || playback.state.loadedStreamUrl != nil
         } else if store.videoSubMode == .KTV {
-            return store.currentQueueItem != nil || store.playerState.loadedStreamUrl != nil || store.playerState.loadedVideoPath != nil
+            return store.currentQueueItem != nil || playback.state.loadedStreamUrl != nil || playback.state.loadedVideoPath != nil
         } else {
-            return store.videoHub.currentVideo != nil || store.playerState.loadedStreamUrl != nil || store.playerState.loadedVideoPath != nil
+            return store.videoHub.currentVideo != nil || playback.state.loadedStreamUrl != nil || playback.state.loadedVideoPath != nil
         }
     }
 
@@ -58,8 +59,8 @@ struct DockedMiniPlayerBar: View {
     }
 
     private var progressFraction: Double {
-        guard store.playerState.durationMs > 0 else { return 0 }
-        return min(1.0, max(0.0, Double(store.playerState.positionMs) / Double(store.playerState.durationMs)))
+        guard playback.state.durationMs > 0 else { return 0 }
+        return min(1.0, max(0.0, Double(playback.state.positionMs) / Double(playback.state.durationMs)))
     }
 
     private var modeBadgeText: String {
@@ -67,7 +68,7 @@ struct DockedMiniPlayerBar: View {
             if store.music.currentTrack?.isChartPreview == true { return "试听" }
             return store.music.currentTrack?.isAudiobook == true ? "有声书" : "音乐"
         } else if store.videoSubMode == .KTV {
-            return store.playerState.vocalChannelMode.shortLabel
+            return playback.state.vocalChannelMode.shortLabel
         } else {
             return "观影"
         }
@@ -98,7 +99,8 @@ struct DockedMiniPlayerBar: View {
                         urlString: artworkUrl,
                         authHeader: artworkAuth,
                         cornerRadius: 10,
-                        placeholderIcon: store.appMode == .MUSIC ? "music.note" : (store.videoSubMode == .KTV ? "mic.fill" : "film")
+                        placeholderIcon: store.appMode == .MUSIC ? "music.note" : (store.videoSubMode == .KTV ? "mic.fill" : "film"),
+                        maxPixelSize: 160
                     )
                     .frame(width: 44, height: 44)
 
@@ -133,9 +135,9 @@ struct DockedMiniPlayerBar: View {
                         Button {
                             store.toggleVocal()
                         } label: {
-                            Image(systemName: store.playerState.vocalChannelMode == .LEFT_ONLY ? "mic.slash.fill" : "mic.fill")
+                            Image(systemName: playback.state.vocalChannelMode == .LEFT_ONLY ? "mic.slash.fill" : "mic.fill")
                                 .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(store.playerState.vocalChannelMode == .LEFT_ONLY ? theme.secondary : theme.textSecondary)
+                                .foregroundStyle(playback.state.vocalChannelMode == .LEFT_ONLY ? theme.secondary : theme.textSecondary)
                                 .frame(width: 34, height: 34)
                                 .background(Circle().fill(theme.surfaceElevated))
                         }
@@ -146,14 +148,14 @@ struct DockedMiniPlayerBar: View {
                     Button {
                         store.togglePlayPause()
                     } label: {
-                        Image(systemName: store.playerState.isPlaying ? "pause.fill" : "play.fill")
+                        Image(systemName: playback.state.isPlaying ? "pause.fill" : "play.fill")
                             .font(.system(size: 16, weight: .bold))
                             .foregroundStyle(theme.onAccent)
                             .frame(width: 36, height: 36)
                             .background(Circle().fill(theme.accent))
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(store.playerState.isPlaying ? "暂停" : "播放")
+                    .accessibilityLabel(playback.state.isPlaying ? "暂停" : "播放")
 
                     Button {
                         store.next()

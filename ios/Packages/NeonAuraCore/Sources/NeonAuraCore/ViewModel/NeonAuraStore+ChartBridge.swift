@@ -408,6 +408,10 @@ extension NeonAuraStore {
 
     public func clearChartBridgeConfig() {
         cancelAllChartImportPolls()
+        chartDetailLoadTask?.cancel()
+        chartDetailLoadTask = nil
+        chartDetailLoadEpoch += 1
+        chartDetailCache.clear()
         externalSearchTask?.cancel()
         subscriptionLoadTask?.cancel()
         chartAutoLoadKey = nil
@@ -455,7 +459,25 @@ extension NeonAuraStore {
     public func openMusicChart(_ summary: MusicChartSummary) {
         let cfg = settings.chartBridgeConfig
         guard cfg.isConfigured else { return }
+        chartDetailLoadTask?.cancel()
+        chartDetailLoadTask = nil
         chartHub.showImportTasksScreen = false
+        chartHub.onlyMatchedFilter = false
+        chartHub.detailError = nil
+
+        let cacheKey = MediaCacheKeys.chartKey(bridgeBaseUrl: cfg.baseUrl, chartId: summary.id)
+        if let cached = chartDetailCache.get(cacheKey) {
+            let enriched = enrichChartWithLocalAndTaskState(cached.detail)
+            chartHub.selectedChart = enriched
+            chartHub.isLoadingDetail = false
+            if chartDetailCache.isStale(cached) {
+                fetchChartDetailInternal(config: cfg, chartId: summary.id, forceRefresh: false, silentBackground: true)
+            } else {
+                chartDetailLoadEpoch += 1
+            }
+            return
+        }
+
         chartHub.selectedChart = MusicChartDetail(
             id: summary.id,
             name: summary.name,
@@ -467,21 +489,23 @@ extension NeonAuraStore {
             tracks: []
         )
         chartHub.isLoadingDetail = true
-        chartHub.detailError = nil
-        chartHub.onlyMatchedFilter = false
-        fetchChartDetailInternal(config: cfg, chartId: summary.id, forceRefresh: false)
+        fetchChartDetailInternal(config: cfg, chartId: summary.id, forceRefresh: false, silentBackground: false)
     }
 
     public func refreshSelectedChart() {
         let cfg = settings.chartBridgeConfig
         guard cfg.isConfigured, let activeId = chartHub.selectedChart?.id else { return }
+        chartDetailCache.remove(MediaCacheKeys.chartKey(bridgeBaseUrl: cfg.baseUrl, chartId: activeId))
         chartHub.isLoadingDetail = true
         chartHub.detailError = nil
-        fetchChartDetailInternal(config: cfg, chartId: activeId, forceRefresh: true)
+        fetchChartDetailInternal(config: cfg, chartId: activeId, forceRefresh: true, silentBackground: false)
     }
 
     public func closeMusicChart() {
-        // Keep background import polls running continuously!
+        // Cancel in-flight detail fetch while keeping background import polls running continuously!
+        chartDetailLoadTask?.cancel()
+        chartDetailLoadTask = nil
+        chartDetailLoadEpoch += 1
         chartHub.selectedChart = nil
         chartHub.isLoadingDetail = false
         chartHub.detailError = nil
@@ -501,10 +525,25 @@ extension NeonAuraStore {
         chartHub.onlyMatchedFilter.toggle()
     }
 
-    private func fetchChartDetailInternal(config: ChartBridgeConfig, chartId: String, forceRefresh: Bool) {
-        Task {
+    private func fetchChartDetailInternal(
+        config: ChartBridgeConfig,
+        chartId: String,
+        forceRefresh: Bool,
+        silentBackground: Bool = false
+    ) {
+        chartDetailLoadTask?.cancel()
+        chartDetailLoadEpoch += 1
+        let requestEpoch = chartDetailLoadEpoch
+        let cacheKey = MediaCacheKeys.chartKey(bridgeBaseUrl: config.baseUrl, chartId: chartId)
+
+        chartDetailLoadTask = Task { [weak self] in
+            guard let self else { return }
             do {
                 let detail = try await self.chartBridge.fetchChartDetail(config: config, chartId: chartId, forceRefresh: forceRefresh)
+                self.chartDetailCache.put(cacheKey, value: CachedChartDetailEntry(detail: detail))
+                guard self.chartDetailLoadEpoch == requestEpoch
+                        && self.chartHub.selectedChart?.id == chartId
+                        && !Task.isCancelled else { return }
                 let enriched = self.enrichChartWithLocalAndTaskState(detail)
                 self.chartHub.charts = self.chartHub.charts.map { summary in
                     guard summary.id == enriched.id else { return summary }
@@ -517,9 +556,15 @@ extension NeonAuraStore {
                 self.chartHub.selectedChart = enriched
                 self.chartHub.isLoadingDetail = false
                 self.chartHub.detailError = nil
+            } catch is CancellationError {
             } catch {
+                guard self.chartDetailLoadEpoch == requestEpoch
+                        && self.chartHub.selectedChart?.id == chartId
+                        && !Task.isCancelled else { return }
                 self.chartHub.isLoadingDetail = false
-                self.chartHub.detailError = error.localizedDescription
+                if !silentBackground {
+                    self.chartHub.detailError = error.localizedDescription
+                }
             }
         }
     }

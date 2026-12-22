@@ -95,10 +95,9 @@ final class V114ToV117Tests: XCTestCase {
         XCTAssertEqual(decoded, .PODCASTS)
     }
 
-    func testAppVersionCatalogReflectsV1017() {
-        XCTAssertEqual(AppSettings.defaultAppVersion, "1.0.17")
+    func testAppVersionCatalogRetainsV1014ThroughV1017History() {
         let history = AppVersionCatalog.buildHistory(currentVersionName: AppSettings.defaultAppVersion)
-        XCTAssertEqual(history.first?.versionName, "v1.0.17")
+        XCTAssertTrue(history.contains(where: { $0.versionName == "v1.0.17" }))
         XCTAssertTrue(history.contains(where: { $0.versionName == "v1.0.16" }))
         XCTAssertTrue(history.contains(where: { $0.versionName == "v1.0.15" }))
         XCTAssertTrue(history.contains(where: { $0.versionName == "v1.0.14" }))

@@ -18,7 +18,7 @@ extension NeonAuraStore {
     public func refreshHomeAll() {
         if appMode == .MUSIC {
             if settings.jellyfinConfig.isConfigured {
-                loadMusicHub()
+                loadMusicHub(userInitiatedRefresh: true, silentBackgroundRefresh: false)
             } else {
                 toastMessage = "请先在设置中配置 Jellyfin 服务器"
             }
@@ -138,6 +138,7 @@ extension NeonAuraStore {
             + music.dailyPicks
             + music.recentTracks
             + music.tracks
+            + music.collectionTracks
         var byId: [String: JellyfinTrack] = [:]
         for t in metaPool where !t.isChartPreview && !t.id.trimmed.isEmpty {
             if byId[t.id] == nil { byId[t.id] = t }

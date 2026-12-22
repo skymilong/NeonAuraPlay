@@ -186,6 +186,7 @@ extension NeonAuraStore {
         sync(&music.dailyPicks)
         sync(&music.recentTracks)
         sync(&music.tracks)
+        sync(&music.collectionTracks)
         sync(&music.queue)
         sync(&audiobookDetail.segmentTracks)
         sync(&audiobookDetail.searchResults)
@@ -196,62 +197,137 @@ extension NeonAuraStore {
 
     public func loadMoreAlbums() {
         guard !music.isLoadingMoreAlbums, music.hasMoreAlbums else { return }
+        loadMoreAlbumsTask?.cancel()
         music.isLoadingMoreAlbums = true
-        perform {
-            defer { self.music.isLoadingMoreAlbums = false }
-            let page = try await self.jellyfin.fetchAlbumsPaged(
-                self.settings.jellyfinConfig,
-                parentId: self.music.selectedLibraryId,
-                includeFolders: self.isCurrentLibraryAudiobookLike,
-                startIndex: self.music.albums.count,
-                limit: 60
-            )
-            let existing = Set(self.music.albums.map(\.id))
-            self.music.albums.append(contentsOf: page.items.filter { !existing.contains($0.id) })
-            self.music.albumsTotalCount = page.totalCount
-            self.music.hasMoreAlbums = page.hasMore
+        let requestEpoch = libraryLoadEpoch
+        let activeLibId = music.selectedLibraryId
+        let includeFolders = isCurrentLibraryAudiobookLike
+        let startIndex = music.albums.count
+        let cfg = settings.jellyfinConfig
+
+        loadMoreAlbumsTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.libraryLoadEpoch == requestEpoch {
+                    self.music.isLoadingMoreAlbums = false
+                }
+            }
+            do {
+                let page = try await self.jellyfin.fetchAlbumsPaged(
+                    cfg,
+                    parentId: activeLibId,
+                    includeFolders: includeFolders,
+                    startIndex: startIndex,
+                    limit: 60
+                )
+                guard self.libraryLoadEpoch == requestEpoch && self.music.selectedLibraryId == activeLibId && !Task.isCancelled else { return }
+                let existing = Set(self.music.albums.map(\.id))
+                self.music.albums.append(contentsOf: page.items.filter { !existing.contains($0.id) })
+                self.music.albumsTotalCount = page.totalCount
+                self.music.hasMoreAlbums = page.hasMore
+            } catch is CancellationError {
+            } catch {
+                guard self.libraryLoadEpoch == requestEpoch && !Task.isCancelled else { return }
+                self.report(error)
+            }
         }
     }
 
     public func loadMoreArtists() {
         guard !music.isLoadingMoreArtists, music.hasMoreArtists else { return }
+        loadMoreArtistsTask?.cancel()
         music.isLoadingMoreArtists = true
-        perform {
-            defer { self.music.isLoadingMoreArtists = false }
-            let page = try await self.jellyfin.fetchArtistsPaged(
-                self.settings.jellyfinConfig,
-                parentId: self.music.selectedLibraryId,
-                startIndex: self.music.artists.count,
-                limit: 60
-            )
-            let existing = Set(self.music.artists.map(\.id))
-            self.music.artists.append(contentsOf: page.items.filter { !existing.contains($0.id) })
-            self.music.artistsTotalCount = page.totalCount
-            self.music.hasMoreArtists = page.hasMore
+        let requestEpoch = libraryLoadEpoch
+        let activeLibId = music.selectedLibraryId
+        let startIndex = music.artists.count
+        let cfg = settings.jellyfinConfig
+
+        loadMoreArtistsTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.libraryLoadEpoch == requestEpoch {
+                    self.music.isLoadingMoreArtists = false
+                }
+            }
+            do {
+                let page = try await self.jellyfin.fetchArtistsPaged(
+                    cfg,
+                    parentId: activeLibId,
+                    startIndex: startIndex,
+                    limit: 60
+                )
+                guard self.libraryLoadEpoch == requestEpoch && self.music.selectedLibraryId == activeLibId && !Task.isCancelled else { return }
+                let existing = Set(self.music.artists.map(\.id))
+                self.music.artists.append(contentsOf: page.items.filter { !existing.contains($0.id) })
+                self.music.artistsTotalCount = page.totalCount
+                self.music.hasMoreArtists = page.hasMore
+            } catch is CancellationError {
+            } catch {
+                guard self.libraryLoadEpoch == requestEpoch && !Task.isCancelled else { return }
+                self.report(error)
+            }
         }
     }
 
     public func loadMoreDetailTracks() {
-        guard !music.isLoadingMoreTracks, music.hasMoreTracks else { return }
-        music.isLoadingMoreTracks = true
+        guard !music.isLoadingCollection,
+              !music.isLoadingMoreCollectionTracks,
+              music.hasMoreCollectionTracks else { return }
         let albumId = music.selectedAlbum?.id
         let artistId = music.selectedArtist?.id
+        guard albumId != nil || artistId != nil else { return }
+        loadMoreCollectionTracksTask?.cancel()
+        music.isLoadingMoreCollectionTracks = true
+        let requestEpoch = collectionLoadEpoch
+        let activeKey = music.activeCollectionKey
         let searchTerm = music.detailSearchQuery.trimmed.isEmpty ? nil : music.detailSearchQuery.trimmed
-        perform {
-            defer { self.music.isLoadingMoreTracks = false }
-            let page = try await self.jellyfin.fetchTracksPaged(
-                self.settings.jellyfinConfig,
-                artistId: artistId,
-                albumId: albumId,
-                searchTerm: searchTerm,
-                startIndex: self.music.tracks.count,
-                limit: 150
-            )
-            let existing = Set(self.music.tracks.map(\.id))
-            self.music.tracks.append(contentsOf: page.items.filter { !existing.contains($0.id) })
-            self.music.tracksTotalCount = page.totalCount
-            self.music.hasMoreTracks = page.hasMore
-            self.reconcileFavoriteFlags()
+        let startIndex = music.collectionTracks.count
+        let cfg = settings.jellyfinConfig
+
+        loadMoreCollectionTracksTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.collectionLoadEpoch == requestEpoch {
+                    self.music.isLoadingMoreCollectionTracks = false
+                }
+            }
+            do {
+                let page = try await self.jellyfin.fetchTracksPaged(
+                    cfg,
+                    artistId: artistId,
+                    albumId: albumId,
+                    searchTerm: searchTerm,
+                    startIndex: startIndex,
+                    limit: 150
+                )
+                guard self.collectionLoadEpoch == requestEpoch
+                        && self.music.activeCollectionKey == activeKey
+                        && self.music.selectedAlbum?.id == albumId
+                        && self.music.selectedArtist?.id == artistId
+                        && !Task.isCancelled else { return }
+                let existing = Set(self.music.collectionTracks.map(\.id))
+                let favIds = Set(self.music.favoriteTracks.map(\.id))
+                let appended = self.reconcileTrackList(page.items.filter { !existing.contains($0.id) }, favIds: favIds)
+                self.music.collectionTracks.append(contentsOf: appended)
+                self.music.collectionTracksTotalCount = page.totalCount
+                self.music.hasMoreCollectionTracks = page.hasMore
+                if searchTerm == nil, let activeKey {
+                    self.collectionDetailCache.put(
+                        activeKey,
+                        value: CollectionDetailSnapshot(
+                            key: activeKey,
+                            tracks: self.music.collectionTracks,
+                            totalCount: page.totalCount,
+                            hasMore: page.hasMore,
+                            artistAlbums: self.music.selectedArtistAlbums
+                        )
+                    )
+                }
+            } catch is CancellationError {
+            } catch {
+                guard self.collectionLoadEpoch == requestEpoch && !Task.isCancelled else { return }
+                self.report(error)
+            }
         }
     }
 
@@ -262,25 +338,58 @@ extension NeonAuraStore {
         let albumId = music.selectedAlbum?.id
         let artistId = music.selectedArtist?.id
         guard albumId != nil || artistId != nil else { return }
+        let requestEpoch = collectionLoadEpoch
+        let activeKey = music.activeCollectionKey
+        let cleanQuery = query.trimmed
+
+        if cleanQuery.isEmpty, let activeKey, let cached = collectionDetailCache.get(activeKey) {
+            let favIds = Set(music.favoriteTracks.map(\.id))
+            music.collectionTracks = reconcileTrackList(cached.tracks, favIds: favIds)
+            music.collectionTracksTotalCount = cached.totalCount
+            music.hasMoreCollectionTracks = cached.hasMore
+            music.isLoadingCollection = false
+            return
+        }
+
+        let cfg = settings.jellyfinConfig
         detailSearchTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: 280_000_000)
+            try? await Task.sleep(nanoseconds: 260_000_000)
             guard !Task.isCancelled, let self else { return }
-            let term = query.trimmed.isEmpty ? nil : query.trimmed
+            let term = cleanQuery.isEmpty ? nil : cleanQuery
             do {
                 let page = try await self.jellyfin.fetchTracksPaged(
-                    self.settings.jellyfinConfig,
+                    cfg,
                     artistId: artistId,
                     albumId: albumId,
                     searchTerm: term,
                     startIndex: 0,
                     limit: 150
                 )
-                self.music.tracks = page.items
-                self.music.tracksTotalCount = page.totalCount
-                self.music.hasMoreTracks = page.hasMore
-                self.reconcileFavoriteFlags()
+                guard self.collectionLoadEpoch == requestEpoch
+                        && self.music.activeCollectionKey == activeKey
+                        && self.music.selectedAlbum?.id == albumId
+                        && self.music.selectedArtist?.id == artistId
+                        && !Task.isCancelled else { return }
+                let favIds = Set(self.music.favoriteTracks.map(\.id))
+                let reconciled = self.reconcileTrackList(page.items, favIds: favIds)
+                self.music.collectionTracks = reconciled
+                self.music.collectionTracksTotalCount = page.totalCount
+                self.music.hasMoreCollectionTracks = page.hasMore
+                if term == nil, let activeKey {
+                    self.collectionDetailCache.put(
+                        activeKey,
+                        value: CollectionDetailSnapshot(
+                            key: activeKey,
+                            tracks: reconciled,
+                            totalCount: page.totalCount,
+                            hasMore: page.hasMore,
+                            artistAlbums: self.music.selectedArtistAlbums
+                        )
+                    )
+                }
             } catch is CancellationError {
             } catch {
+                guard self.collectionLoadEpoch == requestEpoch && !Task.isCancelled else { return }
                 self.report(error)
             }
         }
@@ -293,9 +402,13 @@ extension NeonAuraStore {
         if !validTabs.contains(selectedTab) {
             selectedTab = album.isPodcast ? .PODCASTS : .MUSIC_LIBRARY
         }
+        cancelDrillDownAndPaginationTasks()
+        collectionLoadEpoch += 1
         music.selectedArtist = nil
+        music.selectedArtistAlbums = []
         music.selectedAlbum = nil
         music.selectedPlaylist = nil
+        clearCollectionDetailState()
         let initialCount = max(album.songCount, initialTotal ?? 0)
         let defaultAscending = !album.isPodcast
         audiobookDetail = AudiobookDetailState(
@@ -312,50 +425,64 @@ extension NeonAuraStore {
 
     public func closeAudiobookDetail() {
         audiobookSearchTask?.cancel()
+        audiobookSegmentTask?.cancel()
         audiobookDetail = AudiobookDetailState()
     }
 
     public func loadAudiobookSegment(index: Int) {
         guard let album = audiobookDetail.album else { return }
+        audiobookSegmentTask?.cancel()
         let safeIndex = max(0, index)
         let priorTotal = audiobookDetail.totalEpisodes
         let expectedSize = AudiobookPagination.segmentSizeForTotal(priorTotal)
         let startOffset = safeIndex * expectedSize
-        let sortOrder = audiobookDetail.sortAscending ? "Ascending" : "Descending"
+        let sortAscending = audiobookDetail.sortAscending
+        let sortOrder = sortAscending ? "Ascending" : "Descending"
         let effectiveSortBy: String? = album.isPodcast ? "SortName" : nil
 
         audiobookDetail.selectedSegmentIndex = safeIndex
         audiobookDetail.isLoadingSegment = true
         audiobookDetail.error = nil
 
-        perform {
-            defer { self.audiobookDetail.isLoadingSegment = false }
-            let config = self.settings.jellyfinConfig
-            var page = try await self.jellyfin.fetchTracksPaged(
-                config,
-                albumId: album.id,
-                startIndex: startOffset,
-                limit: expectedSize,
-                sortOrder: sortOrder,
-                sortBy: effectiveSortBy
-            )
-            let realTotal = max(page.totalCount, page.items.count + startOffset)
-            let realSize = AudiobookPagination.segmentSizeForTotal(realTotal)
-            if safeIndex == 0 && expectedSize != realSize && realTotal > 1000 {
-                page = try await self.jellyfin.fetchTracksPaged(
+        audiobookSegmentTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let config = self.settings.jellyfinConfig
+                var page = try await self.jellyfin.fetchTracksPaged(
                     config,
                     albumId: album.id,
-                    startIndex: 0,
-                    limit: realSize,
+                    startIndex: startOffset,
+                    limit: expectedSize,
                     sortOrder: sortOrder,
                     sortBy: effectiveSortBy
                 )
+                let realTotal = max(page.totalCount, page.items.count + startOffset)
+                let realSize = AudiobookPagination.segmentSizeForTotal(realTotal)
+                if safeIndex == 0 && expectedSize != realSize && realTotal > 1000 {
+                    page = try await self.jellyfin.fetchTracksPaged(
+                        config,
+                        albumId: album.id,
+                        startIndex: 0,
+                        limit: realSize,
+                        sortOrder: sortOrder,
+                        sortBy: effectiveSortBy
+                    )
+                }
+                guard !Task.isCancelled,
+                      self.audiobookDetail.album?.id == album.id,
+                      self.audiobookDetail.selectedSegmentIndex == safeIndex,
+                      self.audiobookDetail.sortAscending == sortAscending else { return }
+                self.audiobookDetail.totalEpisodes = max(realTotal, page.totalCount)
+                self.audiobookDetail.segments = AudiobookPagination.buildSegments(totalEpisodes: self.audiobookDetail.totalEpisodes)
+                self.audiobookDetail.segmentTracks = page.items
+                self.audiobookDetail.isLoadingSegment = false
+                self.reconcileFavoriteFlags()
+            } catch is CancellationError {
+            } catch {
+                guard !Task.isCancelled, self.audiobookDetail.album?.id == album.id else { return }
+                self.audiobookDetail.isLoadingSegment = false
+                self.audiobookDetail.error = error.localizedDescription
             }
-            guard self.audiobookDetail.album?.id == album.id else { return }
-            self.audiobookDetail.totalEpisodes = max(realTotal, page.totalCount)
-            self.audiobookDetail.segments = AudiobookPagination.buildSegments(totalEpisodes: self.audiobookDetail.totalEpisodes)
-            self.audiobookDetail.segmentTracks = page.items
-            self.reconcileFavoriteFlags()
         }
     }
 
@@ -370,12 +497,13 @@ extension NeonAuraStore {
             return
         }
 
+        openArtistLookupTask?.cancel()
         if let loadedExact = music.artists.first(where: { $0.name.trimmed.caseInsensitiveCompare(cleanName) == .orderedSame }) {
             navigateToResolvedArtist(loadedExact)
             return
         }
 
-        Task { [weak self] in
+        openArtistLookupTask = Task { [weak self] in
             guard let self else { return }
             let currentLibId = self.music.selectedLibraryId
             let primaryItems = (try? await self.jellyfin.fetchArtistsPaged(
@@ -385,6 +513,7 @@ extension NeonAuraStore {
                 startIndex: 0,
                 limit: 20
             ))?.items ?? []
+            guard !Task.isCancelled else { return }
 
             let searchItems: [JellyfinArtist]
             if !primaryItems.isEmpty || currentLibId == nil {
@@ -398,6 +527,7 @@ extension NeonAuraStore {
                     limit: 20
                 ))?.items ?? []
             }
+            guard !Task.isCancelled else { return }
 
             let resolved = searchItems.first(where: { $0.name.trimmed.caseInsensitiveCompare(cleanName) == .orderedSame })
                 ?? searchItems.first(where: { $0.name.trimmed.localizedCaseInsensitiveContains(cleanName) })
