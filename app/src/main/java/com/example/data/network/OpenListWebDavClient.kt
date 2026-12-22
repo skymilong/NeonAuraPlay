@@ -38,19 +38,19 @@ class OpenListWebDavClient {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val xmlMediaType = "application/xml; charset=utf-8".toMediaType()
 
-    private val apiClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val apiClient = SharedHttpClientPool.newClient(
+        connectTimeoutSec = 15L,
+        readTimeoutSec = 30L,
+        writeTimeoutSec = 30L,
+        followRedirects = true
+    )
 
-    private val downloadClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val downloadClient = SharedHttpClientPool.newClient(
+        connectTimeoutSec = 20L,
+        readTimeoutSec = 120L,
+        writeTimeoutSec = 30L,
+        followRedirects = true
+    )
 
     // In-memory JWT token cache per serverId
     private val tokenCache = ConcurrentHashMap<Long, String>()

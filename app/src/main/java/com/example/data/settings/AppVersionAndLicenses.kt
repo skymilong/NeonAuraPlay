@@ -137,6 +137,16 @@ object AppVersionCatalog {
     fun buildHistory(currentVersionName: String = BuildConfig.VERSION_NAME): List<AppReleaseEntry> = listOf(
         AppReleaseEntry(
             versionName = "v$currentVersionName",
+            title = "详情页零闪屏切换、多库秒切缓存架构与渲染内存全面优化",
+            highlights = listOf(
+                "【新特性】二级详情页（歌手 / 专辑 / 歌单）状态彻底隔离，搭配 LRU + TTL 详情缓存、骨架屏加载与独立滚动状态，二次进入秒开且切换无残影",
+                "【新特性】多媒体库切换升级为按库隔离目录快照 + 后台静默刷新（SWR）机制，自动取消在途旧请求与防竞态覆盖，音乐/有声书/播客切库顺滑无串台",
+                "【优化】高频播放进度流精准下沉至播放页与迷你播放条，消除播放时全局页面无效重组；统一 Coil 图片降采样/缓存上限与全局共享 OkHttp 连接池，显著降低内存与线程占用",
+                "【修复】修复从歌手列表进入专辑列表瞬间闪现上一列表内容、快速切换详情/榜单时旧请求回写覆盖，以及播放器释放时遗留回调与协程未清理的潜在泄漏问题"
+            )
+        ),
+        AppReleaseEntry(
+            versionName = "v1.0.17",
             title = "榜单详情沉浸式改版、歌手页样式修复与首页精简去冗余",
             highlights = listOf(
                 "【新特性】热门榜单详情页同步升级为毛玻璃封面背景 + 黑胶露边封套 + 曲库收录进度条 + 悬浮胶囊功能栏（播放全部 / 仅看已入库 / 存歌单）与无边框圆角榜单列表，并隐藏外层重复顶栏",

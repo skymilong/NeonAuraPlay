@@ -178,7 +178,7 @@ fun AudiobookDetailScreen(
     }
 
     val listState = rememberLazyListState()
-    LaunchedEffect(state.selectedSegmentIndex, state.sortAscending) {
+    LaunchedEffect(album.id, state.selectedSegmentIndex, state.sortAscending) {
         listState.scrollToItem(0)
     }
 

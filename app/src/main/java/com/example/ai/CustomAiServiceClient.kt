@@ -2,6 +2,7 @@ package com.example.ai
 
 import com.example.data.model.AiConfig
 import com.example.data.model.AiProtocol
+import com.example.data.network.SharedHttpClientPool
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -39,11 +40,11 @@ class CustomAiServiceClient {
     private val jsonType = "application/json; charset=utf-8".toMediaType()
     private val activeCall = AtomicReference<Call?>(null)
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .build()
+    private val client = SharedHttpClientPool.newClient(
+        connectTimeoutSec = 15L,
+        readTimeoutSec = 45L,
+        writeTimeoutSec = 20L
+    )
 
     fun cancelActiveRequest() {
         activeCall.getAndSet(null)?.cancel()

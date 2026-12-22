@@ -247,6 +247,8 @@ import com.example.viewmodel.updateLocalVideoSearchQuery
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -394,7 +396,9 @@ private fun NeonKtvAppContent(
     val singerSummaries by viewModel.singerSummaries.collectAsStateWithLifecycle()
     val allSingerStats by viewModel.allSingerStats.collectAsStateWithLifecycle()
     val allPersonalPlaylists by viewModel.allPersonalPlaylists.collectAsStateWithLifecycle()
-    val playerState by viewModel.playerState.collectAsStateWithLifecycle()
+    val isPlaybackActive by remember(viewModel) {
+        viewModel.playerState.map { it.isPlaying }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = false)
     val lanStatus by viewModel.lanStatus.collectAsStateWithLifecycle()
     val voiceStatus by viewModel.voiceStatus.collectAsStateWithLifecycle()
     val updateCheckState by viewModel.updateCheckState.collectAsStateWithLifecycle()
@@ -529,9 +533,9 @@ private fun NeonKtvAppContent(
         contract = ActivityResultContracts.RequestPermission()
     ) { /* Media playback continues seamlessly regardless of grant status */ }
 
-    LaunchedEffect(playerState.isPlaying, settings.appMode) {
+    LaunchedEffect(isPlaybackActive, settings.appMode) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            playerState.isPlaying &&
+            isPlaybackActive &&
             settings.appMode == AppMode.MUSIC &&
             !requestedNotificationPermOnce
         ) {
@@ -627,11 +631,12 @@ private fun NeonKtvAppContent(
                 .ktvAppBackground(tokens)
         ) {
             if (isStageFullscreen) {
+                val fullscreenPlayerState by viewModel.playerState.collectAsStateWithLifecycle()
                 if (appMode == AppMode.VIDEO) {
                     VideoFullscreenStage(
                         exoPlayer = viewModel.playerController.exoPlayer,
                         videoSubMode = videoSubMode,
-                        playerState = playerState,
+                        playerState = fullscreenPlayerState,
                         videoHubState = videoHubState,
                         currentQueueItem = currentQueueItem,
                         currentSong = currentStageSong,
@@ -688,7 +693,7 @@ private fun NeonKtvAppContent(
                 } else {
                     MusicFullscreenStage(
                         musicState = musicState,
-                        playerState = playerState,
+                        playerState = fullscreenPlayerState,
                         onExitFullscreen = { viewModel.setStageFullscreen(false) },
                         onTogglePlayPause = { viewModel.toggleMusicOrActivePlayPause() },
                         onPrevious = { viewModel.playPreviousMusicTrack() },
@@ -1187,10 +1192,11 @@ private fun NeonKtvAppContent(
                     }
 
                     val dockedMiniPlayer: @Composable () -> Unit = {
+                        val miniPlayerState by viewModel.playerState.collectAsStateWithLifecycle()
                         DockedMiniPlayerBar(
                             appMode = appMode,
                             videoSubMode = videoSubMode,
-                            playerState = playerState,
+                            playerState = miniPlayerState,
                             currentVideo = videoHubState.currentVideo,
                             currentQueueItem = currentQueueItem,
                             currentSong = currentStageSong,

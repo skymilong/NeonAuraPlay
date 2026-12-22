@@ -73,11 +73,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.data.model.JellyfinAlbum
 import com.example.data.model.JellyfinArtist
 import com.example.data.model.JellyfinConfig
@@ -85,6 +89,7 @@ import com.example.data.model.JellyfinPlaylist
 import com.example.data.model.JellyfinTrack
 import com.example.data.model.MediaFileParser
 import com.example.data.model.MusicPlayMode
+import com.example.data.network.SharedHttpClientPool
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ErrorCrimson
 import com.example.ui.theme.KtvTheme
@@ -714,8 +719,21 @@ fun AlbumArtThumb(
             modifier = Modifier.size((sizeDp * 0.42f).dp)
         )
         if (!imageUrl.isNullOrBlank()) {
+            val context = LocalContext.current
+            val targetPx = with(LocalDensity.current) { sizeDp.dp.roundToPx().coerceIn(48, 512) }
+            val imageRequest = remember(imageUrl, targetPx, context) {
+                val baseKey = SharedHttpClientPool.stableImageCacheKey(imageUrl)
+                ImageRequest.Builder(context)
+                    .data(imageUrl)
+                    .size(targetPx, targetPx)
+                    .precision(Precision.INEXACT)
+                    .memoryCacheKey("$baseKey#$targetPx")
+                    .diskCacheKey(baseKey)
+                    .crossfade(120)
+                    .build()
+            }
             AsyncImage(
-                model = imageUrl,
+                model = imageRequest,
                 contentDescription = "专辑封面",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()

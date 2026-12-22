@@ -518,6 +518,23 @@ fun KtvViewModel.loadMusicCharts(
 fun KtvViewModel.openMusicChart(summary: MusicChartSummary) {
     val cfg = settings.value.chartBridgeConfig
     if (!cfg.isConfigured) return
+    chartDetailLoadJob?.cancel()
+    val cacheKey = MediaCacheKeys.chartKey(cfg.baseUrl, summary.id)
+    val cached = chartDetailCache.get(cacheKey)
+    if (cached != null) {
+        val enriched = enrichChartWithLocalAndTaskState(cached.detail)
+        _chartHubState.value = _chartHubState.value.copy(
+            showImportTasksScreen = false,
+            selectedChart = enriched,
+            isLoadingDetail = false,
+            detailError = null,
+            onlyMatchedFilter = false
+        )
+        if (!chartDetailCache.isStale(cached)) return
+        // Stale-while-revalidate quietly in the background
+        fetchChartDetailInternal(cfg, summary.id, forceRefresh = false, silentBackground = true)
+        return
+    }
     _chartHubState.value = _chartHubState.value.copy(
         showImportTasksScreen = false,
         selectedChart = MusicChartDetail(
@@ -534,21 +551,24 @@ fun KtvViewModel.openMusicChart(summary: MusicChartSummary) {
         detailError = null,
         onlyMatchedFilter = false
     )
-    fetchChartDetailInternal(cfg, summary.id, forceRefresh = false)
+    fetchChartDetailInternal(cfg, summary.id, forceRefresh = false, silentBackground = false)
 }
 
 fun KtvViewModel.refreshSelectedChart() {
     val cfg = settings.value.chartBridgeConfig
     val activeId = _chartHubState.value.selectedChart?.id ?: return
     if (!cfg.isConfigured) return
+    chartDetailCache.remove(MediaCacheKeys.chartKey(cfg.baseUrl, activeId))
     _chartHubState.value = _chartHubState.value.copy(
         isLoadingDetail = true,
         detailError = null
     )
-    fetchChartDetailInternal(cfg, activeId, forceRefresh = true)
+    fetchChartDetailInternal(cfg, activeId, forceRefresh = true, silentBackground = false)
 }
 
 fun KtvViewModel.closeMusicChart() {
+    chartDetailLoadJob?.cancel()
+    chartDetailLoadEpoch.incrementAndGet()
     // Keep background import polls running so progress updates continuously in the Import Progress Center!
     _chartHubState.value = _chartHubState.value.copy(
         selectedChart = null,
@@ -576,11 +596,20 @@ fun KtvViewModel.toggleChartOnlyMatchedFilter() {
 private fun KtvViewModel.fetchChartDetailInternal(
     cfg: ChartBridgeConfig,
     chartId: String,
-    forceRefresh: Boolean
+    forceRefresh: Boolean,
+    silentBackground: Boolean = false
 ) {
-    viewModelScope.launch {
+    chartDetailLoadJob?.cancel()
+    val requestEpoch = chartDetailLoadEpoch.incrementAndGet()
+    chartDetailLoadJob = viewModelScope.launch {
         chartBridgeClient.fetchChartDetail(cfg, chartId, forceRefresh = forceRefresh).fold(
             onSuccess = { detail ->
+                chartDetailCache.put(
+                    MediaCacheKeys.chartKey(cfg.baseUrl, chartId),
+                    CachedChartDetailEntry(detail = detail)
+                )
+                if (chartDetailLoadEpoch.get() != requestEpoch) return@fold
+                if (_chartHubState.value.selectedChart?.id != chartId) return@fold
                 val enriched = enrichChartWithLocalAndTaskState(detail)
                 val updatedSummaries = _chartHubState.value.charts.map { summary ->
                     if (summary.id == enriched.id) {
@@ -601,10 +630,14 @@ private fun KtvViewModel.fetchChartDetailInternal(
                 )
             },
             onFailure = { err ->
-                _chartHubState.value = _chartHubState.value.copy(
-                    isLoadingDetail = false,
-                    detailError = err.message ?: "加载榜单详情失败"
-                )
+                if (chartDetailLoadEpoch.get() != requestEpoch) return@fold
+                if (_chartHubState.value.selectedChart?.id != chartId) return@fold
+                if (!silentBackground) {
+                    _chartHubState.value = _chartHubState.value.copy(
+                        isLoadingDetail = false,
+                        detailError = err.message ?: "加载榜单详情失败"
+                    )
+                }
             }
         )
     }

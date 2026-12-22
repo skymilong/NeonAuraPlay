@@ -39,10 +39,11 @@ sealed interface UpdateCheckUiState {
  * Users open the official GitHub Release URL in the system browser (no REQUEST_INSTALL_PACKAGES).
  */
 class GitHubReleaseChecker(
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient = SharedHttpClientPool.newClient(
+        connectTimeoutSec = 10L,
+        readTimeoutSec = 15L,
+        writeTimeoutSec = 10L
+    )
 ) {
     suspend fun fetchLatestRelease(
         repoInput: String,

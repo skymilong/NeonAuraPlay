@@ -36,6 +36,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -1349,6 +1350,8 @@ class KtvPlayerController(context: Context) {
         stopPositionTicker()
         btRouteJob?.cancel()
         audioRecoveryJob?.cancel()
+        mainHandler.removeCallbacksAndMessages(null)
+        mainScope.cancel()
         runCatching { audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback) }
         exoPlayer.removeListener(listener)
         exoPlayer.removeAnalyticsListener(analyticsListener)

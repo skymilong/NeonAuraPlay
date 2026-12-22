@@ -5,6 +5,7 @@ import com.example.data.model.SubtitleCandidate
 import com.example.data.model.SubtitleCue
 import com.example.data.model.SubtitleSourceType
 import com.example.data.network.OpenListWebDavClient
+import com.example.data.network.SharedHttpClientPool
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -192,10 +193,11 @@ object SubtitleParser {
 class SubtitleSearchService(
     private val openListClient: OpenListWebDavClient
 ) {
-    private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
-        .build()
+    private val httpClient = SharedHttpClientPool.newClient(
+        connectTimeoutSec = 12L,
+        readTimeoutSec = 20L,
+        writeTimeoutSec = 15L
+    )
 
     suspend fun findSameDirectorySubtitles(
         server: MediaServerEntity,

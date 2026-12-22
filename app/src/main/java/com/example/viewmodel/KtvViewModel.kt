@@ -109,6 +109,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.util.Calendar
+import java.util.concurrent.atomic.AtomicLong
 
 data class DiscoverUiState(
     val searchQuery: String = "",
@@ -156,6 +157,13 @@ data class MusicUiState(
     val tracks: List<JellyfinTrack> = emptyList(),
     val tracksTotalCount: Int = 0,
     val isLoadingMoreTracks: Boolean = false,
+    // Isolated drill-down state (Artist / Album / Playlist) so navigating between collections
+    // never flashes tracks from the previous page or overwrites top-level library tracks.
+    val activeCollectionKey: String? = null,
+    val collectionTracks: List<JellyfinTrack> = emptyList(),
+    val collectionTracksTotalCount: Int = 0,
+    val isLoadingCollection: Boolean = false,
+    val isLoadingMoreCollectionTracks: Boolean = false,
     val drillDownSearchQuery: String = "",
     val isLoading: Boolean = false,
     val isRefreshingDaily: Boolean = false,
@@ -182,6 +190,9 @@ data class MusicUiState(
 
     val hasMoreTracks: Boolean
         get() = tracks.isNotEmpty() && tracks.size < tracksTotalCount
+
+    val hasMoreCollectionTracks: Boolean
+        get() = collectionTracks.isNotEmpty() && collectionTracks.size < collectionTracksTotalCount
 
     val hasMoreAlbums: Boolean
         get() = albums.isNotEmpty() && albums.size < albumsTotalCount
@@ -498,6 +509,13 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     internal val chartImportPollJobs = mutableMapOf<String, Job>()
     internal val inFlightImportSubmitKeys = mutableSetOf<String>()
     internal var chartAutoLoadKey: String? = null
+    internal var chartDetailLoadJob: Job? = null
+    internal val chartDetailLoadEpoch = AtomicLong(0L)
+    internal val chartDetailCache = BoundedLruTtlCache<CachedChartDetailEntry>(
+        maxEntries = 8,
+        staleAfterMs = 120_000L,
+        timestampExtractor = { it.cachedAtMs }
+    )
 
     internal val _subscriptionHubState = MutableStateFlow(SubscriptionHubUiState())
     val subscriptionHubState: StateFlow<SubscriptionHubUiState> = _subscriptionHubState.asStateFlow()
@@ -517,6 +535,27 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     internal var externalMusicSearchJob: Job? = null
     private var searchSuggestionJob: Job? = null
     private var drillDownSearchJob: Job? = null
+
+    // Multi-library & drill-down concurrency guards + bounded in-memory LRU caches
+    private var libraryLoadJob: Job? = null
+    private val libraryLoadEpoch = AtomicLong(0L)
+    private var collectionLoadJob: Job? = null
+    private val collectionLoadEpoch = AtomicLong(0L)
+    private var openArtistLookupJob: Job? = null
+    private var loadMoreTracksJob: Job? = null
+    private var loadMoreAlbumsJob: Job? = null
+    private var loadMoreArtistsJob: Job? = null
+    private var lastCacheAccountScope: String = ""
+    private val libraryCatalogCache = BoundedLruTtlCache<LibraryCatalogSnapshot>(
+        maxEntries = 8,
+        staleAfterMs = 90_000L,
+        timestampExtractor = { it.cachedAtMs }
+    )
+    private val collectionDetailCache = BoundedLruTtlCache<CollectionDetailSnapshot>(
+        maxEntries = 24,
+        staleAfterMs = 180_000L,
+        timestampExtractor = { it.cachedAtMs }
+    )
 
     private val _audiobookDetailState = MutableStateFlow(AudiobookDetailState())
     val audiobookDetailState: StateFlow<AudiobookDetailState> = _audiobookDetailState.asStateFlow()
@@ -1423,6 +1462,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         val cur = _musicState.value
         _musicState.value = cur.copy(
             tracks = reconcileFavoriteFlags(cur.tracks, favIds),
+            collectionTracks = reconcileFavoriteFlags(cur.collectionTracks, favIds),
             dailyPicks = reconcileFavoriteFlags(cur.dailyPicks, favIds),
             recentTracks = reconcileFavoriteFlags(cur.recentTracks, favIds),
             queue = reconcileFavoriteFlags(cur.queue, favIds)
@@ -1507,13 +1547,35 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         return merged
     }
 
+    private fun ensureCacheAccountScope(cfg: JellyfinConfig): String {
+        val scope = MediaCacheKeys.accountScope(cfg.serverUrl, cfg.userId.ifBlank { cfg.username })
+        if (lastCacheAccountScope.isNotEmpty() && lastCacheAccountScope != scope) {
+            libraryCatalogCache.clear()
+            collectionDetailCache.clear()
+        }
+        lastCacheAccountScope = scope
+        return scope
+    }
+
+    private fun cancelDrillDownAndPaginationJobs() {
+        collectionLoadJob?.cancel()
+        drillDownSearchJob?.cancel()
+        loadMoreTracksJob?.cancel()
+        loadMoreAlbumsJob?.cancel()
+        loadMoreArtistsJob?.cancel()
+        openArtistLookupJob?.cancel()
+    }
+
     fun loadJellyfinLibrary(
         configOverride: JellyfinConfig? = null,
         libraryIdOverride: String? = _musicState.value.selectedLibraryId,
-        userInitiatedRefresh: Boolean = false
+        userInitiatedRefresh: Boolean = false,
+        silentBackgroundRefresh: Boolean = false
     ) {
         val cfg = configOverride ?: settings.value.jellyfinConfig
         if (!cfg.isConfigured) {
+            libraryLoadJob?.cancel()
+            libraryLoadEpoch.incrementAndGet()
             _musicState.value = _musicState.value.copy(
                 isLoading = false,
                 connectionStatus = HomeConnectionStatus.IDLE,
@@ -1522,21 +1584,46 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             )
             return
         }
-        viewModelScope.launch {
+        val accountScope = ensureCacheAccountScope(cfg)
+        if (userInitiatedRefresh) {
+            libraryCatalogCache.clear()
+            collectionDetailCache.clear()
+        }
+        libraryLoadJob?.cancel()
+        loadMoreTracksJob?.cancel()
+        loadMoreAlbumsJob?.cancel()
+        loadMoreArtistsJob?.cancel()
+        val requestEpoch = libraryLoadEpoch.incrementAndGet()
+        libraryLoadJob = viewModelScope.launch {
             // Immediately hydrate durable local favorites & lightweight cached metadata so UI opens fast
-            hydrateOfflineCatalogSnapshot(cfg, forceReplaceEmptyOnly = true)
+            if (!silentBackgroundRefresh) {
+                hydrateOfflineCatalogSnapshot(cfg, forceReplaceEmptyOnly = true)
+            }
             val localHydratedFavs = hydrateLocalFavoritesImmediately(cfg)
             val initialFavs = localHydratedFavs.ifEmpty { _musicState.value.favoriteTracks }
-            _musicState.value = _musicState.value.copy(
-                isLoading = true,
-                connectionStatus = HomeConnectionStatus.SYNCING,
-                error = null,
-                favoriteTracks = initialFavs,
-                selectedArtist = null,
-                selectedArtistAlbums = emptyList(),
-                selectedAlbum = null,
-                selectedPlaylist = null
-            )
+            if (libraryLoadEpoch.get() != requestEpoch) return@launch
+            if (!silentBackgroundRefresh) {
+                _musicState.value = _musicState.value.copy(
+                    isLoading = true,
+                    connectionStatus = HomeConnectionStatus.SYNCING,
+                    error = null,
+                    favoriteTracks = initialFavs,
+                    selectedArtist = null,
+                    selectedArtistAlbums = emptyList(),
+                    selectedAlbum = null,
+                    selectedPlaylist = null,
+                    activeCollectionKey = null,
+                    collectionTracks = emptyList(),
+                    collectionTracksTotalCount = 0,
+                    isLoadingCollection = false,
+                    isLoadingMoreCollectionTracks = false
+                )
+            } else {
+                _musicState.value = _musicState.value.copy(
+                    connectionStatus = HomeConnectionStatus.SYNCING,
+                    favoriteTracks = initialFavs
+                )
+            }
             if (cfg.displayName.isBlank() && !fetchedJellyfinUserOnce) {
                 fetchedJellyfinUserOnce = true
                 viewModelScope.launch {
@@ -1551,6 +1638,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val viewsRes = jellyfinClient.fetchMediaLibraries(cfg)
+            if (libraryLoadEpoch.get() != requestEpoch) return@launch
             val resolvedViews = viewsRes.getOrDefault(_musicState.value.libraries)
             val activeLibId = when {
                 !libraryIdOverride.isNullOrBlank() && resolvedViews.any { it.id == libraryIdOverride } -> libraryIdOverride
@@ -1639,6 +1727,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 val albumsRes = albumsDeferred.await()
                 val tracksRes = tracksDeferred.await()
 
+                // Discard stale network response if user already switched libraries or triggered a newer load
+                if (libraryLoadEpoch.get() != requestEpoch) return@coroutineScope
+
                 val st = _musicState.value
                 val effectiveFavorites = if (favoriteMutationSeq.get() != favSeqAtStart) {
                     st.favoriteTracks
@@ -1665,6 +1756,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                         isLoadingMoreAlbums = false,
                         isLoadingMoreArtists = false,
                         favoriteTracks = effectiveFavorites,
+                        collectionTracks = reconcileFavoriteFlags(latestAfterHydrate.collectionTracks, favIds),
                         queue = reconcileFavoriteFlags(latestAfterHydrate.queue, favIds),
                         connectionStatus = HomeConnectionStatus.OFFLINE,
                         isOfflineFallback = true,
@@ -1689,30 +1781,61 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                         "已加载 Jellyfin 媒体库(${resolvedViews.firstOrNull { it.id == activeLibId }?.name ?: "默认"})：视图=${resolvedViews.size}，歌手=${artistsPage?.items?.size ?: 0}/${artistsPage?.totalCount ?: 0}，专辑=${albumsPage?.items?.size ?: 0}/${albumsPage?.totalCount ?: 0}，曲目=${tracksPage?.items?.size ?: 0}/${tracksPage?.totalCount ?: 0}，收藏=${effectiveFavorites.size}"
                     )
                 }
+                val resolvedPlaylists = playlistsRes.getOrDefault(st.playlists)
+                val resolvedDaily = reconcileFavoriteFlags(dailyRes.getOrDefault(st.dailyPicks), favIds)
+                val resolvedRecent = reconcileFavoriteFlags(recentRes.getOrDefault(st.recentTracks), favIds)
+                val resolvedLatestAlbums = latestRes.getOrDefault(st.latestAlbums)
+                val resolvedArtists = artistsPage?.items ?: st.artists
+                val resolvedArtistsTotal = artistsPage?.totalCount ?: st.artistsTotalCount
+                val resolvedAlbums = albumsPage?.items ?: st.albums
+                val resolvedAlbumsTotal = albumsPage?.totalCount ?: st.albumsTotalCount
+                val resolvedTracks = reconcileFavoriteFlags(tracksPage?.items ?: st.tracks, favIds)
+                val resolvedTracksTotal = tracksPage?.totalCount ?: st.tracksTotalCount
+                val nowMs = System.currentTimeMillis()
+
                 _musicState.value = st.copy(
                     isLoading = false,
                     isLoadingMoreTracks = false,
                     isLoadingMoreAlbums = false,
                     isLoadingMoreArtists = false,
-                    drillDownSearchQuery = "",
+                    drillDownSearchQuery = if (silentBackgroundRefresh) st.drillDownSearchQuery else "",
                     libraries = resolvedViews,
                     selectedLibraryId = activeLibId,
-                    playlists = playlistsRes.getOrDefault(st.playlists),
-                    dailyPicks = reconcileFavoriteFlags(dailyRes.getOrDefault(st.dailyPicks), favIds),
-                    recentTracks = reconcileFavoriteFlags(recentRes.getOrDefault(st.recentTracks), favIds),
-                    latestAlbums = latestRes.getOrDefault(st.latestAlbums),
+                    playlists = resolvedPlaylists,
+                    dailyPicks = resolvedDaily,
+                    recentTracks = resolvedRecent,
+                    latestAlbums = resolvedLatestAlbums,
                     favoriteTracks = effectiveFavorites,
-                    artists = artistsPage?.items ?: st.artists,
-                    artistsTotalCount = artistsPage?.totalCount ?: st.artistsTotalCount,
-                    albums = albumsPage?.items ?: st.albums,
-                    albumsTotalCount = albumsPage?.totalCount ?: st.albumsTotalCount,
-                    tracks = reconcileFavoriteFlags(tracksPage?.items ?: st.tracks, favIds),
-                    tracksTotalCount = tracksPage?.totalCount ?: st.tracksTotalCount,
+                    artists = resolvedArtists,
+                    artistsTotalCount = resolvedArtistsTotal,
+                    albums = resolvedAlbums,
+                    albumsTotalCount = resolvedAlbumsTotal,
+                    tracks = resolvedTracks,
+                    tracksTotalCount = resolvedTracksTotal,
+                    collectionTracks = reconcileFavoriteFlags(st.collectionTracks, favIds),
                     queue = reconcileFavoriteFlags(st.queue, favIds),
                     connectionStatus = if (loadError != null && resolvedViews.isEmpty()) HomeConnectionStatus.OFFLINE else HomeConnectionStatus.ONLINE,
                     isOfflineFallback = loadError != null && resolvedViews.isEmpty(),
-                    lastSyncAtMs = System.currentTimeMillis(),
+                    lastSyncAtMs = nowMs,
                     error = if (resolvedViews.isEmpty()) loadError else null
+                )
+                // Save isolated library catalog snapshot for instant zero-flicker multi-library switching
+                libraryCatalogCache.put(
+                    MediaCacheKeys.libraryKey(accountScope, activeLibId),
+                    LibraryCatalogSnapshot(
+                        libraryId = activeLibId,
+                        playlists = resolvedPlaylists,
+                        dailyPicks = resolvedDaily,
+                        recentTracks = resolvedRecent,
+                        latestAlbums = resolvedLatestAlbums,
+                        artists = resolvedArtists,
+                        artistsTotalCount = resolvedArtistsTotal,
+                        albums = resolvedAlbums,
+                        albumsTotalCount = resolvedAlbumsTotal,
+                        tracks = resolvedTracks,
+                        tracksTotalCount = resolvedTracksTotal,
+                        cachedAtMs = nowMs
+                    )
                 )
                 persistCurrentMusicCatalogSnapshot(cfg)
                 if (userInitiatedRefresh) {
@@ -1766,6 +1889,8 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             (targetLib?.name?.contains("听") == true)
         KtvDiagnosticsLog.info(DiagCategory.NETWORK, "切换 Jellyfin 媒体库：$libName")
 
+        libraryLoadJob?.cancel()
+        cancelDrillDownAndPaginationJobs()
         audiobookSegmentJob?.cancel()
         audiobookSearchJob?.cancel()
         audiobookQueueBuildJob?.cancel()
@@ -1774,16 +1899,44 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         musicLyricsJob?.cancel()
         _audiobookDetailState.value = AudiobookDetailState()
         _musicSearchState.value = MusicSearchUiState()
+        if (isTargetAudiobook && _chartHubState.value.selectedChart != null) {
+            closeMusicChart()
+        }
         if (!isTargetAudiobook && _selectedTab.value == AppTab.PODCASTS) {
             _selectedTab.value = AppTab.DISCOVER
         }
 
+        val cfg = settings.value.jellyfinConfig
+        val accountScope = if (cfg.isConfigured) ensureCacheAccountScope(cfg) else ""
         val isSwitchingDistinctLibraries = previousLibId != libraryId
         var nextQueue = cur.queue
         var nextIndex = cur.currentIndex
         var nextPlayMode = cur.playMode
         var nextSpeed = cur.playbackSpeed
         var nextLyrics = cur.currentLyrics
+
+        // Snapshot outgoing library catalog before switching so returning later is 0ms instant
+        if (isSwitchingDistinctLibraries && accountScope.isNotEmpty() &&
+            (cur.albums.isNotEmpty() || cur.artists.isNotEmpty() || cur.tracks.isNotEmpty() || cur.dailyPicks.isNotEmpty())
+        ) {
+            libraryCatalogCache.put(
+                MediaCacheKeys.libraryKey(accountScope, previousLibId),
+                LibraryCatalogSnapshot(
+                    libraryId = previousLibId,
+                    playlists = cur.playlists,
+                    dailyPicks = cur.dailyPicks,
+                    recentTracks = cur.recentTracks,
+                    latestAlbums = cur.latestAlbums,
+                    artists = cur.artists,
+                    artistsTotalCount = cur.artistsTotalCount,
+                    albums = cur.albums,
+                    albumsTotalCount = cur.albumsTotalCount,
+                    tracks = cur.tracks,
+                    tracksTotalCount = cur.tracksTotalCount,
+                    cachedAtMs = cur.lastSyncAtMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                )
+            )
+        }
 
         if (isSwitchingDistinctLibraries) {
             // 1. Capture outgoing track position & immediately pause active audio
@@ -1803,7 +1956,6 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 playerController.pause()
                 playerController.stopAndClear()
             }
-            val cfg = settings.value.jellyfinConfig
             if (cfg.isConfigured && outgoingTrack != null && !outgoingTrack.isChartPreview && savedOutgoingPosMs > 0L) {
                 viewModelScope.launch {
                     jellyfinClient.reportPlaybackProgress(
@@ -1859,6 +2011,15 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // Hydrate target library synchronously from LRU cache if present, else clear outgoing items
+        // immediately so Music albums/tracks never bleed into Audiobook (or vice versa) during switch.
+        val cachedTarget = if (accountScope.isNotEmpty()) {
+            libraryCatalogCache.get(MediaCacheKeys.libraryKey(accountScope, libraryId))
+        } else {
+            null
+        }
+        val favIds = currentFavoriteIdSet()
+
         _musicState.value = cur.copy(
             selectedLibraryId = libraryId,
             librarySection = if (isTargetAudiobook) MusicLibrarySection.ALBUMS else cur.librarySection,
@@ -1866,8 +2027,27 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             selectedArtistAlbums = emptyList(),
             selectedAlbum = null,
             selectedPlaylist = null,
+            activeCollectionKey = null,
+            collectionTracks = emptyList(),
+            collectionTracksTotalCount = 0,
+            isLoadingCollection = false,
+            isLoadingMoreCollectionTracks = false,
+            isLoadingMoreTracks = false,
+            isLoadingMoreAlbums = false,
+            isLoadingMoreArtists = false,
             searchQuery = "",
             drillDownSearchQuery = "",
+            playlists = cachedTarget?.playlists ?: cur.playlists,
+            dailyPicks = if (cachedTarget != null) reconcileFavoriteFlags(cachedTarget.dailyPicks, favIds) else if (isSwitchingDistinctLibraries) emptyList() else cur.dailyPicks,
+            recentTracks = if (cachedTarget != null) reconcileFavoriteFlags(cachedTarget.recentTracks, favIds) else if (isSwitchingDistinctLibraries) emptyList() else cur.recentTracks,
+            latestAlbums = cachedTarget?.latestAlbums ?: if (isSwitchingDistinctLibraries) emptyList() else cur.latestAlbums,
+            artists = cachedTarget?.artists ?: if (isSwitchingDistinctLibraries) emptyList() else cur.artists,
+            artistsTotalCount = cachedTarget?.artistsTotalCount ?: if (isSwitchingDistinctLibraries) 0 else cur.artistsTotalCount,
+            albums = cachedTarget?.albums ?: if (isSwitchingDistinctLibraries) emptyList() else cur.albums,
+            albumsTotalCount = cachedTarget?.albumsTotalCount ?: if (isSwitchingDistinctLibraries) 0 else cur.albumsTotalCount,
+            tracks = if (cachedTarget != null) reconcileFavoriteFlags(cachedTarget.tracks, favIds) else if (isSwitchingDistinctLibraries) emptyList() else cur.tracks,
+            tracksTotalCount = cachedTarget?.tracksTotalCount ?: if (isSwitchingDistinctLibraries) 0 else cur.tracksTotalCount,
+            isLoading = cachedTarget == null,
             queue = nextQueue,
             currentIndex = nextIndex,
             playMode = nextPlayMode,
@@ -1875,10 +2055,24 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             currentLyrics = nextLyrics
         )
         schedulePersistSession(immediate = true)
-        loadJellyfinLibrary(libraryIdOverride = libraryId)
+        when {
+            cachedTarget == null || !cachedTarget.hasContent -> {
+                loadJellyfinLibrary(libraryIdOverride = libraryId, silentBackgroundRefresh = false)
+            }
+            libraryCatalogCache.isStale(cachedTarget) -> {
+                // Stale-while-revalidate: UI switched in 0ms, quietly refresh in background
+                loadJellyfinLibrary(libraryIdOverride = libraryId, silentBackgroundRefresh = true)
+            }
+            else -> {
+                // Fresh cache hit: increment epoch so no stale in-flight load can overwrite
+                libraryLoadEpoch.incrementAndGet()
+            }
+        }
     }
 
     fun selectMusicLibrarySection(section: MusicLibrarySection) {
+        cancelDrillDownAndPaginationJobs()
+        collectionLoadEpoch.incrementAndGet()
         val targetSection = if (isSelectedLibrarySpecificallyAudiobook()) MusicLibrarySection.ALBUMS else section
         val prevQuery = _musicState.value.searchQuery
         _musicState.value = _musicState.value.copy(
@@ -1887,6 +2081,11 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             selectedArtistAlbums = emptyList(),
             selectedAlbum = null,
             selectedPlaylist = null,
+            activeCollectionKey = null,
+            collectionTracks = emptyList(),
+            collectionTracksTotalCount = 0,
+            isLoadingCollection = false,
+            isLoadingMoreCollectionTracks = false,
             drillDownSearchQuery = ""
         )
         schedulePersistSession(immediate = false)
@@ -1895,9 +2094,11 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         } else if (targetSection == MusicLibrarySection.ARTISTS && _musicState.value.artists.isEmpty()) {
             val cfg = settings.value.jellyfinConfig
             if (cfg.isConfigured) {
+                val epochAtStart = libraryLoadEpoch.get()
                 viewModelScope.launch {
                     _musicState.value = _musicState.value.copy(isLoading = true)
                     val res = jellyfinClient.fetchArtistsPaged(cfg, parentId = _musicState.value.selectedLibraryId, startIndex = 0, limit = 120)
+                    if (libraryLoadEpoch.get() != epochAtStart) return@launch
                     val page = res.getOrNull()
                     _musicState.value = _musicState.value.copy(
                         isLoading = false,
@@ -1918,6 +2119,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     _musicState.value = cur.copy(
                         favoriteTracks = mergedFavorites,
                         tracks = reconcileFavoriteFlags(cur.tracks, favIds),
+                        collectionTracks = reconcileFavoriteFlags(cur.collectionTracks, favIds),
                         dailyPicks = reconcileFavoriteFlags(cur.dailyPicks, favIds),
                         recentTracks = reconcileFavoriteFlags(cur.recentTracks, favIds),
                         queue = reconcileFavoriteFlags(cur.queue, favIds)
@@ -1943,28 +2145,50 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     fun selectJellyfinArtist(artist: JellyfinArtist?) {
         val cfg = settings.value.jellyfinConfig
         if (!cfg.isConfigured) return
+        collectionLoadJob?.cancel()
+        drillDownSearchJob?.cancel()
+        loadMoreTracksJob?.cancel()
+        val requestEpoch = collectionLoadEpoch.incrementAndGet()
         if (artist == null) {
             _musicState.value = _musicState.value.copy(
                 selectedArtist = null,
                 selectedArtistAlbums = emptyList(),
+                activeCollectionKey = null,
+                collectionTracks = emptyList(),
+                collectionTracksTotalCount = 0,
+                isLoadingCollection = false,
+                isLoadingMoreCollectionTracks = false,
                 drillDownSearchQuery = "",
                 librarySection = MusicLibrarySection.ARTISTS
             )
             return
         }
-        viewModelScope.launch {
-            _selectedTab.value = AppTab.MUSIC_LIBRARY
-            _musicState.value = _musicState.value.copy(
-                selectedArtist = artist,
-                selectedArtistAlbums = emptyList(),
-                selectedAlbum = null,
-                selectedPlaylist = null,
-                drillDownSearchQuery = "",
-                librarySection = MusicLibrarySection.ARTISTS,
-                isLoading = true,
-                isLoadingMoreTracks = false,
-                error = null
-            )
+        val accountScope = ensureCacheAccountScope(cfg)
+        val cacheKey = MediaCacheKeys.artistKey(accountScope, artist.id)
+        val cached = collectionDetailCache.get(cacheKey)
+        val favIdsNow = currentFavoriteIdSet()
+
+        _selectedTab.value = AppTab.MUSIC_LIBRARY
+        // Immediately isolate state: serve cached tracks on hit, or clear to emptyList() on miss
+        // so previous album/artist tracks NEVER flash under the new artist header.
+        _musicState.value = _musicState.value.copy(
+            selectedArtist = artist,
+            selectedArtistAlbums = cached?.artistAlbums ?: emptyList(),
+            selectedAlbum = null,
+            selectedPlaylist = null,
+            activeCollectionKey = cacheKey,
+            collectionTracks = cached?.tracks?.let { reconcileFavoriteFlags(it, favIdsNow) } ?: emptyList(),
+            collectionTracksTotalCount = cached?.totalCount ?: 0,
+            isLoadingCollection = cached == null,
+            isLoadingMoreCollectionTracks = false,
+            drillDownSearchQuery = "",
+            librarySection = MusicLibrarySection.ARTISTS,
+            error = null
+        )
+
+        if (cached != null && !collectionDetailCache.isStale(cached)) return
+
+        collectionLoadJob = viewModelScope.launch {
             coroutineScope {
                 val tracksDeferred = async {
                     jellyfinClient.fetchTracksPaged(cfg, artistId = artist.id, searchTerm = null, startIndex = 0, limit = 150)
@@ -1974,13 +2198,32 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val tracksRes = tracksDeferred.await()
                 val albumsRes = albumsDeferred.await()
+                if (collectionLoadEpoch.get() != requestEpoch) return@coroutineScope
+                val latest = _musicState.value
+                if (latest.selectedArtist?.id != artist.id || latest.selectedAlbum != null || latest.selectedPlaylist != null) {
+                    return@coroutineScope
+                }
                 val favIds = currentFavoriteIdSet()
                 val tracksPage = tracksRes.getOrNull()
-                _musicState.value = _musicState.value.copy(
-                    isLoading = false,
-                    tracks = reconcileFavoriteFlags(tracksPage?.items ?: emptyList(), favIds),
-                    tracksTotalCount = tracksPage?.totalCount ?: 0,
-                    selectedArtistAlbums = albumsRes.getOrNull()?.items ?: emptyList(),
+                val resolvedTracks = reconcileFavoriteFlags(tracksPage?.items ?: emptyList(), favIds)
+                val resolvedTotal = tracksPage?.totalCount ?: resolvedTracks.size
+                val resolvedAlbums = albumsRes.getOrNull()?.items ?: latest.selectedArtistAlbums
+                if (tracksPage != null) {
+                    collectionDetailCache.put(
+                        cacheKey,
+                        CollectionDetailSnapshot(
+                            key = cacheKey,
+                            tracks = resolvedTracks,
+                            totalCount = resolvedTotal,
+                            artistAlbums = resolvedAlbums
+                        )
+                    )
+                }
+                _musicState.value = latest.copy(
+                    isLoadingCollection = false,
+                    collectionTracks = if (tracksPage != null) resolvedTracks else latest.collectionTracks,
+                    collectionTracksTotalCount = if (tracksPage != null) resolvedTotal else latest.collectionTracksTotalCount,
+                    selectedArtistAlbums = resolvedAlbums,
                     error = tracksRes.exceptionOrNull()?.message
                 )
             }
@@ -2010,7 +2253,8 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        viewModelScope.launch {
+        openArtistLookupJob?.cancel()
+        openArtistLookupJob = viewModelScope.launch {
             val currentLibId = _musicState.value.selectedLibraryId
             val primaryItems = jellyfinClient.fetchArtistsPaged(
                 config = cfg,
@@ -2071,14 +2315,24 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     fun selectJellyfinAlbum(album: JellyfinAlbum?) {
         val cfg = settings.value.jellyfinConfig
         if (!cfg.isConfigured) return
+        collectionLoadJob?.cancel()
+        drillDownSearchJob?.cancel()
+        loadMoreTracksJob?.cancel()
+        val requestEpoch = collectionLoadEpoch.incrementAndGet()
         if (album == null) {
             closeAudiobookDetail()
             val prevArtist = _musicState.value.selectedArtist
             if (prevArtist != null) {
+                // Returning from Album -> Artist serves synchronously from collectionDetailCache!
                 selectJellyfinArtist(prevArtist)
             } else {
                 _musicState.value = _musicState.value.copy(
                     selectedAlbum = null,
+                    activeCollectionKey = null,
+                    collectionTracks = emptyList(),
+                    collectionTracksTotalCount = 0,
+                    isLoadingCollection = false,
+                    isLoadingMoreCollectionTracks = false,
                     drillDownSearchQuery = "",
                     librarySection = MusicLibrarySection.ALBUMS
                 )
@@ -2089,50 +2343,74 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             openAudiobookDetail(album)
             return
         }
-        viewModelScope.launch {
-            _audiobookDetailState.value = AudiobookDetailState()
-            _selectedTab.value = AppTab.MUSIC_LIBRARY
-            _musicState.value = _musicState.value.copy(
-                selectedAlbum = album,
-                selectedPlaylist = null,
-                drillDownSearchQuery = "",
-                isLoading = true,
-                isLoadingMoreTracks = false,
-                error = null
-            )
+        val accountScope = ensureCacheAccountScope(cfg)
+        val cacheKey = MediaCacheKeys.albumKey(accountScope, album.id)
+        val cached = collectionDetailCache.get(cacheKey)
+        val favIdsNow = currentFavoriteIdSet()
+
+        _audiobookDetailState.value = AudiobookDetailState()
+        _selectedTab.value = AppTab.MUSIC_LIBRARY
+        // Immediately replace collectionTracks with cached album tracks or emptyList() — zero flash of previous artist/album!
+        _musicState.value = _musicState.value.copy(
+            selectedAlbum = album,
+            selectedPlaylist = null,
+            activeCollectionKey = cacheKey,
+            collectionTracks = cached?.tracks?.let { reconcileFavoriteFlags(it, favIdsNow) } ?: emptyList(),
+            collectionTracksTotalCount = cached?.totalCount ?: 0,
+            isLoadingCollection = cached == null,
+            isLoadingMoreCollectionTracks = false,
+            drillDownSearchQuery = "",
+            error = null
+        )
+
+        if (cached != null && !collectionDetailCache.isStale(cached)) return
+
+        collectionLoadJob = viewModelScope.launch {
             val res = jellyfinClient.fetchTracksPaged(cfg, albumId = album.id, searchTerm = null, startIndex = 0, limit = 150)
+            if (collectionLoadEpoch.get() != requestEpoch) return@launch
+            val latest = _musicState.value
+            if (latest.selectedAlbum?.id != album.id) return@launch
             res.fold(
                 onSuccess = { page ->
+                    val favIds = currentFavoriteIdSet()
+                    val reconciled = reconcileFavoriteFlags(page.items, favIds)
                     // Auto-promote to Minimalist Audiobook Detail if server reveals AudioBook items or > 80 episodes
                     if (page.totalCount > 80 || page.items.any { it.isAudiobook }) {
-                        val favIds = currentFavoriteIdSet()
                         val pageSize = AudiobookPagination.segmentSizeForTotal(page.totalCount)
-                        _musicState.value = _musicState.value.copy(
-                            isLoading = false,
+                        _musicState.value = latest.copy(
+                            isLoadingCollection = false,
                             selectedAlbum = null,
-                            tracks = reconcileFavoriteFlags(page.items, favIds),
-                            tracksTotalCount = page.totalCount
+                            activeCollectionKey = null,
+                            collectionTracks = emptyList(),
+                            collectionTracksTotalCount = 0
                         )
                         _audiobookDetailState.value = AudiobookDetailState(
                             album = album.copy(songCount = page.totalCount),
                             totalEpisodes = page.totalCount,
                             selectedSegmentIndex = 0,
-                            sortAscending = true,
+                            sortAscending = !album.isPodcast,
                             isRangePanelExpanded = false,
-                            episodes = reconcileFavoriteFlags(page.items.take(pageSize), favIds),
+                            episodes = reconciled.take(pageSize),
                             isLoadingSegment = false
                         )
                         return@fold
                     }
-                    val favIds = currentFavoriteIdSet()
-                    _musicState.value = _musicState.value.copy(
-                        isLoading = false,
-                        tracks = reconcileFavoriteFlags(page.items, favIds),
-                        tracksTotalCount = page.totalCount
+                    collectionDetailCache.put(
+                        cacheKey,
+                        CollectionDetailSnapshot(
+                            key = cacheKey,
+                            tracks = reconciled,
+                            totalCount = page.totalCount
+                        )
+                    )
+                    _musicState.value = latest.copy(
+                        isLoadingCollection = false,
+                        collectionTracks = reconciled,
+                        collectionTracksTotalCount = page.totalCount
                     )
                 },
                 onFailure = { err ->
-                    _musicState.value = _musicState.value.copy(isLoading = false, error = err.message)
+                    _musicState.value = latest.copy(isLoadingCollection = false, error = err.message)
                 }
             )
         }
@@ -2353,38 +2631,75 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     fun selectJellyfinPlaylist(playlist: JellyfinPlaylist?) {
         val cfg = settings.value.jellyfinConfig
         if (!cfg.isConfigured) return
+        val accountScope = ensureCacheAccountScope(cfg)
+        collectionLoadJob?.cancel()
+        drillDownSearchJob?.cancel()
+        loadMoreTracksJob?.cancel()
+        val requestEpoch = collectionLoadEpoch.incrementAndGet()
         if (playlist == null) {
             _musicState.value = _musicState.value.copy(
                 selectedPlaylist = null,
+                activeCollectionKey = null,
+                collectionTracks = emptyList(),
+                collectionTracksTotalCount = 0,
+                isLoadingCollection = false,
+                isLoadingMoreCollectionTracks = false,
                 drillDownSearchQuery = "",
                 librarySection = MusicLibrarySection.PLAYLISTS
             )
             return
         }
-        viewModelScope.launch {
-            _selectedTab.value = AppTab.MUSIC_LIBRARY
-            _musicState.value = _musicState.value.copy(
-                selectedPlaylist = playlist,
-                selectedArtist = null,
-                selectedArtistAlbums = emptyList(),
-                selectedAlbum = null,
-                drillDownSearchQuery = "",
-                isLoading = true,
-                isLoadingMoreTracks = false,
-                error = null
-            )
+        val cacheKey = MediaCacheKeys.playlistKey(accountScope, playlist.id)
+        val cached = collectionDetailCache.get(cacheKey)
+        val favIdsNow = currentFavoriteIdSet()
+
+        _selectedTab.value = AppTab.MUSIC_LIBRARY
+        _musicState.value = _musicState.value.copy(
+            selectedPlaylist = playlist,
+            selectedArtist = null,
+            selectedArtistAlbums = emptyList(),
+            selectedAlbum = null,
+            activeCollectionKey = cacheKey,
+            collectionTracks = cached?.tracks?.let { reconcileFavoriteFlags(it, favIdsNow) } ?: emptyList(),
+            collectionTracksTotalCount = cached?.totalCount ?: playlist.songCount,
+            drillDownSearchQuery = "",
+            isLoadingCollection = cached == null,
+            isLoadingMoreCollectionTracks = false,
+            error = null
+        )
+
+        if (cached != null && !collectionDetailCache.isStale(cached)) {
+            return
+        }
+
+        collectionLoadJob = viewModelScope.launch {
             val res = jellyfinClient.fetchPlaylistTracksPaged(cfg, playlist.id, startIndex = 0, limit = 150)
+            if (collectionLoadEpoch.get() != requestEpoch || _musicState.value.activeCollectionKey != cacheKey) {
+                return@launch
+            }
             res.fold(
                 onSuccess = { page ->
                     val favIds = currentFavoriteIdSet()
+                    val reconciled = reconcileFavoriteFlags(page.items, favIds)
+                    collectionDetailCache.put(
+                        cacheKey,
+                        CollectionDetailSnapshot(
+                            key = cacheKey,
+                            tracks = reconciled,
+                            totalCount = page.totalCount
+                        )
+                    )
                     _musicState.value = _musicState.value.copy(
-                        isLoading = false,
-                        tracks = reconcileFavoriteFlags(page.items, favIds),
-                        tracksTotalCount = page.totalCount
+                        isLoadingCollection = false,
+                        collectionTracks = reconciled,
+                        collectionTracksTotalCount = page.totalCount
                     )
                 },
                 onFailure = { err ->
-                    _musicState.value = _musicState.value.copy(isLoading = false, error = err.message)
+                    _musicState.value = _musicState.value.copy(
+                        isLoadingCollection = false,
+                        error = if (cached == null) err.message else _musicState.value.error
+                    )
                 }
             )
         }
@@ -2398,18 +2713,33 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         val cfg = settings.value.jellyfinConfig
         if (!cfg.isConfigured) return
         val cur = _musicState.value
-        if (cur.isLoading || cur.isLoadingMoreTracks || !cur.hasMoreTracks) return
-
-        val nextStart = cur.tracks.size
         val activePlaylist = cur.selectedPlaylist
         val activeAlbum = cur.selectedAlbum
         val activeArtist = cur.selectedArtist
+        val isDrillDown = activePlaylist != null || activeAlbum != null || activeArtist != null
+
+        if (isDrillDown) {
+            if (cur.isLoadingCollection || cur.isLoadingMoreCollectionTracks || !cur.hasMoreCollectionTracks) return
+        } else {
+            if (cur.isLoading || cur.isLoadingMoreTracks || !cur.hasMoreTracks) return
+        }
+
+        val nextStart = if (isDrillDown) cur.collectionTracks.size else cur.tracks.size
         val activeLibId = cur.selectedLibraryId
+        val activeCollectionKey = cur.activeCollectionKey
         val activeDrillQuery = cur.drillDownSearchQuery.trim().takeIf { it.isNotEmpty() }
         val activeLibQuery = cur.searchQuery.trim().takeIf { it.isNotEmpty() }
+        val startLibraryEpoch = libraryLoadEpoch.get()
+        val startCollectionEpoch = collectionLoadEpoch.get()
 
-        _musicState.value = cur.copy(isLoadingMoreTracks = true)
-        viewModelScope.launch {
+        _musicState.value = if (isDrillDown) {
+            cur.copy(isLoadingMoreCollectionTracks = true)
+        } else {
+            cur.copy(isLoadingMoreTracks = true)
+        }
+
+        loadMoreTracksJob?.cancel()
+        loadMoreTracksJob = viewModelScope.launch {
             val res = when {
                 activePlaylist != null -> jellyfinClient.fetchPlaylistTracksPaged(
                     config = cfg,
@@ -2442,31 +2772,69 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             res.fold(
                 onSuccess = { page ->
                     val latest = _musicState.value
-                    // Discard if user switched drill-down/library/query while page was in flight
-                    val contextUnchanged = latest.selectedPlaylist?.id == activePlaylist?.id &&
-                        latest.selectedAlbum?.id == activeAlbum?.id &&
-                        latest.selectedArtist?.id == activeArtist?.id &&
-                        latest.selectedLibraryId == activeLibId &&
-                        latest.drillDownSearchQuery.trim().takeIf { it.isNotEmpty() } == activeDrillQuery &&
-                        latest.searchQuery.trim().takeIf { it.isNotEmpty() } == activeLibQuery
+                    val contextUnchanged = if (isDrillDown) {
+                        collectionLoadEpoch.get() == startCollectionEpoch &&
+                            latest.activeCollectionKey == activeCollectionKey &&
+                            latest.selectedPlaylist?.id == activePlaylist?.id &&
+                            latest.selectedAlbum?.id == activeAlbum?.id &&
+                            latest.selectedArtist?.id == activeArtist?.id &&
+                            latest.drillDownSearchQuery.trim().takeIf { it.isNotEmpty() } == activeDrillQuery
+                    } else {
+                        libraryLoadEpoch.get() == startLibraryEpoch &&
+                            latest.selectedLibraryId == activeLibId &&
+                            latest.searchQuery.trim().takeIf { it.isNotEmpty() } == activeLibQuery &&
+                            latest.selectedPlaylist == null &&
+                            latest.selectedAlbum == null &&
+                            latest.selectedArtist == null
+                    }
                     if (!contextUnchanged) {
-                        _musicState.value = latest.copy(isLoadingMoreTracks = false)
+                        _musicState.value = latest.copy(
+                            isLoadingMoreCollectionTracks = if (isDrillDown) false else latest.isLoadingMoreCollectionTracks,
+                            isLoadingMoreTracks = if (!isDrillDown) false else latest.isLoadingMoreTracks
+                        )
                         return@fold
                     }
                     val favIds = currentFavoriteIdSet()
-                    val existingIds = latest.tracks.mapTo(HashSet()) { it.id }
-                    val fresh = reconcileFavoriteFlags(page.items, favIds).filterNot { it.id in existingIds }
-                    val merged = latest.tracks + fresh
-                    val effectiveTotal = if (fresh.isEmpty()) merged.size else page.totalCount.coerceAtLeast(merged.size)
-                    _musicState.value = latest.copy(
-                        isLoadingMoreTracks = false,
-                        tracks = merged,
-                        tracksTotalCount = effectiveTotal
-                    )
+                    if (isDrillDown) {
+                        val existingIds = latest.collectionTracks.mapTo(HashSet()) { it.id }
+                        val fresh = reconcileFavoriteFlags(page.items, favIds).filterNot { it.id in existingIds }
+                        val merged = latest.collectionTracks + fresh
+                        val effectiveTotal = if (fresh.isEmpty()) merged.size else page.totalCount.coerceAtLeast(merged.size)
+                        _musicState.value = latest.copy(
+                            isLoadingMoreCollectionTracks = false,
+                            collectionTracks = merged,
+                            collectionTracksTotalCount = effectiveTotal
+                        )
+                        if (activeDrillQuery == null && !activeCollectionKey.isNullOrBlank()) {
+                            collectionDetailCache.put(
+                                activeCollectionKey,
+                                CollectionDetailSnapshot(
+                                    key = activeCollectionKey,
+                                    tracks = merged,
+                                    totalCount = effectiveTotal,
+                                    artistAlbums = latest.selectedArtistAlbums
+                                )
+                            )
+                        }
+                    } else {
+                        val existingIds = latest.tracks.mapTo(HashSet()) { it.id }
+                        val fresh = reconcileFavoriteFlags(page.items, favIds).filterNot { it.id in existingIds }
+                        val merged = latest.tracks + fresh
+                        val effectiveTotal = if (fresh.isEmpty()) merged.size else page.totalCount.coerceAtLeast(merged.size)
+                        _musicState.value = latest.copy(
+                            isLoadingMoreTracks = false,
+                            tracks = merged,
+                            tracksTotalCount = effectiveTotal
+                        )
+                    }
                 },
                 onFailure = { err ->
                     KtvDiagnosticsLog.warn(DiagCategory.NETWORK, "加载更多曲目/章节失败：${err.message}")
-                    _musicState.value = _musicState.value.copy(isLoadingMoreTracks = false)
+                    _musicState.value = if (isDrillDown) {
+                        _musicState.value.copy(isLoadingMoreCollectionTracks = false)
+                    } else {
+                        _musicState.value.copy(isLoadingMoreTracks = false)
+                    }
                 }
             )
         }
@@ -2482,9 +2850,11 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         val activeLibId = cur.selectedLibraryId
         val activeQuery = cur.searchQuery.trim().takeIf { it.isNotEmpty() }
         val includeFolders = isCurrentLibraryAudiobookLike(activeLibId)
+        val startEpoch = libraryLoadEpoch.get()
 
         _musicState.value = cur.copy(isLoadingMoreAlbums = true)
-        viewModelScope.launch {
+        loadMoreAlbumsJob?.cancel()
+        loadMoreAlbumsJob = viewModelScope.launch {
             val res = jellyfinClient.fetchAlbumsPaged(
                 config = cfg,
                 parentId = activeLibId,
@@ -2496,7 +2866,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             res.fold(
                 onSuccess = { page ->
                     val latest = _musicState.value
-                    if (latest.selectedLibraryId != activeLibId || latest.searchQuery.trim().takeIf { it.isNotEmpty() } != activeQuery) {
+                    if (libraryLoadEpoch.get() != startEpoch || latest.selectedLibraryId != activeLibId || latest.searchQuery.trim().takeIf { it.isNotEmpty() } != activeQuery) {
                         _musicState.value = latest.copy(isLoadingMoreAlbums = false)
                         return@fold
                     }
@@ -2526,9 +2896,11 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         val nextStart = cur.artists.size
         val activeLibId = cur.selectedLibraryId
         val activeQuery = cur.searchQuery.trim().takeIf { it.isNotEmpty() }
+        val startEpoch = libraryLoadEpoch.get()
 
         _musicState.value = cur.copy(isLoadingMoreArtists = true)
-        viewModelScope.launch {
+        loadMoreArtistsJob?.cancel()
+        loadMoreArtistsJob = viewModelScope.launch {
             val res = jellyfinClient.fetchArtistsPaged(
                 config = cfg,
                 parentId = activeLibId,
@@ -2539,7 +2911,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             res.fold(
                 onSuccess = { page ->
                     val latest = _musicState.value
-                    if (latest.selectedLibraryId != activeLibId || latest.searchQuery.trim().takeIf { it.isNotEmpty() } != activeQuery) {
+                    if (libraryLoadEpoch.get() != startEpoch || latest.selectedLibraryId != activeLibId || latest.searchQuery.trim().takeIf { it.isNotEmpty() } != activeQuery) {
                         _musicState.value = latest.copy(isLoadingMoreArtists = false)
                         return@fold
                     }
@@ -2568,16 +2940,37 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         val cur = _musicState.value
         val activeAlbum = cur.selectedAlbum
         val activeArtist = cur.selectedArtist
+        val activeKey = cur.activeCollectionKey
         _musicState.value = cur.copy(drillDownSearchQuery = q)
         if (activeAlbum == null && activeArtist == null) return
 
         drillDownSearchJob?.cancel()
+        val term = q.trim().takeIf { it.isNotEmpty() }
+        if (term == null && !activeKey.isNullOrBlank()) {
+            val cached = collectionDetailCache.get(activeKey)
+            if (cached != null) {
+                val favIds = currentFavoriteIdSet()
+                _musicState.value = _musicState.value.copy(
+                    isLoadingCollection = false,
+                    isLoadingMoreCollectionTracks = false,
+                    collectionTracks = reconcileFavoriteFlags(cached.tracks, favIds),
+                    collectionTracksTotalCount = cached.totalCount
+                )
+                if (!collectionDetailCache.isStale(cached)) return
+            }
+        }
+
+        val startEpoch = collectionLoadEpoch.get()
         drillDownSearchJob = viewModelScope.launch {
-            delay(280L)
+            delay(260L)
             val cfg = settings.value.jellyfinConfig
             if (!cfg.isConfigured) return@launch
-            val term = q.trim().takeIf { it.isNotEmpty() }
-            _musicState.value = _musicState.value.copy(isLoading = true, isLoadingMoreTracks = false, error = null)
+            if (collectionLoadEpoch.get() != startEpoch || _musicState.value.activeCollectionKey != activeKey) return@launch
+            _musicState.value = _musicState.value.copy(
+                isLoadingCollection = true,
+                isLoadingMoreCollectionTracks = false,
+                error = null
+            )
             val res = if (activeAlbum != null) {
                 jellyfinClient.fetchTracksPaged(cfg, albumId = activeAlbum.id, searchTerm = term, startIndex = 0, limit = 150)
             } else {
@@ -2586,19 +2979,31 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             res.fold(
                 onSuccess = { page ->
                     val latest = _musicState.value
-                    if (latest.selectedAlbum?.id != activeAlbum?.id || latest.selectedArtist?.id != activeArtist?.id) {
-                        _musicState.value = latest.copy(isLoading = false)
+                    if (collectionLoadEpoch.get() != startEpoch || latest.selectedAlbum?.id != activeAlbum?.id || latest.selectedArtist?.id != activeArtist?.id) {
                         return@fold
                     }
                     val favIds = currentFavoriteIdSet()
+                    val reconciled = reconcileFavoriteFlags(page.items, favIds)
                     _musicState.value = latest.copy(
-                        isLoading = false,
-                        tracks = reconcileFavoriteFlags(page.items, favIds),
-                        tracksTotalCount = page.totalCount
+                        isLoadingCollection = false,
+                        collectionTracks = reconciled,
+                        collectionTracksTotalCount = page.totalCount
                     )
+                    if (term == null && !activeKey.isNullOrBlank()) {
+                        collectionDetailCache.put(
+                            activeKey,
+                            CollectionDetailSnapshot(
+                                key = activeKey,
+                                tracks = reconciled,
+                                totalCount = page.totalCount,
+                                artistAlbums = latest.selectedArtistAlbums
+                            )
+                        )
+                    }
                 },
                 onFailure = { err ->
-                    _musicState.value = _musicState.value.copy(isLoading = false, error = err.message)
+                    if (collectionLoadEpoch.get() != startEpoch || _musicState.value.activeCollectionKey != activeKey) return@fold
+                    _musicState.value = _musicState.value.copy(isLoadingCollection = false, error = err.message)
                 }
             )
         }
@@ -2669,6 +3074,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             }
             _musicState.value = cur.copy(
                 tracks = cur.tracks.patchFav(),
+                collectionTracks = cur.collectionTracks.patchFav(),
                 dailyPicks = cur.dailyPicks.patchFav(),
                 recentTracks = cur.recentTracks.patchFav(),
                 queue = cur.queue.patchFav(),
@@ -2839,10 +3245,22 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     jellyfinClient.fetchPlaylists(cfg, limit = 80).onSuccess { refreshedPlaylists ->
                         _musicState.value = _musicState.value.copy(playlists = refreshedPlaylists)
                     }
+                    val playlistCacheKey = MediaCacheKeys.playlistKey(ensureCacheAccountScope(cfg), playlist.id)
+                    collectionDetailCache.remove(playlistCacheKey)
                     if (_musicState.value.selectedPlaylist?.id == playlist.id) {
                         jellyfinClient.fetchPlaylistTracks(cfg, playlist.id).onSuccess { tracks ->
-                            val favIds = currentFavoriteIdSet()
-                            _musicState.value = _musicState.value.copy(tracks = reconcileFavoriteFlags(tracks, favIds))
+                            if (_musicState.value.selectedPlaylist?.id == playlist.id) {
+                                val favIds = currentFavoriteIdSet()
+                                val reconciled = reconcileFavoriteFlags(tracks, favIds)
+                                collectionDetailCache.put(
+                                    playlistCacheKey,
+                                    CollectionDetailSnapshot(key = playlistCacheKey, tracks = reconciled, totalCount = reconciled.size)
+                                )
+                                _musicState.value = _musicState.value.copy(
+                                    collectionTracks = reconciled,
+                                    collectionTracksTotalCount = reconciled.size
+                                )
+                            }
                         }
                     }
                 },
@@ -2870,11 +3288,19 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             val res = jellyfinClient.removeTrackFromPlaylist(cfg, playlist.id, entryId)
             res.fold(
                 onSuccess = {
+                    val playlistCacheKey = MediaCacheKeys.playlistKey(ensureCacheAccountScope(cfg), playlist.id)
+                    collectionDetailCache.remove(playlistCacheKey)
                     if (_musicState.value.selectedPlaylist?.id == playlist.id) {
+                        val remaining = _musicState.value.collectionTracks.filterNot {
+                            (it.playlistItemId != null && it.playlistItemId == track.playlistItemId) || it.id == track.id
+                        }
+                        collectionDetailCache.put(
+                            playlistCacheKey,
+                            CollectionDetailSnapshot(key = playlistCacheKey, tracks = remaining, totalCount = remaining.size)
+                        )
                         _musicState.value = _musicState.value.copy(
-                            tracks = _musicState.value.tracks.filterNot {
-                                (it.playlistItemId != null && it.playlistItemId == track.playlistItemId) || it.id == track.id
-                            }
+                            collectionTracks = remaining,
+                            collectionTracksTotalCount = remaining.size
                         )
                     }
                     jellyfinClient.fetchPlaylists(cfg, limit = 80).onSuccess { pls ->
@@ -2905,10 +3331,15 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             val res = jellyfinClient.deletePlaylist(cfg, playlist.id)
             res.fold(
                 onSuccess = {
+                    collectionDetailCache.remove(MediaCacheKeys.playlistKey(ensureCacheAccountScope(cfg), playlist.id))
                     val wasViewing = _musicState.value.selectedPlaylist?.id == playlist.id
                     _musicState.value = _musicState.value.copy(
                         playlists = _musicState.value.playlists.filterNot { it.id == playlist.id },
-                        selectedPlaylist = if (wasViewing) null else _musicState.value.selectedPlaylist
+                        selectedPlaylist = if (wasViewing) null else _musicState.value.selectedPlaylist,
+                        activeCollectionKey = if (wasViewing) null else _musicState.value.activeCollectionKey,
+                        collectionTracks = if (wasViewing) emptyList() else _musicState.value.collectionTracks,
+                        collectionTracksTotalCount = if (wasViewing) 0 else _musicState.value.collectionTracksTotalCount,
+                        isLoadingCollection = if (wasViewing) false else _musicState.value.isLoadingCollection
                     )
                     if (wasViewing) {
                         loadJellyfinLibrary(libraryIdOverride = _musicState.value.selectedLibraryId)
@@ -6268,9 +6699,23 @@ OpenList/WebDAV 媒体源：$serversSummary | 测试结果：${_serverTestResult
     override fun onCleared() {
         schedulePersistSession(immediate = true)
         super.onCleared()
+        libraryLoadJob?.cancel()
+        cancelDrillDownAndPaginationJobs()
+        chartDetailLoadJob?.cancel()
+        audiobookSegmentJob?.cancel()
+        audiobookSearchJob?.cancel()
+        audiobookQueueBuildJob?.cancel()
+        globalMusicSearchJob?.cancel()
+        externalMusicSearchJob?.cancel()
+        searchSuggestionJob?.cancel()
+        musicLyricsJob?.cancel()
         musicSleepTimerJob?.cancel()
         cancelAllChartImportPolls()
         cancelActiveAiPipeline()
+        libraryCatalogCache.clear()
+        collectionDetailCache.clear()
+        chartDetailCache.clear()
+        _lanQrBitmap.value = null
         lanServer.stop()
         voiceEngine.release()
         // Keep shared ExoPlayer alive if music is actively playing in background via MusicPlaybackService

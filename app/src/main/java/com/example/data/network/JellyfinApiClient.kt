@@ -75,12 +75,12 @@ class JellyfinApiClient {
     private val emptyJsonBody = "{}".toRequestBody(jsonMediaType)
     private val emptyPostBody = ByteArray(0).toRequestBody(null)
     private val emptyJsonPostBody = ByteArray(0).toRequestBody(jsonMediaType)
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(20, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val client = SharedHttpClientPool.newClient(
+        connectTimeoutSec = 15L,
+        readTimeoutSec = 25L,
+        writeTimeoutSec = 20L,
+        followRedirects = true
+    )
 
     private fun normalizeBaseUrl(rawUrl: String): String {
         val clean = rawUrl.trim().trimEnd('/')

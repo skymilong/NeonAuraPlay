@@ -47,12 +47,12 @@ class ExternalSearchEndpointUnavailableException(message: String) : IllegalState
  */
 class ChartBridgeClient {
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .writeTimeout(15, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .build()
+    private val client = SharedHttpClientPool.newClient(
+        connectTimeoutSec = 10L,
+        readTimeoutSec = 25L,
+        writeTimeoutSec = 15L,
+        followRedirects = true
+    )
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 

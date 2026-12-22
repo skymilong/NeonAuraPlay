@@ -59,6 +59,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,16 +74,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.data.model.JellyfinAlbum
 import com.example.data.model.JellyfinPlaylist
 import com.example.data.model.JellyfinTrack
 import com.example.data.model.MediaFileParser
+import com.example.data.network.SharedHttpClientPool
 import com.example.ui.theme.ErrorCrimson
 import com.example.ui.theme.KtvTheme
 import com.example.viewmodel.MusicUiState
@@ -126,13 +132,25 @@ internal fun ImmersiveBlurredHeroBackdrop(
             )
     ) {
         if (!imageUrl.isNullOrBlank()) {
+            val context = LocalContext.current
+            val backdropRequest = remember(imageUrl, context) {
+                val stableKey = "${SharedHttpClientPool.stableImageCacheKey(imageUrl)}#blur240"
+                ImageRequest.Builder(context)
+                    .data(imageUrl)
+                    .size(240, 240)
+                    .precision(Precision.INEXACT)
+                    .memoryCacheKey(stableKey)
+                    .diskCacheKey(SharedHttpClientPool.stableImageCacheKey(imageUrl))
+                    .crossfade(160)
+                    .build()
+            }
             val blurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 Modifier.blur(26.dp)
             } else {
                 Modifier
             }
             AsyncImage(
-                model = imageUrl,
+                model = backdropRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -221,8 +239,21 @@ internal fun VinylPeekCoverArtwork(
                     modifier = Modifier.size(38.dp)
                 )
                 if (!imageUrl.isNullOrBlank()) {
+                    val context = LocalContext.current
+                    val targetPx = with(LocalDensity.current) { coverSize.roundToPx().coerceIn(96, 512) }
+                    val coverRequest = remember(imageUrl, targetPx, context) {
+                        val baseKey = SharedHttpClientPool.stableImageCacheKey(imageUrl)
+                        ImageRequest.Builder(context)
+                            .data(imageUrl)
+                            .size(targetPx, targetPx)
+                            .precision(Precision.INEXACT)
+                            .memoryCacheKey("$baseKey#$targetPx")
+                            .diskCacheKey(baseKey)
+                            .crossfade(140)
+                            .build()
+                    }
                     AsyncImage(
-                        model = imageUrl,
+                        model = coverRequest,
                         contentDescription = "封面",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
@@ -362,14 +393,17 @@ internal fun MediaCollectionDetailView(
         selectedPlaylist != null -> selectedPlaylist.overview
         else -> selectedArtist?.overview.orEmpty()
     }
-    val totalTrackCount = maxOf(musicState.tracks.size, musicState.tracksTotalCount)
+    val collectionKey = musicState.activeCollectionKey
+        ?: "${selectedArtist?.id.orEmpty()}|${selectedAlbum?.id.orEmpty()}|${selectedPlaylist?.id.orEmpty()}"
+    val activeTracks = musicState.collectionTracks
+    val totalTrackCount = maxOf(activeTracks.size, musicState.collectionTracksTotalCount)
 
-    val filteredTracks = remember(musicState.tracks, musicState.drillDownSearchQuery, isPlaylistDetail) {
+    val filteredTracks = remember(activeTracks, musicState.drillDownSearchQuery, isPlaylistDetail) {
         val q = musicState.drillDownSearchQuery.trim()
         if (!isPlaylistDetail || q.isEmpty()) {
-            musicState.tracks
+            activeTracks
         } else {
-            musicState.tracks.filter {
+            activeTracks.filter {
                 it.title.contains(q, ignoreCase = true) ||
                     it.artist.contains(q, ignoreCase = true) ||
                     it.album.contains(q, ignoreCase = true)
@@ -382,23 +416,9 @@ internal fun MediaCollectionDetailView(
         formatCollectionDuration(totalMs)
     }
 
-    var showOverviewDialog by remember(title) { mutableStateOf(false) }
-    var showInlineSearch by remember(title) { mutableStateOf(musicState.drillDownSearchQuery.isNotBlank()) }
+    var showOverviewDialog by remember(collectionKey) { mutableStateOf(false) }
+    var showInlineSearch by remember(collectionKey) { mutableStateOf(musicState.drillDownSearchQuery.isNotBlank()) }
     var artistSubTab by remember(selectedArtist?.id) { mutableStateOf(ArtistDetailSubTab.MUSIC) }
-    val listState = rememberLazyListState()
-
-    if (musicState.hasMoreTracks && !musicState.isLoadingMoreTracks && (!isArtistDetail || artistSubTab == ArtistDetailSubTab.MUSIC)) {
-        LaunchedEffect(listState, filteredTracks.size, musicState.hasMoreTracks, musicState.isLoadingMoreTracks) {
-            snapshotFlow {
-                val info = listState.layoutInfo
-                val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-                lastVisible to info.totalItemsCount
-            }
-                .distinctUntilChanged()
-                .filter { (lastVisible, total) -> total > 0 && lastVisible >= total - 10 }
-                .collect { onLoadMoreTracks() }
-        }
-    }
 
     if (showOverviewDialog && overview.isNotBlank()) {
         AlertDialog(
@@ -425,14 +445,36 @@ internal fun MediaCollectionDetailView(
         )
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = modifier
-            .fillMaxSize()
-            .background(tokens.background)
-            .testTag("media_collection_detail_screen"),
-        contentPadding = PaddingValues(bottom = 28.dp)
-    ) {
+    // Key the LazyColumn and its scroll state by collectionKey so navigating Artist -> Album -> Playlist
+    // always starts cleanly at scroll offset (0, 0) with zero ghost frames or stale row flash.
+    key(collectionKey) {
+        val listState = rememberLazyListState()
+
+        if (musicState.hasMoreCollectionTracks &&
+            !musicState.isLoadingMoreCollectionTracks &&
+            !musicState.isLoadingCollection &&
+            (!isArtistDetail || artistSubTab == ArtistDetailSubTab.MUSIC)
+        ) {
+            LaunchedEffect(listState, filteredTracks.size, musicState.hasMoreCollectionTracks, musicState.isLoadingMoreCollectionTracks) {
+                snapshotFlow {
+                    val info = listState.layoutInfo
+                    val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                    lastVisible to info.totalItemsCount
+                }
+                    .distinctUntilChanged()
+                    .filter { (lastVisible, total) -> total > 0 && lastVisible >= total - 10 }
+                    .collect { onLoadMoreTracks() }
+            }
+        }
+
+        LazyColumn(
+            state = listState,
+            modifier = modifier
+                .fillMaxSize()
+                .background(tokens.background)
+                .testTag("media_collection_detail_screen"),
+            contentPadding = PaddingValues(bottom = 28.dp)
+        ) {
         if (isArtistDetail && selectedArtist != null) {
             // =========================================================================
             // ARTIST HOMEPAGE — Full-bleed Portrait Hero + Rising Rounded Sheet + Tabs
@@ -454,8 +496,20 @@ internal fun MediaCollectionDetailView(
                             )
                     ) {
                         if (!artworkUrl.isNullOrBlank()) {
+                            val context = LocalContext.current
+                            val portraitRequest = remember(artworkUrl, context) {
+                                val baseKey = SharedHttpClientPool.stableImageCacheKey(artworkUrl)
+                                ImageRequest.Builder(context)
+                                    .data(artworkUrl)
+                                    .size(720, 720)
+                                    .precision(Precision.INEXACT)
+                                    .memoryCacheKey("$baseKey#720")
+                                    .diskCacheKey(baseKey)
+                                    .crossfade(160)
+                                    .build()
+                            }
                             AsyncImage(
-                                model = artworkUrl,
+                                model = portraitRequest,
                                 contentDescription = selectedArtist.name,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -1024,11 +1078,9 @@ internal fun MediaCollectionDetailView(
         if (isArtistDetail && artistSubTab == ArtistDetailSubTab.ALBUMS) {
             // Artist Detail -> Albums Tab
             val artistAlbums = musicState.selectedArtistAlbums
-            if (musicState.isLoading && artistAlbums.isEmpty()) {
+            if (musicState.isLoadingCollection && artistAlbums.isEmpty()) {
                 item(key = "artist_albums_loading") {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = tokens.accent)
-                    }
+                    CollectionTrackSkeletonRows(showCover = true)
                 }
             } else if (artistAlbums.isEmpty()) {
                 item(key = "artist_albums_empty") {
@@ -1171,11 +1223,9 @@ internal fun MediaCollectionDetailView(
             }
 
             // Songs List Content
-            if (musicState.isLoading && filteredTracks.isEmpty()) {
+            if (musicState.isLoadingCollection && filteredTracks.isEmpty()) {
                 item(key = "detail_tracks_loading") {
-                    Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = tokens.accent)
-                    }
+                    CollectionTrackSkeletonRows(showCover = selectedAlbum == null)
                 }
             } else if (filteredTracks.isEmpty()) {
                 item(key = "detail_tracks_empty") {
@@ -1344,19 +1394,74 @@ internal fun MediaCollectionDetailView(
                     )
                 }
 
-                if (musicState.hasMoreTracks || musicState.isLoadingMoreTracks) {
+                if (musicState.hasMoreCollectionTracks || musicState.isLoadingMoreCollectionTracks) {
                     item(key = "detail_tracks_footer") {
                         Box(modifier = Modifier.padding(horizontal = 16.dp)) {
                             PaginationFooter(
                                 loadedCount = filteredTracks.size,
                                 totalCount = totalTrackCount,
-                                isLoadingMore = musicState.isLoadingMoreTracks,
-                                hasMore = musicState.hasMoreTracks,
+                                isLoadingMore = musicState.isLoadingMoreCollectionTracks,
+                                hasMore = musicState.hasMoreCollectionTracks,
                                 unitLabel = "首",
                                 onLoadMore = onLoadMoreTracks
                             )
                         }
                     }
+                }
+            }
+        }
+        }
+    }
+}
+
+@Composable
+private fun CollectionTrackSkeletonRows(showCover: Boolean) {
+    val tokens = KtvTheme.tokens
+    val blockColor = tokens.surfaceElevated.copy(alpha = 0.72f)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        repeat(6) { index ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 20.dp, height = 14.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(blockColor)
+                )
+                if (showCover) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(blockColor)
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(if (index % 2 == 0) 0.68f else 0.54f)
+                            .height(14.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(blockColor)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(if (index % 2 == 0) 0.42f else 0.36f)
+                            .height(11.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(blockColor.copy(alpha = 0.55f))
+                    )
                 }
             }
         }
