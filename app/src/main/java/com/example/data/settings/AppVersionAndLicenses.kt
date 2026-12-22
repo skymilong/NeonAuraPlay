@@ -137,6 +137,25 @@ object AppVersionCatalog {
     fun buildHistory(currentVersionName: String = BuildConfig.VERSION_NAME): List<AppReleaseEntry> = listOf(
         AppReleaseEntry(
             versionName = "v$currentVersionName",
+            title = "沉浸式歌手与专辑/有声书详情页、播放页直达歌手主页及歌词防误触",
+            highlights = listOf(
+                "【新特性】重构歌手主页为全宽写真头图 + 居中操作按钮 + 最新专辑入口 + 圆角浮起「音乐 / 专辑」分栏列表",
+                "【新特性】统一升级音乐专辑、歌单与有声书/播客详情页为毛玻璃背景 + 黑胶露边封套 + 悬浮胶囊功能条 + 圆角曲目/分集列表，支持在专辑页与播放页点击歌手直达歌手主页",
+                "【新特性】歌词页升级为滑动浮现居中定位线与「▶ 时间」显式跳转按钮，轻点歌词区任意位置顺畅返回唱片封面页",
+                "【修复】修复歌词页单行全宽可点导致轻点返回或滑动浏览时极易误触跳转播放进度的问题"
+            )
+        ),
+        AppReleaseEntry(
+            versionName = "v1.0.15",
+            title = "播客标签与筛选栏样式修复、集数单位统一与订阅封面显示优化",
+            highlights = listOf(
+                "【新特性】播客与有声书卡片、列表及分页统计统一使用「集 / 档播客 / 部有声书」文案，播客顶部子分类筛选升级为统一圆角胶囊样式",
+                "【修复】修复 Jellyfin 分号拼接流派（如「英语播客;podcast」）未拆分导致首页卡片与播客筛选标签多出「;podcast」后缀的问题",
+                "【修复】修复播客页顶部筛选栏左侧「全部」标签被裁切偏移的问题，并修复订阅更新点播时迷你播放条封面缺失的问题"
+            )
+        ),
+        AppReleaseEntry(
+            versionName = "v1.0.14",
             title = "有声书与播客三栏架构、播客倒序与台词徽章及顶栏极简刷新按钮",
             highlights = listOf(
                 "【新特性】有声书库自动切换为「首页 / 播客 / 有声书」三栏布局（普通音乐库保持「发现 / 媒体库」不变）：首页聚合继续收听、最新更新与精选预览，播客栏按 Jellyfin Genres/Tags=podcast 自动聚合与子分类筛选，有声书栏专注长篇听书",

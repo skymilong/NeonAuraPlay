@@ -647,6 +647,44 @@ data class CreatePlaylistRequest(
     val initialTrack: JellyfinTrack? = null
 )
 
+internal fun splitJellyfinMetadataValues(raw: List<String>): List<String> {
+    val seen = LinkedHashSet<String>()
+    val result = mutableListOf<String>()
+    raw.forEach { entry ->
+        entry.split(';', '；', ',', '，', '/').forEach { part ->
+            val clean = part.trim()
+            if (clean.isNotEmpty() && seen.add(clean.lowercase())) {
+                result += clean
+            }
+        }
+    }
+    return result
+}
+
+private val ArtistFeatRegex = Regex("""\s+(?:feat\.?|ft\.?|featuring)\s+""", RegexOption.IGNORE_CASE)
+
+internal fun extractArtistCandidates(
+    rawArtist: String,
+    knownArtistNames: Collection<String> = emptyList()
+): List<String> {
+    val cleanRaw = rawArtist.trim()
+    if (cleanRaw.isEmpty()) return emptyList()
+    if (knownArtistNames.any { it.trim().equals(cleanRaw, ignoreCase = true) }) {
+        return listOf(cleanRaw)
+    }
+    val seen = LinkedHashSet<String>()
+    val result = mutableListOf<String>()
+    cleanRaw.split(ArtistFeatRegex)
+        .flatMap { segment -> segment.split('/', '、', ';', '；', ',', '，') }
+        .forEach { token ->
+            val name = token.trim()
+            if (name.isNotEmpty() && seen.add(name.lowercase())) {
+                result += name
+            }
+        }
+    return if (result.isEmpty()) listOf(cleanRaw) else result
+}
+
 data class JellyfinAlbum(
     val id: String,
     val name: String,
@@ -660,22 +698,24 @@ data class JellyfinAlbum(
     val tags: List<String> = emptyList()
 ) {
     val isPodcast: Boolean
-        get() = tags.any { it.equals("podcast", ignoreCase = true) || it.equals("podcasts", ignoreCase = true) } ||
-            genres.any {
-                it.equals("podcast", ignoreCase = true) ||
-                    it.equals("podcasts", ignoreCase = true) ||
-                    it.contains("播客")
-            }
+        get() {
+            val tagTokens = splitJellyfinMetadataValues(tags)
+            val genreTokens = splitJellyfinMetadataValues(genres)
+            return tagTokens.any { it.equals("podcast", ignoreCase = true) || it.equals("podcasts", ignoreCase = true) } ||
+                genreTokens.any {
+                    it.equals("podcast", ignoreCase = true) ||
+                        it.equals("podcasts", ignoreCase = true) ||
+                        it.contains("播客")
+                }
+        }
 
-    /** Sub-genres displayed as podcast category filter chips (excludes generic "podcast" tag). */
+    /** Sub-genres displayed as podcast category filter chips (splits multi-value strings and excludes generic "podcast" tag). */
     val podcastSubGenres: List<String>
-        get() = genres.map { it.trim() }
+        get() = splitJellyfinMetadataValues(genres)
             .filter {
-                it.isNotEmpty() &&
-                    !it.equals("podcast", ignoreCase = true) &&
+                !it.equals("podcast", ignoreCase = true) &&
                     !it.equals("podcasts", ignoreCase = true)
             }
-            .distinct()
 }
 
 data class JellyfinArtist(
@@ -714,12 +754,16 @@ data class JellyfinTrack(
         get() = itemType.equals("AudioBook", ignoreCase = true)
 
     val isPodcast: Boolean
-        get() = tags.any { it.equals("podcast", ignoreCase = true) || it.equals("podcasts", ignoreCase = true) } ||
-            genres.any {
-                it.equals("podcast", ignoreCase = true) ||
-                    it.equals("podcasts", ignoreCase = true) ||
-                    it.contains("播客")
-            }
+        get() {
+            val tagTokens = splitJellyfinMetadataValues(tags)
+            val genreTokens = splitJellyfinMetadataValues(genres)
+            return tagTokens.any { it.equals("podcast", ignoreCase = true) || it.equals("podcasts", ignoreCase = true) } ||
+                genreTokens.any {
+                    it.equals("podcast", ignoreCase = true) ||
+                        it.equals("podcasts", ignoreCase = true) ||
+                        it.contains("播客")
+                }
+        }
 
     val isChartPreview: Boolean
         get() = itemType.equals("ChartPreview", ignoreCase = true)

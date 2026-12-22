@@ -220,15 +220,47 @@ class OfflineMusicCacheTest {
         assertTrue(tagOnlyPodcast.isPodcast)
         assertEquals(listOf("Technology"), tagOnlyPodcast.podcastSubGenres)
 
+        val semicolonPodcast = JellyfinAlbum(
+            id = "pod-4",
+            name = "每日英语 · BBC Global News",
+            artist = "BBC World Service",
+            genres = listOf("英语播客;podcast"),
+            tags = listOf("podcast")
+        )
+        assertTrue(semicolonPodcast.isPodcast)
+        assertEquals(listOf("英语播客"), semicolonPodcast.podcastSubGenres)
+
         val encoded = OfflineMusicCatalogStore.encodeSnapshot(
             OfflineMusicCatalogSnapshot(
                 serverKey = "https://jf.local|gudong",
-                albums = listOf(newsPodcast, regularBook)
+                albums = listOf(newsPodcast, regularBook, semicolonPodcast)
             )
         )
         val decoded = OfflineMusicCatalogStore.decodeSnapshot(encoded)!!
         assertTrue(decoded.albums[0].isPodcast)
         assertEquals(listOf("新闻播客"), decoded.albums[0].podcastSubGenres)
         assertFalse(decoded.albums[1].isPodcast)
+        assertTrue(decoded.albums[2].isPodcast)
+        assertEquals(listOf("英语播客"), decoded.albums[2].podcastSubGenres)
+    }
+
+    @Test
+    fun artistCandidates_extractsSingleMultiAndPreservesKnownBandNames() {
+        assertEquals(
+            listOf("周杰伦"),
+            com.example.data.model.extractArtistCandidates("周杰伦")
+        )
+        assertEquals(
+            listOf("周杰伦", "费玉清"),
+            com.example.data.model.extractArtistCandidates("周杰伦 / 费玉清")
+        )
+        assertEquals(
+            listOf("Jay Chou", "Lara"),
+            com.example.data.model.extractArtistCandidates("Jay Chou feat. Lara")
+        )
+        assertEquals(
+            listOf("AC/DC"),
+            com.example.data.model.extractArtistCandidates("AC/DC", knownArtistNames = listOf("AC/DC", "Queen"))
+        )
     }
 }

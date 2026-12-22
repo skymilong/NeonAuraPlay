@@ -350,6 +350,8 @@ internal fun JellyfinAlbumsBrowser(
     subscribedAlbumIds: Set<String> = emptySet(),
     unreadCountByAlbumId: Map<String, Int> = emptyMap(),
     headerTitleOverride: String? = null,
+    trackCountUnit: String = "首",
+    albumUnitLabel: String = "张专辑",
     topHeader: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -427,7 +429,9 @@ internal fun JellyfinAlbumsBrowser(
             ) {
                 if (topHeader != null) {
                     item(key = "top_header", span = { GridItemSpan(maxLineSpan) }) {
-                        topHeader()
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            topHeader()
+                        }
                     }
                 }
                 item(key = "layout_header", span = { GridItemSpan(maxLineSpan) }) {
@@ -439,6 +443,7 @@ internal fun JellyfinAlbumsBrowser(
                         album = album,
                         isSubscribed = album.id in subscribedAlbumIds,
                         unreadCount = unreadForAlbum,
+                        trackCountUnit = trackCountUnit,
                         onClick = { onSelectAlbum(album) }
                     )
                 }
@@ -448,7 +453,7 @@ internal fun JellyfinAlbumsBrowser(
                         totalCount = safeTotal,
                         isLoadingMore = isLoadingMore,
                         hasMore = hasMore,
-                        unitLabel = "张专辑",
+                        unitLabel = albumUnitLabel,
                         onLoadMore = onLoadMore
                     )
                 }
@@ -542,7 +547,7 @@ internal fun JellyfinAlbumsBrowser(
                             )
                         }
                         if (album.songCount > 0) {
-                            Text("${album.songCount} 首", style = MaterialTheme.typography.labelSmall, color = tokens.textMuted)
+                            Text("${album.songCount} $trackCountUnit", style = MaterialTheme.typography.labelSmall, color = tokens.textMuted)
                         }
                     }
                 }
@@ -552,7 +557,7 @@ internal fun JellyfinAlbumsBrowser(
                         totalCount = safeTotal,
                         isLoadingMore = isLoadingMore,
                         hasMore = hasMore,
-                        unitLabel = "张专辑",
+                        unitLabel = albumUnitLabel,
                         onLoadMore = onLoadMore
                     )
                 }
@@ -728,11 +733,12 @@ private fun AlbumSquareCard(
     album: JellyfinAlbum,
     isSubscribed: Boolean = false,
     unreadCount: Int = 0,
+    trackCountUnit: String = "首",
     onClick: () -> Unit
 ) {
     val tokens = KtvTheme.tokens
     val badge = when {
-        album.songCount > 0 -> "${album.songCount} 首"
+        album.songCount > 0 -> "${album.songCount} $trackCountUnit"
         album.year != null -> album.year.toString()
         else -> null
     }

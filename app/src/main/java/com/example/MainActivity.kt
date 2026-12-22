@@ -712,7 +712,8 @@ private fun NeonKtvAppContent(
                         onSelectSleepTimer = { viewModel.setMusicSleepTimer(it) },
                         onSelectPlaybackSpeed = { viewModel.setMusicPlaybackSpeed(it) },
                         playbackSchedule = settings.musicPlaybackSchedule,
-                        onSavePlaybackSchedule = { viewModel.saveMusicPlaybackSchedule(it) }
+                        onSavePlaybackSchedule = { viewModel.saveMusicPlaybackSchedule(it) },
+                        onOpenArtist = { viewModel.openArtistByNameFromPlayer(it) }
                     )
                 }
             } else {
@@ -974,7 +975,7 @@ private fun NeonKtvAppContent(
                                         onToggleSubscription = { viewModel.toggleAlbumSubscription(detailAlbum) },
                                         modifier = contentMod
                                     )
-                                } else if (isAudiobookLibraryActive) {
+                                } else if (isAudiobookLibraryActive && musicState.selectedArtist == null) {
                                     AudiobookShelfScreen(
                                         musicState = musicState,
                                         chartBridgeConfig = settings.chartBridgeConfig,
@@ -995,6 +996,7 @@ private fun NeonKtvAppContent(
                                         onOpenSearchPopup = { showSearchScreen = true },
                                         onRefreshLibrary = { viewModel.loadJellyfinLibrary() },
                                         onSelectArtist = { viewModel.selectJellyfinArtist(it) },
+                                        onOpenArtistByName = { viewModel.openArtistByNameFromPlayer(it) },
                                         onSelectAlbum = { viewModel.selectJellyfinAlbum(it) },
                                         onSelectPlaylist = { viewModel.selectJellyfinPlaylist(it) },
                                         onPlayTrack = { track, list ->

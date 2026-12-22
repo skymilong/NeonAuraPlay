@@ -324,13 +324,21 @@ fun KtvViewModel.playSubscriptionUpdate(update: SubscriptionUpdateItem) {
         markSubscriptionUpdateRead(update.itemId)
     }
     viewModelScope.launch {
-        val coverUrl = JellyfinApiClient.buildPrimaryImageUrl(
-            config = jfCfg,
-            itemId = update.itemId,
-            imageTag = update.primaryImageTag,
-            maxWidth = 480
-        ) ?: update.albumId.takeIf { it.isNotBlank() }?.let { aid ->
-            JellyfinApiClient.buildPrimaryImageUrl(config = jfCfg, itemId = aid, maxWidth = 480)
+        val existingAlbumCover = _musicState.value.albums
+            .firstOrNull { it.id == update.albumId }
+            ?.imageUrl
+            ?.takeIf { it.isNotBlank() }
+        val coverUrl = if (jfCfg.apiKey.isNotBlank()) {
+            JellyfinApiClient.buildPrimaryImageUrl(
+                config = jfCfg,
+                itemId = update.itemId,
+                imageTag = update.primaryImageTag,
+                maxWidth = 480
+            ) ?: existingAlbumCover ?: update.albumId.takeIf { it.isNotBlank() }?.let { aid ->
+                JellyfinApiClient.buildPrimaryImageUrl(config = jfCfg, itemId = aid, maxWidth = 480)
+            }
+        } else {
+            existingAlbumCover
         }
         val track = jellyfinClient.buildDirectTrackResolved(
             config = jfCfg,

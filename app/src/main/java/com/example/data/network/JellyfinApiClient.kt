@@ -1910,12 +1910,13 @@ class JellyfinApiClient {
 
     private fun parseStringArrayField(obj: JSONObject, key: String): List<String> {
         val arr = obj.optJSONArray(key) ?: return emptyList()
-        return buildList {
+        val raw = buildList {
             for (i in 0 until arr.length()) {
                 val value = arr.optString(i).trim()
                 if (value.isNotEmpty()) add(value)
             }
         }
+        return com.example.data.model.splitJellyfinMetadataValues(raw)
     }
 
     private fun parseAlbumArray(items: JSONArray, base: String, token: String): List<JellyfinAlbum> = buildList {

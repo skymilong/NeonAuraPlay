@@ -1987,6 +1987,65 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Navigates from the fullscreen player directly to the artist's homepage in Jellyfin.
+     * Matches loaded artists first for instant transition, then falls back to a targeted Jellyfin artist query.
+     */
+    fun openArtistByNameFromPlayer(artistName: String) {
+        val cleanName = artistName.trim()
+        if (cleanName.isEmpty()) return
+        val cfg = settings.value.jellyfinConfig
+        if (!cfg.isConfigured) {
+            showToast("请先配置 Jellyfin 媒体服务器")
+            return
+        }
+
+        val loadedExact = _musicState.value.artists.firstOrNull {
+            it.name.trim().equals(cleanName, ignoreCase = true)
+        }
+        if (loadedExact != null) {
+            closeAudiobookDetail()
+            _isStageFullscreen.value = false
+            selectJellyfinArtist(loadedExact)
+            return
+        }
+
+        viewModelScope.launch {
+            val currentLibId = _musicState.value.selectedLibraryId
+            val primaryItems = jellyfinClient.fetchArtistsPaged(
+                config = cfg,
+                parentId = currentLibId,
+                searchTerm = cleanName,
+                startIndex = 0,
+                limit = 20
+            ).getOrNull()?.items.orEmpty()
+
+            val searchItems = if (primaryItems.isNotEmpty() || currentLibId == null) {
+                primaryItems
+            } else {
+                jellyfinClient.fetchArtistsPaged(
+                    config = cfg,
+                    parentId = null,
+                    searchTerm = cleanName,
+                    startIndex = 0,
+                    limit = 20
+                ).getOrNull()?.items.orEmpty()
+            }
+
+            val resolved = searchItems.firstOrNull { it.name.trim().equals(cleanName, ignoreCase = true) }
+                ?: searchItems.firstOrNull { it.name.trim().contains(cleanName, ignoreCase = true) }
+                ?: searchItems.firstOrNull()
+
+            if (resolved != null) {
+                closeAudiobookDetail()
+                _isStageFullscreen.value = false
+                selectJellyfinArtist(resolved)
+            } else {
+                showToast("未在 Jellyfin 曲库中找到歌手「$cleanName」")
+            }
+        }
+    }
+
     fun refreshDailyPicks() {
         val cfg = settings.value.jellyfinConfig
         if (!cfg.isConfigured) return

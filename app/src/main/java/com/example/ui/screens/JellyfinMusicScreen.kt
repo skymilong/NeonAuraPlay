@@ -117,6 +117,7 @@ fun JellyfinMusicScreen(
     onOpenSearchPopup: () -> Unit = {},
     onRefreshLibrary: () -> Unit,
     onSelectArtist: (JellyfinArtist?) -> Unit = {},
+    onOpenArtistByName: (String) -> Unit = {},
     onSelectAlbum: (JellyfinAlbum?) -> Unit,
     onSelectPlaylist: (JellyfinPlaylist?) -> Unit = {},
     onPlayTrack: (JellyfinTrack, List<JellyfinTrack>) -> Unit,
@@ -153,7 +154,7 @@ fun JellyfinMusicScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 16.dp, vertical = 10.dp)
+            .then(if (hasDrillDown) Modifier else Modifier.padding(horizontal = 16.dp, vertical = 10.dp))
             .testTag("jellyfin_music_screen")
     ) {
         if (!jellyfinConfig.isConfigured) {
@@ -202,6 +203,7 @@ fun JellyfinMusicScreen(
                     }
                 },
                 onSelectAlbum = { album -> onSelectAlbum(album) },
+                onOpenArtistByName = onOpenArtistByName,
                 onPlayTrack = onPlayTrack,
                 onAddToQueue = onAddToQueue,
                 onToggleFavorite = onToggleFavorite,

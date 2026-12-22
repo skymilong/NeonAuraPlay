@@ -454,21 +454,36 @@ fun PodcastCatalogScreen(
                 subscribedAlbumIds = if (chartBridgeConfig.isConfigured) subscriptionState.subscribedAlbumIds else emptySet(),
                 unreadCountByAlbumId = if (chartBridgeConfig.isConfigured) subscriptionState.unreadCountByAlbumId else emptyMap(),
                 headerTitleOverride = activeGenre ?: "播客节目",
+                trackCountUnit = "集",
+                albumUnitLabel = "档播客",
                 topHeader = if (subGenres.isNotEmpty()) {
                     {
                         LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            contentPadding = PaddingValues(bottom = 4.dp),
-                            modifier = Modifier.testTag("podcast_genre_filter_row")
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("podcast_genre_filter_row"),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start),
+                            contentPadding = PaddingValues(vertical = 2.dp)
                         ) {
                             item(key = "genre_all") {
                                 FilterChip(
                                     selected = activeGenre == null,
                                     onClick = { selectedGenre = null },
+                                    shape = RoundedCornerShape(999.dp),
                                     label = { Text("全部 (${podcastAlbums.size})", maxLines = 1) },
                                     colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = tokens.surface,
+                                        labelColor = tokens.textSecondary,
                                         selectedContainerColor = tokens.accentSoft,
                                         selectedLabelColor = tokens.accent
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = activeGenre == null,
+                                        borderColor = tokens.border,
+                                        selectedBorderColor = tokens.accent.copy(alpha = 0.35f),
+                                        borderWidth = tokens.borderWidth,
+                                        selectedBorderWidth = tokens.borderWidth
                                     ),
                                     modifier = Modifier.testTag("podcast_genre_chip_all")
                                 )
@@ -477,13 +492,25 @@ fun PodcastCatalogScreen(
                                 val count = podcastAlbums.count { alb ->
                                     alb.podcastSubGenres.any { it.equals(genre, ignoreCase = true) }
                                 }
+                                val isSelected = activeGenre == genre
                                 FilterChip(
-                                    selected = activeGenre == genre,
-                                    onClick = { selectedGenre = if (activeGenre == genre) null else genre },
+                                    selected = isSelected,
+                                    onClick = { selectedGenre = if (isSelected) null else genre },
+                                    shape = RoundedCornerShape(999.dp),
                                     label = { Text("$genre ($count)", maxLines = 1) },
                                     colors = FilterChipDefaults.filterChipColors(
+                                        containerColor = tokens.surface,
+                                        labelColor = tokens.textSecondary,
                                         selectedContainerColor = tokens.accentSoft,
                                         selectedLabelColor = tokens.accent
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = isSelected,
+                                        borderColor = tokens.border,
+                                        selectedBorderColor = tokens.accent.copy(alpha = 0.35f),
+                                        borderWidth = tokens.borderWidth,
+                                        selectedBorderWidth = tokens.borderWidth
                                     ),
                                     modifier = Modifier.testTag("podcast_genre_chip_$genre")
                                 )
@@ -571,7 +598,9 @@ fun AudiobookShelfScreen(
                 onSelectAlbum = onOpenAlbum,
                 subscribedAlbumIds = if (chartBridgeConfig.isConfigured) subscriptionState.subscribedAlbumIds else emptySet(),
                 unreadCountByAlbumId = if (chartBridgeConfig.isConfigured) subscriptionState.unreadCountByAlbumId else emptyMap(),
-                headerTitleOverride = "有声书架"
+                headerTitleOverride = "有声书架",
+                trackCountUnit = "集",
+                albumUnitLabel = "部有声书"
             )
         }
     }
@@ -866,7 +895,7 @@ private fun AudiobookMiniAlbumCard(
                 }
                 if (album.songCount > 0) {
                     Text(
-                        text = "${album.songCount}集",
+                        text = "${album.songCount} 集",
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White,
                         modifier = Modifier

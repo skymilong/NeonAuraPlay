@@ -43,6 +43,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.PlaylistAddCheck
 import androidx.compose.material.icons.filled.AutoAwesome
@@ -57,6 +58,7 @@ import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueueMusic
 import androidx.compose.material.icons.filled.Repeat
@@ -72,8 +74,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -112,10 +116,12 @@ import com.example.data.model.MediaFileParser
 import com.example.data.model.MusicPlayMode
 import com.example.data.model.MusicPlaybackSchedule
 import com.example.data.model.SubtitleCue
+import com.example.data.model.extractArtistCandidates
 import com.example.data.subtitle.SubtitleParser
 import com.example.player.PlayerUiState
 import com.example.ui.theme.KtvTheme
 import com.example.viewmodel.MusicUiState
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 
 private val VinylStageDarkTop = Color(0xFF1D202A)
@@ -155,6 +161,7 @@ fun MusicFullscreenStage(
     onSelectPlaybackSpeed: (Float) -> Unit = {},
     playbackSchedule: MusicPlaybackSchedule = MusicPlaybackSchedule(),
     onSavePlaybackSchedule: (MusicPlaybackSchedule) -> Unit = {},
+    onOpenArtist: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val tokens = KtvTheme.tokens
@@ -164,7 +171,21 @@ fun MusicFullscreenStage(
     var ambientPalette by remember { mutableStateOf<AlbumBloomPalette?>(null) }
     var playlistAddedTrackIds by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    // Layered BackHandler: while any frosted bottom sheet (Queue / Timer / Add-to-Playlist) is open,
+    val handleOpenArtistClick: () -> Unit = {
+        val rawArtist = track?.artist?.trim().orEmpty()
+        if (rawArtist.isNotEmpty()) {
+            val candidates = extractArtistCandidates(
+                rawArtist = rawArtist,
+                knownArtistNames = musicState.artists.map { it.name }
+            )
+            when {
+                candidates.size == 1 -> onOpenArtist(candidates.first())
+                candidates.size > 1 -> activeSheet = StageOverlaySheet.SelectArtist(candidates)
+            }
+        }
+    }
+
+    // Layered BackHandler: while any frosted bottom sheet (Queue / Timer / Add-to-Playlist / SelectArtist) is open,
     // system back gesture ONLY closes the sheet instead of exiting the fullscreen player back to Home.
     BackHandler(enabled = activeSheet != null) {
         activeSheet = null
@@ -180,14 +201,6 @@ fun MusicFullscreenStage(
         SubtitleParser.findActiveCueIndex(musicState.currentLyrics, playerState.positionMs, 0L)
     }
     val lyricsListState = rememberLazyListState()
-
-    LaunchedEffect(activeLyricIndex, showLyricsOnPortrait) {
-        if (activeLyricIndex >= 0 && activeLyricIndex < musicState.currentLyrics.size) {
-            runCatching {
-                lyricsListState.animateScrollToItem((activeLyricIndex - 2).coerceAtLeast(0))
-            }
-        }
-    }
 
     // Continuous vinyl disc rotation that pauses smoothly at the exact angle without resetting
     val discRotation = remember { Animatable(0f) }
@@ -311,16 +324,56 @@ fun MusicFullscreenStage(
                             )
                         }
                     }
-                    val subLine = track?.let {
-                        listOf(it.artist, it.album).filter { s -> s.isNotBlank() }.joinToString(" · ")
-                    } ?: "请从 Jellyfin 音乐库选曲"
-                    Text(
-                        text = subLine,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = VinylTextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    val artistName = track?.artist?.trim().orEmpty()
+                    val albumName = track?.album?.trim().orEmpty()
+                    if (artistName.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(onClick = handleOpenArtistClick)
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                    .testTag("music_stage_artist_btn")
+                            ) {
+                                Text(
+                                    text = artistName,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = VinylTextPrimary.copy(alpha = 0.88f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                    contentDescription = "进入歌手主页",
+                                    tint = VinylTextSecondary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            if (albumName.isNotEmpty()) {
+                                Text(
+                                    text = "· $albumName",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = VinylTextMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = albumName.ifEmpty { "请从 Jellyfin 音乐库选曲" },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = VinylTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 // Voice mic temporarily hidden; balanced 48dp spacer keeps title centered
@@ -542,18 +595,56 @@ fun MusicFullscreenStage(
                                 }
                             }
                             Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = track?.let {
-                                    listOfNotNull(
-                                        it.artist.takeIf { a -> a.isNotBlank() }?.let { a -> "歌手：$a" },
-                                        it.album.takeIf { al -> al.isNotBlank() }?.let { al -> "专辑：$al" }
-                                    ).joinToString("   ")
-                                } ?: "Jellyfin 原生无损直连",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = VinylTextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            val wideArtist = track?.artist?.trim().orEmpty()
+                            val wideAlbum = track?.album?.trim().orEmpty()
+                            if (wideArtist.isNotEmpty()) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable(onClick = handleOpenArtistClick)
+                                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                                            .testTag("music_stage_wide_artist_btn")
+                                    ) {
+                                        Text(
+                                            text = "歌手：$wideArtist",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = VinylTextPrimary.copy(alpha = 0.88f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = "进入歌手主页",
+                                            tint = VinylTextSecondary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                    if (wideAlbum.isNotEmpty()) {
+                                        Text(
+                                            text = "专辑：$wideAlbum",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = VinylTextSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = wideAlbum.takeIf { it.isNotEmpty() }?.let { "专辑：$it" } ?: "Jellyfin 原生无损直连",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = VinylTextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Spacer(Modifier.height(14.dp))
 
                             SyncedLyricsPanel(
@@ -574,8 +665,7 @@ fun MusicFullscreenStage(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp),
+                            .fillMaxWidth(),
                         contentAlignment = Alignment.Center
                     ) {
                         AnimatedContent(
@@ -591,12 +681,14 @@ fun MusicFullscreenStage(
                                     centered = true,
                                     onSeek = onSeek,
                                     onBlankTap = { showLyricsOnPortrait = false },
+                                    horizontalEdgePadding = 20.dp,
                                     modifier = Modifier.fillMaxSize()
                                 )
                             } else {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxSize()
+                                        .padding(horizontal = 20.dp)
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
                                             indication = null
@@ -756,6 +848,7 @@ fun MusicFullscreenStage(
             is StageOverlaySheet.Queue -> "music_queue_sheet"
             is StageOverlaySheet.TimerAndSpeed -> "music_timer_sheet"
             is StageOverlaySheet.AddToPlaylist -> "music_add_playlist_sheet"
+            is StageOverlaySheet.SelectArtist -> "music_select_artist_sheet"
         }
 
         StageFrostedSheetHost(
@@ -793,6 +886,13 @@ fun MusicFullscreenStage(
                     is StageOverlaySheet.AddToPlaylist -> {
                         StageSheetTitleHeader(
                             title = "添加到歌单",
+                            palette = glassPalette,
+                            onClose = { activeSheet = null }
+                        )
+                    }
+                    is StageOverlaySheet.SelectArtist -> {
+                        StageSheetTitleHeader(
+                            title = "选择歌手主页",
                             palette = glassPalette,
                             onClose = { activeSheet = null }
                         )
@@ -847,6 +947,67 @@ fun MusicFullscreenStage(
                                 activeSheet = null
                             }
                         )
+                    }
+                    is StageOverlaySheet.SelectArtist -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            sheet.artists.forEach { artistName ->
+                                Surface(
+                                    onClick = {
+                                        activeSheet = null
+                                        onOpenArtist(artistName)
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = glassPalette.cardBg,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("music_select_artist_item_$artistName")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 14.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(glassPalette.accent.copy(alpha = 0.16f)),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Person,
+                                                contentDescription = null,
+                                                tint = glassPalette.accent,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = artistName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = glassPalette.textPrimary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                            contentDescription = "前往歌手主页",
+                                            tint = glassPalette.textSecondary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                        }
                     }
                 }
             }
@@ -1085,7 +1246,10 @@ private fun NetEaseVinylTurntable(
 }
 
 /**
- * Smoothly fading interactive synced lyrics list (tap any line to seek).
+ * Smoothly fading interactive synced lyrics list:
+ * - Tapping anywhere on the lyrics area in portrait mode returns to the vinyl/song page without accidental seeks.
+ * - Manually scrolling the lyrics reveals a subtle center hairline with an explicit [▶ MM:SS] seek button
+ *   for 3.2 seconds, matching NetEase Cloud Music's zero-misclick lyrics interaction.
  */
 @Composable
 private fun SyncedLyricsPanel(
@@ -1096,42 +1260,87 @@ private fun SyncedLyricsPanel(
     onSeek: (Long) -> Unit,
     onBlankTap: (() -> Unit)? = null,
     compact: Boolean = false,
+    horizontalEdgePadding: Dp = 0.dp,
     modifier: Modifier = Modifier
 ) {
+    var isUserBrowsing by remember(cues) { mutableStateOf(false) }
+
+    LaunchedEffect(listState.isScrollInProgress, cues.size) {
+        if (cues.isEmpty()) {
+            isUserBrowsing = false
+        } else if (listState.isScrollInProgress) {
+            isUserBrowsing = true
+        } else if (isUserBrowsing) {
+            delay(3_200L)
+            isUserBrowsing = false
+        }
+    }
+
+    LaunchedEffect(activeIndex, cues.size, isUserBrowsing) {
+        if (!isUserBrowsing && activeIndex >= 0 && activeIndex < cues.size) {
+            runCatching {
+                listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0))
+            }
+        }
+    }
+
+    val centerCueIndex by remember(listState, cues.size) {
+        derivedStateOf {
+            val info = listState.layoutInfo
+            val visible = info.visibleItemsInfo
+            if (visible.isEmpty() || cues.isEmpty()) return@derivedStateOf -1
+            val viewportCenter = (info.viewportStartOffset + info.viewportEndOffset) / 2
+            visible.minByOrNull { item ->
+                kotlin.math.abs((item.offset + item.size / 2) - viewportCenter)
+            }?.index?.coerceIn(0, cues.lastIndex) ?: -1
+        }
+    }
+
     Box(
-        modifier = modifier
-            .then(
-                if (onBlankTap != null) {
-                    Modifier.clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onBlankTap
-                    )
-                } else Modifier
-            ),
+        modifier = modifier.testTag("music_synced_lyrics_panel"),
         contentAlignment = Alignment.Center
     ) {
         if (cues.isEmpty()) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = "纯音乐，请欣赏",
-                    style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
-                    color = VinylTextSecondary
-                )
-                Spacer(Modifier.height(if (compact) 3.dp else 6.dp))
-                Text(
-                    text = "暂未匹配到时间轴歌词",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = VinylTextMuted
-                )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(onBlankTap) {
+                        if (onBlankTap != null) {
+                            detectTapGestures(onTap = { onBlankTap() })
+                        }
+                    }
+                    .padding(horizontal = horizontalEdgePadding),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "纯音乐，请欣赏",
+                        style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
+                        color = VinylTextSecondary
+                    )
+                    Spacer(Modifier.height(if (compact) 3.dp else 6.dp))
+                    Text(
+                        text = if (onBlankTap != null) "轻点此处返回唱片页" else "暂未匹配到时间轴歌词",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = VinylTextMuted
+                    )
+                }
             }
         } else {
             LazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(vertical = if (compact) 20.dp else 84.dp),
+                contentPadding = PaddingValues(
+                    horizontal = horizontalEdgePadding,
+                    vertical = if (compact) 28.dp else 112.dp
+                ),
                 verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 20.dp),
                 modifier = Modifier
                     .fillMaxSize()
+                    .pointerInput(onBlankTap) {
+                        if (onBlankTap != null) {
+                            detectTapGestures(onTap = { onBlankTap() })
+                        }
+                    }
                     .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
                     .drawWithContent {
                         drawContent()
@@ -1149,9 +1358,14 @@ private fun SyncedLyricsPanel(
             ) {
                 itemsIndexed(cues) { idx, cue ->
                     val isActive = idx == activeIndex
+                    val isFocusedByScroll = isUserBrowsing && idx == centerCueIndex
                     Text(
                         text = cue.text,
-                        color = if (isActive) VinylTextPrimary else Color.White.copy(alpha = 0.40f),
+                        color = when {
+                            isActive -> VinylTextPrimary
+                            isFocusedByScroll -> VinylTextPrimary.copy(alpha = 0.82f)
+                            else -> Color.White.copy(alpha = 0.40f)
+                        },
                         fontSize = when {
                             compact && isActive -> 18.sp
                             compact -> 14.sp
@@ -1164,14 +1378,78 @@ private fun SyncedLyricsPanel(
                             isActive -> 30.sp
                             else -> 24.sp
                         },
-                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                        fontWeight = if (isActive || isFocusedByScroll) FontWeight.Bold else FontWeight.Normal,
                         textAlign = if (centered) TextAlign.Center else TextAlign.Start,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onSeek(cue.startMs) }
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     )
+                }
+            }
+
+            // Explicit scroll-to-seek center hairline & pill (prevents accidental lyric tap seeks)
+            val targetCue = cues.getOrNull(centerCueIndex)
+            AnimatedVisibility(
+                visible = isUserBrowsing && targetCue != null,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(240)),
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth()
+                    .padding(horizontal = horizontalEdgePadding)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(0.8.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        Color.White.copy(alpha = 0.30f)
+                                    )
+                                )
+                            )
+                    )
+                    Surface(
+                        onClick = {
+                            targetCue?.let { onSeek(it.startMs) }
+                            isUserBrowsing = false
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color(0xCC1E222E),
+                        border = androidx.compose.foundation.BorderStroke(
+                            0.8.dp,
+                            Color.White.copy(alpha = 0.32f)
+                        ),
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("lyrics_center_seek_btn")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = "定位到此句歌词播放",
+                                tint = VinylTextPrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = MediaFileParser.formatDurationMs(targetCue?.startMs ?: 0L),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = VinylTextPrimary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
                 }
             }
         }
