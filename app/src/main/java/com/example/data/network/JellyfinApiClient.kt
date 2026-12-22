@@ -1504,6 +1504,31 @@ class JellyfinApiClient {
         }
     }
 
+    suspend fun fetchTrackById(
+        config: JellyfinConfig,
+        itemId: String
+    ): Result<JellyfinTrack?> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanId = itemId.trim()
+            if (cleanId.isEmpty()) return@runCatching null
+            val resolved = ensureResolved(config)
+            val base = normalizeBaseUrl(resolved.serverUrl)
+            val encodedId = URLEncoder.encode(cleanId, "UTF-8").replace("+", "%20")
+            val fields = "RunTimeTicks,AlbumId,ParentId,Artists,Container,HasLyrics,UserData,Overview,Genres,Tags"
+            val url = "$base/Users/${resolved.userId}/Items/$encodedId?Fields=$fields"
+            val req = authedGet(url, resolved.apiKey)
+            client.newCall(req).execute().use { resp ->
+                if (resp.code == 404) return@runCatching null
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful || body.isBlank()) {
+                    return@runCatching null
+                }
+                val itemObj = JSONObject(body)
+                parseTrackList(JSONArray().put(itemObj), base, resolved.apiKey).firstOrNull()
+            }
+        }
+    }
+
     suspend fun fetchTracks(
         config: JellyfinConfig,
         parentId: String? = null,

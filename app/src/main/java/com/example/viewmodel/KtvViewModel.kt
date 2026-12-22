@@ -83,10 +83,12 @@ import com.example.diagnostics.KtvDiagnosticsLog
 import com.example.lan.LanPlaybackBridge
 import com.example.lan.LanWebKtvServer
 import com.example.lan.QrCodeGenerator
+import com.example.data.model.TrackSourceReplaceUiState
 import com.example.player.DynamicIslandBridge
 import com.example.player.KtvPlayerController
 import com.example.player.PlaybackRuntimeHolder
 import com.example.player.PlayerUiState
+import com.example.player.TrackSourcePreviewPlayer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -521,6 +523,19 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     val subscriptionHubState: StateFlow<SubscriptionHubUiState> = _subscriptionHubState.asStateFlow()
     internal var subscriptionAutoKey: String? = null
     internal var lastSubscriptionForegroundSyncMs: Long = 0L
+
+    internal val _trackSourceReplaceState = MutableStateFlow(TrackSourceReplaceUiState())
+    val trackSourceReplaceState: StateFlow<TrackSourceReplaceUiState> = _trackSourceReplaceState.asStateFlow()
+    internal var replaceSourceSearchJob: Job? = null
+    internal val autoResolvedReplaceTaskIds = mutableSetOf<String>()
+    internal val completedReplaceTaskIds = mutableSetOf<String>()
+    @Volatile
+    internal var sourcePreviewInitialized: Boolean = false
+    internal val sourcePreviewPlayer: TrackSourcePreviewPlayer by lazy {
+        sourcePreviewInitialized = true
+        TrackSourcePreviewPlayer(application)
+    }
+    internal var sourcePreviewObserverJob: Job? = null
 
     internal val offlineCatalogStore = OfflineMusicCatalogStore(application)
     internal val audioStreamCache: AudioStreamCacheManager by lazy {
@@ -4179,6 +4194,136 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         return false
     }
 
+    internal fun ensureSourcePreviewObserver() {
+        if (sourcePreviewObserverJob?.isActive == true) return
+        sourcePreviewObserverJob = viewModelScope.launch {
+            sourcePreviewPlayer.state.collect { pState ->
+                _trackSourceReplaceState.value = _trackSourceReplaceState.value.copy(
+                    previewCandidateKey = pState.activeCandidateKey,
+                    isPreviewBuffering = pState.isBuffering,
+                    isPreviewPlaying = pState.isPlaying
+                )
+                val err = pState.errorMessage
+                if (!err.isNullOrBlank()) {
+                    showToast(err)
+                }
+            }
+        }
+    }
+
+    internal fun stopSourcePreviewIfActive() {
+        if (sourcePreviewInitialized) {
+            sourcePreviewPlayer.stopAndRelease()
+        }
+    }
+
+    /**
+     * Replaces an existing Jellyfin track with a freshly replaced audio source across in-memory
+     * library caches, playlists/favorites/queue lists, and hot-swaps live playback if it is
+     * currently the active track.
+     *
+     * Returns `true` if the active track in the player was hot-swapped immediately.
+     */
+    internal fun applyReplacedTrackEverywhere(
+        oldTrackId: String?,
+        targetTitle: String,
+        targetArtist: String,
+        newTrack: JellyfinTrack
+    ): Boolean {
+        libraryCatalogCache.clear()
+        collectionDetailCache.clear()
+
+        val cleanOldId = oldTrackId?.trim().orEmpty()
+        val targetNorm = MediaFileParser.normalizeSongKey(targetTitle, targetArtist)
+        fun matchesTarget(item: JellyfinTrack): Boolean {
+            if (item.isChartPreview || item.isAudiobook) return false
+            if (cleanOldId.isNotEmpty() && item.id == cleanOldId) return true
+            if (item.id == newTrack.id) return true
+            return cleanOldId.isEmpty() &&
+                targetNorm.isNotBlank() &&
+                MediaFileParser.normalizeSongKey(item.title, item.artist) == targetNorm
+        }
+
+        val curState = _musicState.value
+        val wasFavorite = newTrack.isFavorite ||
+            curState.favoriteTracks.any { matchesTarget(it) } ||
+            (curState.currentTrack?.let { matchesTarget(it) && it.isFavorite } == true)
+        val finalTrack = newTrack.copy(isFavorite = wasFavorite)
+
+        fun replaceInList(list: List<JellyfinTrack>): List<JellyfinTrack> {
+            if (list.isEmpty()) return list
+            var changed = false
+            val mapped = list.map { item ->
+                if (matchesTarget(item)) {
+                    changed = true
+                    finalTrack.copy(playlistItemId = item.playlistItemId)
+                } else {
+                    item
+                }
+            }
+            return if (changed) mapped else list
+        }
+
+        val nextQueue = replaceInList(curState.queue)
+        val nextTracks = replaceInList(curState.tracks)
+        val nextCollectionTracks = replaceInList(curState.collectionTracks)
+        val nextDaily = replaceInList(curState.dailyPicks)
+        val nextRecent = replaceInList(curState.recentTracks)
+        val nextFavorites = replaceInList(curState.favoriteTracks)
+
+        // Sync favorite flag to Jellyfin server if the replaced file received a new ItemId
+        val cfg = settings.value.jellyfinConfig
+        if (wasFavorite && cleanOldId.isNotEmpty() && finalTrack.id != cleanOldId && cfg.isConfigured) {
+            viewModelScope.launch {
+                runCatching { jellyfinClient.setItemFavorite(cfg, finalTrack.id, true) }
+            }
+        }
+
+        // Update search results in-place if the user had searched this song
+        val curSearch = _musicSearchState.value
+        if (curSearch.tracks.any { matchesTarget(it) }) {
+            _musicSearchState.value = curSearch.copy(tracks = replaceInList(curSearch.tracks))
+        }
+
+        val isCurrentActive = curState.currentIndex in curState.queue.indices &&
+            matchesTarget(curState.queue[curState.currentIndex])
+
+        if (isCurrentActive && settings.value.appMode == AppMode.MUSIC) {
+            val pState = playerController.state.value
+            val livePos = pState.positionMs
+            val liveDur = pState.durationMs
+            val keepPosition = pState.isPlaying &&
+                livePos > 3_000L &&
+                (liveDur <= 0L || livePos < liveDur - 6_000L)
+            _musicState.value = curState.copy(
+                tracks = nextTracks,
+                collectionTracks = nextCollectionTracks,
+                dailyPicks = nextDaily,
+                recentTracks = nextRecent,
+                favoriteTracks = nextFavorites,
+                queue = nextQueue,
+                currentLyrics = emptyList()
+            )
+            startPlayingMusicTrackAt(
+                index = curState.currentIndex,
+                resumeIfAvailable = false,
+                explicitResumePositionMs = if (keepPosition) livePos else null
+            )
+            return true
+        }
+
+        _musicState.value = curState.copy(
+            tracks = nextTracks,
+            collectionTracks = nextCollectionTracks,
+            dailyPicks = nextDaily,
+            recentTracks = nextRecent,
+            favoriteTracks = nextFavorites,
+            queue = nextQueue
+        )
+        schedulePersistSession(immediate = false)
+        return false
+    }
+
     fun playMusicQueueIndex(index: Int) {
         val q = _musicState.value.queue
         if (index !in q.indices) return
@@ -4269,6 +4414,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     return
                 }
             }
+        }
+        if (!playerController.state.value.isPlaying) {
+            stopSourcePreviewIfActive()
         }
         playerController.togglePlayPause()
         schedulePersistSession(immediate = true)
@@ -4428,6 +4576,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         resumeIfAvailable: Boolean = true,
         explicitResumePositionMs: Long? = null
     ) {
+        stopSourcePreviewIfActive()
         val track = _musicState.value.queue.getOrNull(index) ?: return
         pendingRestoredLibraryTrackId = null
         pendingRestoredPositionMs = 0L
@@ -6707,6 +6856,11 @@ OpenList/WebDAV 媒体源：$serversSummary | 测试结果：${_serverTestResult
         audiobookQueueBuildJob?.cancel()
         globalMusicSearchJob?.cancel()
         externalMusicSearchJob?.cancel()
+        replaceSourceSearchJob?.cancel()
+        sourcePreviewObserverJob?.cancel()
+        stopSourcePreviewIfActive()
+        autoResolvedReplaceTaskIds.clear()
+        completedReplaceTaskIds.clear()
         searchSuggestionJob?.cancel()
         musicLyricsJob?.cancel()
         musicSleepTimerJob?.cancel()

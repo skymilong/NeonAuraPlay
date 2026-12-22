@@ -101,7 +101,8 @@ class ChartBridgeClient {
         title: String,
         artist: String,
         album: String? = null,
-        sourceRef: String? = null
+        sourceRef: String? = null,
+        force: Boolean = false
     ): Result<ChartImportTaskResult> = withContext(Dispatchers.IO) {
         runCatching {
             val base = normalizeBaseUrl(config.baseUrl)
@@ -110,6 +111,7 @@ class ChartBridgeClient {
                 artist.trim().takeIf { it.isNotEmpty() && it != "未知歌手" }?.let { put("artist", it) }
                 album?.trim()?.takeIf { it.isNotEmpty() }?.let { put("album", it) }
                 sourceRef?.trim()?.takeIf { it.isNotEmpty() }?.let { put("sourceRef", it) }
+                if (force) put("force", true)
             }.toString()
 
             val body = executePostWithFallbacks(

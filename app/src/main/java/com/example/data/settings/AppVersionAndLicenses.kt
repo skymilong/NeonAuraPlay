@@ -137,6 +137,16 @@ object AppVersionCatalog {
     fun buildHistory(currentVersionName: String = BuildConfig.VERSION_NAME): List<AppReleaseEntry> = listOf(
         AppReleaseEntry(
             versionName = "v$currentVersionName",
+            title = "播放页一键换源试听与无缝热切续播、同名歌曲入库判定修复",
+            highlights = listOf(
+                "【新特性】全屏音乐播放页右上角新增「换源」入口（需配置音乐扩展服务），打开毛玻璃换源面板可自动带入歌名与歌手检索候选音源并支持编辑重搜",
+                "【新特性】换源面板支持独立流式试听候选音源（不打断当前播放队列与歌词），一键「替换」后自动强制重下并确认替换旧文件、迁移歌单",
+                "【新特性】换源完成后自动适配 Jellyfin 异步扫库重试、清理本地音频与歌词旧缓存、静默刷新曲库，并无缝热切当前正在播放的歌曲",
+                "【修复】修复搜索外部曲库时同名不同歌手（如翻唱/其他艺人同名作品）被误判为「已入库·无损」的问题，同时严格区分 Live / Remix / 伴奏等版本"
+            )
+        ),
+        AppReleaseEntry(
+            versionName = "v1.0.18",
             title = "详情页零闪屏切换、多库秒切缓存架构与渲染内存全面优化",
             highlights = listOf(
                 "【新特性】二级详情页（歌手 / 专辑 / 歌单）状态彻底隔离，搭配 LRU + TTL 详情缓存、骨架屏加载与独立滚动状态，二次进入秒开且切换无残影",

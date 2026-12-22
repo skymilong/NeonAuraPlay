@@ -67,7 +67,9 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Timer
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -76,6 +78,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -113,9 +116,11 @@ import com.example.data.model.CreatePlaylistRequest
 import com.example.data.model.JellyfinPlaylist
 import com.example.data.model.JellyfinTrack
 import com.example.data.model.MediaFileParser
+import com.example.data.model.MusicChartTrack
 import com.example.data.model.MusicPlayMode
 import com.example.data.model.MusicPlaybackSchedule
 import com.example.data.model.SubtitleCue
+import com.example.data.model.TrackSourceReplaceUiState
 import com.example.data.model.extractArtistCandidates
 import com.example.data.subtitle.SubtitleParser
 import com.example.player.PlayerUiState
@@ -162,6 +167,14 @@ fun MusicFullscreenStage(
     playbackSchedule: MusicPlaybackSchedule = MusicPlaybackSchedule(),
     onSavePlaybackSchedule: (MusicPlaybackSchedule) -> Unit = {},
     onOpenArtist: (String) -> Unit = {},
+    canReplaceSource: Boolean = false,
+    replaceSourceState: TrackSourceReplaceUiState = TrackSourceReplaceUiState(),
+    onOpenReplaceSource: (JellyfinTrack) -> Unit = {},
+    onCloseReplaceSource: () -> Unit = {},
+    onReplaceSourceQueryChange: (String) -> Unit = {},
+    onSearchReplaceSources: (String) -> Unit = {},
+    onTogglePreviewReplaceCandidate: (MusicChartTrack) -> Unit = {},
+    onConfirmReplaceSource: (JellyfinTrack, MusicChartTrack) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val tokens = KtvTheme.tokens
@@ -170,6 +183,19 @@ fun MusicFullscreenStage(
     var showLyricsOnPortrait by remember { mutableStateOf(false) }
     var ambientPalette by remember { mutableStateOf<AlbumBloomPalette?>(null) }
     var playlistAddedTrackIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val dismissActiveSheet: () -> Unit = {
+        if (activeSheet is StageOverlaySheet.ReplaceSource) {
+            onCloseReplaceSource()
+        }
+        activeSheet = null
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            onCloseReplaceSource()
+        }
+    }
 
     val handleOpenArtistClick: () -> Unit = {
         val rawArtist = track?.artist?.trim().orEmpty()
@@ -185,10 +211,10 @@ fun MusicFullscreenStage(
         }
     }
 
-    // Layered BackHandler: while any frosted bottom sheet (Queue / Timer / Add-to-Playlist / SelectArtist) is open,
+    // Layered BackHandler: while any frosted bottom sheet (Queue / Timer / Add-to-Playlist / SelectArtist / ReplaceSource) is open,
     // system back gesture ONLY closes the sheet instead of exiting the fullscreen player back to Home.
     BackHandler(enabled = activeSheet != null) {
-        activeSheet = null
+        dismissActiveSheet()
     }
 
     val stageDepthBlur by animateDpAsState(
@@ -376,8 +402,34 @@ fun MusicFullscreenStage(
                     }
                 }
 
-                // Voice mic temporarily hidden; balanced 48dp spacer keeps title centered
-                Spacer(Modifier.size(48.dp))
+                if (canReplaceSource && track != null) {
+                    val isReplacingCurrent = replaceSourceState.isReplacingTrack(track.id)
+                    IconButton(
+                        onClick = {
+                            activeSheet = StageOverlaySheet.ReplaceSource(track)
+                            onOpenReplaceSource(track)
+                        },
+                        modifier = Modifier.testTag("music_stage_replace_source_btn")
+                    ) {
+                        if (isReplacingCurrent) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp,
+                                color = luminousHighlight
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.SwapHoriz,
+                                contentDescription = "替换音源",
+                                tint = VinylTextPrimary.copy(alpha = 0.90f),
+                                modifier = Modifier.size(if (isCompactLandscape) 22.dp else 24.dp)
+                            )
+                        }
+                    }
+                } else {
+                    // Balanced 48dp spacer keeps title centered when replace-source is unavailable
+                    Spacer(Modifier.size(48.dp))
+                }
             }
 
             // Shared 5-Icon Light-Glass Utility Deck
@@ -776,11 +828,43 @@ fun MusicFullscreenStage(
                                     .border(0.7.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(4.dp))
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
-                            Text(
-                                text = if (playerState.isPlaying) "直连无损播放中" else "已暂停",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = VinylTextMuted
-                            )
+                            if (track != null && replaceSourceState.isReplacingTrack(track.id)) {
+                                Surface(
+                                    onClick = {
+                                        activeSheet = StageOverlaySheet.ReplaceSource(track)
+                                        if (replaceSourceState.targetTrack?.id != track.id) {
+                                            onOpenReplaceSource(track)
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = luminousHighlight.copy(alpha = 0.18f),
+                                    modifier = Modifier.testTag("music_stage_replacing_pill")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(11.dp),
+                                            strokeWidth = 1.6.dp,
+                                            color = luminousHighlight
+                                        )
+                                        Text(
+                                            text = "换源中 · ${replaceSourceState.activeStatus.label}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = luminousHighlight,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = if (playerState.isPlaying) "直连无损播放中" else "已暂停",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = VinylTextMuted
+                                )
+                            }
                         }
                     }
 
@@ -849,6 +933,7 @@ fun MusicFullscreenStage(
             is StageOverlaySheet.TimerAndSpeed -> "music_timer_sheet"
             is StageOverlaySheet.AddToPlaylist -> "music_add_playlist_sheet"
             is StageOverlaySheet.SelectArtist -> "music_select_artist_sheet"
+            is StageOverlaySheet.ReplaceSource -> "music_replace_source_sheet"
         }
 
         StageFrostedSheetHost(
@@ -857,8 +942,12 @@ fun MusicFullscreenStage(
             containerHeight = containerHeight,
             ambientPalette = ambientPalette,
             sheetTag = activeSheetTag,
-            fixedHeightFraction = if (renderedSheet is StageOverlaySheet.Queue) 0.60f else null,
-            onDismiss = { activeSheet = null },
+            fixedHeightFraction = when (renderedSheet) {
+                is StageOverlaySheet.Queue -> 0.60f
+                is StageOverlaySheet.ReplaceSource -> 0.72f
+                else -> null
+            },
+            onDismiss = dismissActiveSheet,
             header = { glassPalette ->
                 when (renderedSheet) {
                     is StageOverlaySheet.Queue -> {
@@ -873,28 +962,38 @@ fun MusicFullscreenStage(
                                     onClick = onCyclePlayMode
                                 )
                             },
-                            onClose = { activeSheet = null }
+                            onClose = dismissActiveSheet
                         )
                     }
                     is StageOverlaySheet.TimerAndSpeed -> {
                         StageSheetTitleHeader(
                             title = "定时与倍速",
                             palette = glassPalette,
-                            onClose = { activeSheet = null }
+                            onClose = dismissActiveSheet
                         )
                     }
                     is StageOverlaySheet.AddToPlaylist -> {
                         StageSheetTitleHeader(
                             title = "添加到歌单",
                             palette = glassPalette,
-                            onClose = { activeSheet = null }
+                            onClose = dismissActiveSheet
                         )
                     }
                     is StageOverlaySheet.SelectArtist -> {
                         StageSheetTitleHeader(
                             title = "选择歌手主页",
                             palette = glassPalette,
-                            onClose = { activeSheet = null }
+                            onClose = dismissActiveSheet
+                        )
+                    }
+                    is StageOverlaySheet.ReplaceSource -> {
+                        StageSheetTitleHeader(
+                            title = "替换音源",
+                            subtitleCount = replaceSourceState.candidates.size
+                                .takeIf { it > 0 }
+                                ?.let { "($it)" },
+                            palette = glassPalette,
+                            onClose = dismissActiveSheet
                         )
                     }
                 }
@@ -1008,6 +1107,17 @@ fun MusicFullscreenStage(
                             }
                             Spacer(Modifier.height(8.dp))
                         }
+                    }
+                    is StageOverlaySheet.ReplaceSource -> {
+                        TrackSourceReplaceSheetBody(
+                            targetTrack = sheet.track,
+                            replaceState = replaceSourceState,
+                            palette = glassPalette,
+                            onQueryChange = onReplaceSourceQueryChange,
+                            onSearch = onSearchReplaceSources,
+                            onTogglePreview = onTogglePreviewReplaceCandidate,
+                            onConfirmReplace = onConfirmReplaceSource
+                        )
                     }
                 }
             }

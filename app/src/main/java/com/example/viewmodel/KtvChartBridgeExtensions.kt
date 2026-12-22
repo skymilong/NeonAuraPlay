@@ -77,6 +77,13 @@ object ChartImportTasksCodec {
                     }
                     put("createdAtMs", task.createdAtMs)
                     put("updatedAtMs", task.updatedAtMs)
+                    if (task.isReplaceSource) put("isReplaceSource", true)
+                    if (!task.replaceTargetTrackId.isNullOrBlank()) {
+                        put("replaceTargetTrackId", task.replaceTargetTrackId)
+                    }
+                    if (!task.replaceTargetContainer.isNullOrBlank()) {
+                        put("replaceTargetContainer", task.replaceTargetContainer)
+                    }
                 }
             )
         }
@@ -140,7 +147,10 @@ object ChartImportTasksCodec {
                             reviewMeta = reviewMeta,
                             reviewSuggestion = reviewSuggestion,
                             createdAtMs = obj.optLong("createdAtMs", System.currentTimeMillis()),
-                            updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis())
+                            updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis()),
+                            isReplaceSource = obj.optBoolean("isReplaceSource", false),
+                            replaceTargetTrackId = obj.optString("replaceTargetTrackId").trim().takeIf { it.isNotEmpty() },
+                            replaceTargetContainer = obj.optString("replaceTargetContainer").trim().takeIf { it.isNotEmpty() }
                         )
                     )
                 }
@@ -169,6 +179,58 @@ object ChartTrackMatchHelper {
             .map { it.trim().lowercase().replace("未知歌手", "").replace(Regex("[^\\p{L}\\p{N}]"), "") }
             .filter { it.isNotEmpty() }
 
+    private fun extractVariantMarkers(raw: String): Set<String> {
+        val lower = raw.lowercase()
+        return buildSet {
+            if (lower.contains("live") || lower.contains("现场")) add("live")
+            if (lower.contains("remix")) add("remix")
+            if (Regex("(?<![a-z])dj(?![a-z])").containsMatchIn(lower)) add("dj")
+            if (lower.contains("伴奏") || lower.contains("instrumental")) add("instrumental")
+            if (lower.contains("纯音乐")) add("pure")
+            if (lower.contains("acoustic") || lower.contains("不插电")) add("acoustic")
+            if (lower.contains("翻唱") || lower.contains("cover")) add("cover")
+            if (lower.contains("demo")) add("demo")
+        }
+    }
+
+    private fun containsCjk(text: String): Boolean =
+        text.any { ch -> Character.UnicodeScript.of(ch.code) == Character.UnicodeScript.HAN }
+
+    /**
+     * Checks whether two artist strings refer to the same or overlapping artist(s).
+     * Returns 40 for exact artist token match, 30 for meaningful substring overlap (>= 2 chars),
+     * or 0 when they have no artist overlap.
+     */
+    fun artistMatchScore(targetArtist: String, candidateArtist: String): Int {
+        val targetArtists = extractArtistTokens(targetArtist)
+        val candArtists = extractArtistTokens(candidateArtist)
+        if (targetArtists.isEmpty() || candArtists.isEmpty()) return 0
+        if (targetArtists.any { ta -> candArtists.any { ca -> ca == ta } }) return 40
+        val hasMeaningfulSubstring = targetArtists.any { ta ->
+            candArtists.any { ca ->
+                val shorterLen = minOf(ta.length, ca.length)
+                shorterLen >= 2 && (ca.contains(ta) || ta.contains(ca))
+            }
+        }
+        return if (hasMeaningfulSubstring) 30 else 0
+    }
+
+    /**
+     * Guard against server-side title-only false positives (e.g. a cover by "懵懵的柳叶琴"
+     * being linked to "陈粒" solely because both are titled "易燃易爆炸").
+     * Still permits legitimate cross-script aliases like "周杰伦" <-> "Jay Chou".
+     */
+    fun isServerMatchArtistConflict(externalArtist: String, localArtist: String): Boolean {
+        val extTokens = extractArtistTokens(externalArtist)
+        val localTokens = extractArtistTokens(localArtist)
+        if (extTokens.isEmpty() || localTokens.isEmpty()) return false
+        if (artistMatchScore(externalArtist, localArtist) > 0) return false
+        val extCjk = containsCjk(externalArtist)
+        val localCjk = containsCjk(localArtist)
+        // Same script (both Chinese/CJK or both non-CJK) with zero artist overlap => distinct artists
+        return extCjk == localCjk
+    }
+
     fun findBestJellyfinMatch(
         targetTitle: String,
         targetArtist: String,
@@ -178,6 +240,7 @@ object ChartTrackMatchHelper {
         if (cleanTitle.isEmpty()) return null
         val baseTitle = normalizeBaseTitle(targetTitle)
         val targetArtists = extractArtistTokens(targetArtist)
+        val targetVariants = extractVariantMarkers(targetTitle)
 
         var bestTrack: JellyfinTrack? = null
         var bestScore = 0
@@ -188,25 +251,39 @@ object ChartTrackMatchHelper {
             val candBaseTitle = normalizeBaseTitle(candidate.title)
             if (candTitle.isEmpty()) continue
 
+            // Never conflate Studio vs Live / Remix / 伴奏 / DJ / Cover variants
+            val candVariants = extractVariantMarkers(candidate.title)
+            if (targetVariants != candVariants) continue
+
             val titleScore = when {
                 candTitle == cleanTitle -> 60
                 candBaseTitle == baseTitle && baseTitle.length >= 2 -> 50
-                candTitle.contains(cleanTitle) || cleanTitle.contains(candTitle) -> 35
+                (candTitle.contains(cleanTitle) || cleanTitle.contains(candTitle)) &&
+                    minOf(candTitle.length, cleanTitle.length) >= 2 -> 35
                 else -> 0
             }
             if (titleScore == 0) continue
 
             val candArtists = extractArtistTokens(candidate.artist)
             val artistScore = when {
-                targetArtists.isEmpty() -> 15
-                candArtists.isEmpty() -> 5
-                targetArtists.any { ta -> candArtists.any { ca -> ca == ta } } -> 40
-                targetArtists.any { ta -> candArtists.any { ca -> ca.contains(ta) || ta.contains(ca) } } -> 30
-                else -> 0
+                targetArtists.isEmpty() && candArtists.isEmpty() -> {
+                    // Only allow artist-less matching on exact title
+                    if (titleScore == 60) 20 else continue
+                }
+                targetArtists.isEmpty() || candArtists.isEmpty() -> {
+                    // One side specifies an artist while the other is unknown -> do not falsely mark as existing
+                    continue
+                }
+                else -> {
+                    val score = artistMatchScore(targetArtist, candidate.artist)
+                    // Strict artist requirement: same title with a different artist is NOT the same song!
+                    if (score == 0) continue
+                    score
+                }
             }
 
-            // Require artist match if title was only a fuzzy substring
-            if (titleScore < 50 && artistScore < 30) continue
+            // Require exact artist match when title is only a fuzzy substring
+            if (titleScore < 50 && artistScore < 40) continue
 
             val total = titleScore + artistScore
             if (total > bestScore) {
@@ -214,7 +291,7 @@ object ChartTrackMatchHelper {
                 bestTrack = candidate
             }
         }
-        return if (bestScore >= 60) bestTrack else null
+        return if (bestScore >= 75) bestTrack else null
     }
 
     /**
@@ -748,7 +825,7 @@ private fun KtvViewModel.resolvePlayableChartTrack(chartTrack: MusicChartTrack):
     return null
 }
 
-private suspend fun KtvViewModel.resolveTrackFromJellyfinServer(
+internal suspend fun KtvViewModel.resolveTrackFromJellyfinServer(
     title: String,
     artist: String,
     album: String = "",
@@ -810,7 +887,7 @@ private suspend fun KtvViewModel.resolveTrackFromJellyfinServer(
     return null
 }
 
-private fun KtvViewModel.backfillResolvedJellyfinId(
+internal fun KtvViewModel.backfillResolvedJellyfinId(
     trackKey: String,
     title: String,
     artist: String,
@@ -1041,7 +1118,7 @@ fun KtvViewModel.requestChartTrackImport(chartTrack: MusicChartTrack) {
     )
 }
 
-private fun KtvViewModel.setImportTaskBusy(taskId: String, busy: Boolean) {
+internal fun KtvViewModel.setImportTaskBusy(taskId: String, busy: Boolean) {
     if (taskId.isBlank()) return
     val current = _chartHubState.value.busyTaskIds
     val next = if (busy) current + taskId else current - taskId
@@ -1574,7 +1651,7 @@ private fun KtvViewModel.submitChartImportInternal(
     }
 }
 
-private fun KtvViewModel.upsertChartImportTask(
+internal fun KtvViewModel.upsertChartImportTask(
     item: ChartImportTaskItem,
     replaceTaskId: String? = null
 ) {
@@ -1620,18 +1697,29 @@ fun KtvViewModel.refreshAllChartImportTasks(silentIfEmpty: Boolean = false) {
             updatedCount++
             applyPollResultToState(task.taskId, task.trackKey, task.title, task.artist, poll)
             if (poll.status == ChartImportStatus.DONE) {
-                val switched = resolveCompletedImportAndAutoUpgrade(
-                    taskId = task.taskId,
-                    trackKey = task.trackKey,
-                    title = task.title,
-                    artist = task.artist,
-                    album = task.album,
-                    coverUrl = task.coverUrl,
-                    preferredItemId = poll.jellyfinItemId ?: task.jellyfinItemId,
-                    maxAttempts = 2
-                )
-                if (switched) {
-                    showToast("《${task.title}》补全完成，已自动切换为无损音源")
+                if (task.isReplaceSource) {
+                    completeTrackSourceReplacement(cfg, task, poll.jellyfinItemId)
+                } else {
+                    val switched = resolveCompletedImportAndAutoUpgrade(
+                        taskId = task.taskId,
+                        trackKey = task.trackKey,
+                        title = task.title,
+                        artist = task.artist,
+                        album = task.album,
+                        coverUrl = task.coverUrl,
+                        preferredItemId = poll.jellyfinItemId ?: task.jellyfinItemId,
+                        maxAttempts = 2
+                    )
+                    if (switched) {
+                        showToast("《${task.title}》补全完成，已自动切换为无损音源")
+                    }
+                }
+            } else if (poll.status == ChartImportStatus.NEEDS_REVIEW && task.isReplaceSource) {
+                val updatedTask = _chartHubState.value.importTasks.firstOrNull { it.taskId == task.taskId } ?: task
+                if (updatedTask.effectiveReviewType == ChartImportReviewType.DUPLICATE_CONFLICT ||
+                    !poll.existingLibraryPath.isNullOrBlank()
+                ) {
+                    autoResolveReplaceConflict(cfg, updatedTask)
                 }
             } else if (poll.status.isInFlight && !chartImportPollJobs.containsKey(task.taskId)) {
                 startPollingChartImportTask(cfg, task.taskId, task.trackKey, task.title)
@@ -1657,7 +1745,7 @@ fun KtvViewModel.clearFinishedChartImportTasks() {
     showToast("已清理 $removed 条历史记录")
 }
 
-private fun KtvViewModel.startPollingChartImportTask(
+internal fun KtvViewModel.startPollingChartImportTask(
     config: ChartBridgeConfig,
     taskId: String,
     trackKey: String,
@@ -1678,17 +1766,22 @@ private fun KtvViewModel.startPollingChartImportTask(
                     trackArtist = taskRef?.artist.orEmpty(),
                     poll = poll
                 )
+                val latestTask = _chartHubState.value.importTasks.firstOrNull { it.taskId == taskId } ?: taskRef
                 when (poll.status) {
                     ChartImportStatus.DONE -> {
-                        val effectiveTitle = taskRef?.title ?: trackTitle
+                        if (latestTask?.isReplaceSource == true) {
+                            completeTrackSourceReplacement(config, latestTask, poll.jellyfinItemId)
+                            return@launch
+                        }
+                        val effectiveTitle = latestTask?.title ?: trackTitle
                         val switched = resolveCompletedImportAndAutoUpgrade(
                             taskId = taskId,
                             trackKey = trackKey,
                             title = effectiveTitle,
-                            artist = taskRef?.artist.orEmpty(),
-                            album = taskRef?.album.orEmpty(),
-                            coverUrl = taskRef?.coverUrl,
-                            preferredItemId = poll.jellyfinItemId ?: taskRef?.jellyfinItemId,
+                            artist = latestTask?.artist.orEmpty(),
+                            album = latestTask?.album.orEmpty(),
+                            coverUrl = latestTask?.coverUrl,
+                            preferredItemId = poll.jellyfinItemId ?: latestTask?.jellyfinItemId,
                             maxAttempts = 3
                         )
                         showToast(
@@ -1698,16 +1791,27 @@ private fun KtvViewModel.startPollingChartImportTask(
                         return@launch
                     }
                     ChartImportStatus.NEEDS_REVIEW -> {
+                        if (latestTask?.isReplaceSource == true &&
+                            (latestTask.effectiveReviewType == ChartImportReviewType.DUPLICATE_CONFLICT ||
+                                !poll.existingLibraryPath.isNullOrBlank())
+                        ) {
+                            autoResolveReplaceConflict(config, latestTask)
+                            return@launch
+                        }
                         showToast("《$trackTitle》需要服务端审核确认")
                         return@launch
                     }
                     ChartImportStatus.FAILED -> {
                         val reason = poll.errorMessage ?: poll.message ?: "未找到可用音源"
-                        showToast("《$trackTitle》补全失败：$reason")
+                        if (latestTask?.isReplaceSource == true) {
+                            showToast("《$trackTitle》换源失败：$reason")
+                        } else {
+                            showToast("《$trackTitle》补全失败：$reason")
+                        }
                         return@launch
                     }
                     ChartImportStatus.CANCELED -> {
-                        showToast("《$trackTitle》补全任务已取消")
+                        showToast("《$trackTitle》任务已取消")
                         return@launch
                     }
                     ChartImportStatus.NONE -> {
@@ -1729,7 +1833,7 @@ private fun KtvViewModel.startPollingChartImportTask(
     }
 }
 
-private fun KtvViewModel.applyPollResultToState(
+internal fun KtvViewModel.applyPollResultToState(
     taskId: String,
     trackKey: String,
     trackTitle: String,
@@ -1778,6 +1882,17 @@ private fun KtvViewModel.applyPollResultToState(
                 importMessage = poll.errorMessage ?: poll.message ?: cur.importMessage
             )
         }
+    }
+    val curReplace = _trackSourceReplaceState.value
+    if (curReplace.activeTaskId == taskId) {
+        val nextStatus = if (poll.status != ChartImportStatus.NONE) poll.status else curReplace.activeStatus
+        _trackSourceReplaceState.value = curReplace.copy(
+            activeStatus = nextStatus,
+            activeProgress = poll.progress ?: if (nextStatus == ChartImportStatus.DONE) 100 else curReplace.activeProgress,
+            activeMessage = poll.errorMessage?.takeIf { it.isNotBlank() }
+                ?: poll.message?.takeIf { it.isNotBlank() }
+                ?: curReplace.activeMessage
+        )
     }
 }
 
@@ -1878,11 +1993,18 @@ fun KtvViewModel.searchExternalMusicTracks(
                         _musicState.value.favoriteTracks +
                         _musicState.value.dailyPicks
                     ).filter { !it.isChartPreview }
+                val knownJellyfinById = knownJellyfinTracks.associateBy { it.id }
 
                 val hydrated = rawTracks.map { track ->
                     val songKey = MediaFileParser.normalizeSongKey(track.title, track.artist)
                     val matchedTask = tasksByKey[songKey]
-                    val localMatchId = if (track.jellyfinItemId.isNullOrBlank()) {
+                    val serverIdRaw = track.jellyfinItemId?.trim()?.takeIf { it.isNotEmpty() }
+                    val validatedServerId = serverIdRaw?.takeUnless { sid ->
+                        val localById = knownJellyfinById[sid]
+                        localById != null &&
+                            ChartTrackMatchHelper.isServerMatchArtistConflict(track.artist, localById.artist)
+                    }
+                    val localMatchId = if (validatedServerId == null) {
                         ChartTrackMatchHelper.findBestJellyfinMatch(
                             targetTitle = track.title,
                             targetArtist = track.artist,
@@ -1891,7 +2013,7 @@ fun KtvViewModel.searchExternalMusicTracks(
                     } else {
                         null
                     }
-                    val resolvedJfId = track.jellyfinItemId?.takeIf { it.isNotBlank() }
+                    val resolvedJfId = validatedServerId
                         ?: matchedTask?.jellyfinItemId?.takeIf { it.isNotBlank() }
                         ?: localMatchId
                     val resolvedStatus = when {
@@ -1899,6 +2021,8 @@ fun KtvViewModel.searchExternalMusicTracks(
                         matchedTask != null &&
                             matchedTask.status != ChartImportStatus.NONE &&
                             matchedTask.status != ChartImportStatus.CANCELED -> matchedTask.status
+                        // If server returned a conflicted jellyfinItemId that we rejected, reset status to NONE
+                        serverIdRaw != null && validatedServerId == null -> ChartImportStatus.NONE
                         else -> track.importStatus
                     }
                     track.copy(

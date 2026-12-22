@@ -212,9 +212,15 @@ import com.example.viewmodel.requestChartTrackImport
 import com.example.viewmodel.requestExternalTrackImport
 import com.example.viewmodel.retryChartImportTask
 import com.example.viewmodel.searchExternalMusicTracks
+import com.example.viewmodel.searchReplacementCandidates
+import com.example.viewmodel.submitTrackSourceReplacement
 import com.example.viewmodel.syncChartMatchedToJellyfinPlaylist
 import com.example.viewmodel.testAndSaveChartBridgeConfig
 import com.example.viewmodel.toggleChartOnlyMatchedFilter
+import com.example.viewmodel.togglePreviewReplacementCandidate
+import com.example.viewmodel.updateReplaceSourceQuery
+import com.example.viewmodel.openTrackSourceReplaceSheet
+import com.example.viewmodel.closeTrackSourceReplaceSheet
 import com.example.viewmodel.MusicLibrarySection
 import com.example.viewmodel.attachLocalSubtitleToCurrentVideo
 import com.example.viewmodel.cacheCurrentOpenListVideo
@@ -691,6 +697,12 @@ private fun NeonKtvAppContent(
                         onOpenAiConsole = { viewModel.setShowAiConsole(true) }
                     )
                 } else {
+                    val trackSourceReplaceState by viewModel.trackSourceReplaceState.collectAsStateWithLifecycle()
+                    val activeMusicTrack = musicState.currentTrack
+                    val canReplaceSource = settings.chartBridgeConfig.isConfigured &&
+                        activeMusicTrack != null &&
+                        !activeMusicTrack.isAudiobook &&
+                        !activeMusicTrack.isChartPreview
                     MusicFullscreenStage(
                         musicState = musicState,
                         playerState = fullscreenPlayerState,
@@ -718,7 +730,17 @@ private fun NeonKtvAppContent(
                         onSelectPlaybackSpeed = { viewModel.setMusicPlaybackSpeed(it) },
                         playbackSchedule = settings.musicPlaybackSchedule,
                         onSavePlaybackSchedule = { viewModel.saveMusicPlaybackSchedule(it) },
-                        onOpenArtist = { viewModel.openArtistByNameFromPlayer(it) }
+                        onOpenArtist = { viewModel.openArtistByNameFromPlayer(it) },
+                        canReplaceSource = canReplaceSource,
+                        replaceSourceState = trackSourceReplaceState,
+                        onOpenReplaceSource = { viewModel.openTrackSourceReplaceSheet(it) },
+                        onCloseReplaceSource = { viewModel.closeTrackSourceReplaceSheet() },
+                        onReplaceSourceQueryChange = { viewModel.updateReplaceSourceQuery(it) },
+                        onSearchReplaceSources = { viewModel.searchReplacementCandidates(it) },
+                        onTogglePreviewReplaceCandidate = { viewModel.togglePreviewReplacementCandidate(it) },
+                        onConfirmReplaceSource = { target, candidate ->
+                            viewModel.submitTrackSourceReplacement(target, candidate)
+                        }
                     )
                 }
             } else {

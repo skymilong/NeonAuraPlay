@@ -678,4 +678,109 @@ class ChartBridgeClientTest {
             imgUrl
         )
     }
+
+    @Test
+    fun chartTrackMatchHelper_rejectsDifferentArtistAndVariantWithSameTitle() {
+        val library = listOf(
+            com.example.data.model.JellyfinTrack(
+                id = "jf-chenli-1",
+                title = "易燃易爆炸",
+                artist = "陈粒",
+                album = "如也",
+                streamUrl = "http://jf/audio/chenli"
+            )
+        )
+
+        // Exact title + same artist matches
+        assertEquals(
+            "jf-chenli-1",
+            com.example.viewmodel.ChartTrackMatchHelper.findBestJellyfinMatch(
+                targetTitle = "易燃易爆炸",
+                targetArtist = "陈粒",
+                candidates = library
+            )?.id
+        )
+
+        // Exact title + different artists MUST NOT falsely match
+        assertNull(
+            com.example.viewmodel.ChartTrackMatchHelper.findBestJellyfinMatch(
+                targetTitle = "易燃易爆炸",
+                targetArtist = "懵懵的柳叶琴",
+                candidates = library
+            )
+        )
+        assertNull(
+            com.example.viewmodel.ChartTrackMatchHelper.findBestJellyfinMatch(
+                targetTitle = "易燃易爆炸",
+                targetArtist = "低沉的巴拉拉卡琴",
+                candidates = library
+            )
+        )
+        assertNull(
+            com.example.viewmodel.ChartTrackMatchHelper.findBestJellyfinMatch(
+                targetTitle = "易燃易爆炸",
+                targetArtist = "未知歌手",
+                candidates = library
+            )
+        )
+
+        // Live variant by same artist should not conflate with studio track
+        assertNull(
+            com.example.viewmodel.ChartTrackMatchHelper.findBestJellyfinMatch(
+                targetTitle = "易燃易爆炸 (Live)",
+                targetArtist = "陈粒",
+                candidates = library
+            )
+        )
+
+        // Server conflict guard detects same-script artist mismatch while preserving aliases
+        assertTrue(
+            com.example.viewmodel.ChartTrackMatchHelper.isServerMatchArtistConflict("懵懵的柳叶琴", "陈粒")
+        )
+        assertFalse(
+            com.example.viewmodel.ChartTrackMatchHelper.isServerMatchArtistConflict("陈粒", "陈粒")
+        )
+        assertFalse(
+            com.example.viewmodel.ChartTrackMatchHelper.isServerMatchArtistConflict("G.E.M. 邓紫棋", "邓紫棋")
+        )
+        assertFalse(
+            com.example.viewmodel.ChartTrackMatchHelper.isServerMatchArtistConflict("周杰伦", "Jay Chou")
+        )
+    }
+
+    @Test
+    fun replaceSourceCodecAndUiState_roundTripAndTrackActiveState() {
+        val task = ChartImportTaskItem(
+            taskId = "replace-task-9",
+            trackKey = "replace:jf-old-1:src-1",
+            title = "易燃易爆炸",
+            artist = "陈粒",
+            album = "如也",
+            sourceChartId = "replace_source",
+            sourceChartName = "换源 · 咪咕音乐",
+            sourceRef = "gma:migu:999",
+            status = ChartImportStatus.DOWNLOADING,
+            isReplaceSource = true,
+            replaceTargetTrackId = "jf-old-1",
+            replaceTargetContainer = "m4a"
+        )
+        val decoded = ChartImportTasksCodec.decode(ChartImportTasksCodec.encode(listOf(task)))
+        assertEquals(1, decoded.size)
+        assertTrue(decoded[0].isReplaceSource)
+        assertEquals("jf-old-1", decoded[0].replaceTargetTrackId)
+        assertEquals("m4a", decoded[0].replaceTargetContainer)
+
+        val activeState = com.example.data.model.TrackSourceReplaceUiState(
+            activeTaskId = "replace-task-9",
+            activeTargetTrackId = "jf-old-1",
+            activeStatus = ChartImportStatus.DOWNLOADING
+        )
+        assertTrue(activeState.isActiveTaskRunning)
+        assertTrue(activeState.isReplacingTrack("jf-old-1"))
+        assertFalse(activeState.isReplacingTrack("jf-other-2"))
+
+        val finishedState = activeState.copy(activeStatus = ChartImportStatus.DONE)
+        assertFalse(finishedState.isActiveTaskRunning)
+        assertFalse(finishedState.isReplacingTrack("jf-old-1"))
+    }
 }

@@ -351,6 +351,9 @@ data class ChartImportTaskItem(
     val existingLibraryPath: String = "",
     val reviewMeta: ChartImportMetadata? = null,
     val reviewSuggestion: ChartImportSuggestion? = null,
+    val isReplaceSource: Boolean = false,
+    val replaceTargetTrackId: String? = null,
+    val replaceTargetContainer: String? = null,
     val createdAtMs: Long = System.currentTimeMillis(),
     val updatedAtMs: Long = System.currentTimeMillis()
 ) {
@@ -379,6 +382,37 @@ data class ChartImportTaskItem(
         get() = reviewMeta?.album?.takeIf { it.isNotBlank() }
             ?: reviewSuggestion?.album?.takeIf { it.isNotBlank() }
             ?: album
+}
+
+data class TrackSourceReplaceUiState(
+    val targetTrack: JellyfinTrack? = null,
+    val query: String = "",
+    val candidates: List<MusicChartTrack> = emptyList(),
+    val isSearching: Boolean = false,
+    val searchAttempted: Boolean = false,
+    val searchError: String? = null,
+    val searchUnsupported: Boolean = false,
+    val isSubmitting: Boolean = false,
+    val previewCandidateKey: String? = null,
+    val isPreviewBuffering: Boolean = false,
+    val isPreviewPlaying: Boolean = false,
+    val activeTaskId: String? = null,
+    val activeTargetTrackId: String? = null,
+    val activeCandidateTitle: String = "",
+    val activeStatus: ChartImportStatus = ChartImportStatus.NONE,
+    val activeProgress: Int? = null,
+    val activeMessage: String = ""
+) {
+    val isActiveTaskRunning: Boolean
+        get() = !activeTaskId.isNullOrBlank() &&
+            (activeStatus.isInFlight || activeStatus == ChartImportStatus.NEEDS_REVIEW)
+
+    fun isReplacingTrack(trackId: String?): Boolean {
+        val clean = trackId?.trim().orEmpty()
+        return clean.isNotEmpty() &&
+            (isSubmitting || isActiveTaskRunning) &&
+            activeTargetTrackId?.trim() == clean
+    }
 }
 
 data class ChartHubUiState(

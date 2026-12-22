@@ -88,6 +88,7 @@ sealed interface StageOverlaySheet {
     data class TimerAndSpeed(val initialTab: MusicTimerTab) : StageOverlaySheet
     data class AddToPlaylist(val track: JellyfinTrack) : StageOverlaySheet
     data class SelectArtist(val artists: List<String>) : StageOverlaySheet
+    data class ReplaceSource(val track: JellyfinTrack) : StageOverlaySheet
 }
 
 private val GlassFallbackTop = Color(0xFF212430)
