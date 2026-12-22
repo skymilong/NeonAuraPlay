@@ -1,6 +1,13 @@
 import SwiftUI
 import NeonAuraCore
 
+private struct LyricsRowMidYPreferenceKey: PreferenceKey {
+    static var defaultValue: [Int: CGFloat] = [:]
+    static func reduce(value: inout [Int: CGFloat], nextValue: () -> [Int: CGFloat]) {
+        value.merge(nextValue()) { _, new in new }
+    }
+}
+
 struct MusicFullscreenStage: View {
     @EnvironmentObject private var store: NeonAuraStore
     @Environment(\.neonTheme) private var theme
@@ -24,7 +31,8 @@ struct MusicFullscreenStage: View {
     @State private var showingSubtitleMount = false
     @State private var isScrubbing = false
     @State private var scrubPositionMs: Double = 0
-    @State private var lyricPreviewIndex: Int? = nil
+    @State private var isBrowsingLyrics = false
+    @State private var centerLyricIndex: Int? = nil
     @State private var lyricIdleDismissTask: Task<Void, Never>? = nil
 
     private var track: JellyfinTrack? { store.music.currentTrack }
@@ -46,11 +54,11 @@ struct MusicFullscreenStage: View {
     private func scheduleLyricPreviewAutoDismiss() {
         lyricIdleDismissTask?.cancel()
         lyricIdleDismissTask = Task {
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            try? await Task.sleep(nanoseconds: 3_200_000_000)
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                withAnimation(.easeOut(duration: 0.2)) {
-                    lyricPreviewIndex = nil
+                withAnimation(.easeOut(duration: 0.22)) {
+                    isBrowsingLyrics = false
                 }
             }
         }
@@ -139,8 +147,33 @@ struct MusicFullscreenStage: View {
                             .background(Capsule().fill(Color.white.opacity(0.16)))
                     }
                 }
-                if let album = track?.album, !album.isEmpty {
-                    Text(album)
+                let artistText = track?.artist.trimmed ?? ""
+                let albumText = track?.album.trimmed ?? ""
+                if !artistText.isEmpty && track?.isAudiobook != true {
+                    HStack(spacing: 4) {
+                        Button(action: handleOpenArtistFromStage) {
+                            HStack(spacing: 2) {
+                                Text(artistText)
+                                    .font(theme.captionFont(11.5, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.85))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .foregroundStyle(.white.opacity(0.55))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("查看歌手 \(artistText)")
+
+                        if !albumText.isEmpty {
+                            Text("· \(albumText)")
+                                .font(theme.captionFont(11.5))
+                                .foregroundStyle(.white.opacity(0.62))
+                                .lineLimit(1)
+                        }
+                    }
+                } else if !albumText.isEmpty {
+                    Text(albumText)
                         .font(theme.captionFont(11.5))
                         .foregroundStyle(.white.opacity(0.65))
                         .lineLimit(1)
@@ -380,6 +413,11 @@ struct MusicFullscreenStage: View {
                     Text("当前曲目暂无内嵌歌词")
                         .font(theme.bodyFont(14, weight: .medium))
                         .foregroundStyle(.white.opacity(0.75))
+                    if compactPane == .lyrics {
+                        Text("轻点空白处返回唱片页")
+                            .font(theme.captionFont(11.5))
+                            .foregroundStyle(.white.opacity(0.5))
+                    }
                     Button {
                         store.openSubtitleSheet()
                         showingSubtitleMount = true
@@ -389,104 +427,141 @@ struct MusicFullscreenStage: View {
                     .buttonStyle(NeonPrimaryButtonStyle(compact: true))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if compactPane == .lyrics {
+                        withAnimation(.easeInOut(duration: 0.22)) {
+                            compactPane = .cover
+                        }
+                    }
+                }
             } else {
                 // v1.0.16 Anti-Misclick Synced Lyrics:
                 // - Tapping anywhere on the lyrics area returns to Cover in portrait (never accidental seek).
-                // - Dragging/long-pressing or stepping reveals a center seek guide with explicit "▶ MM:SS" button.
+                // - Manually scrolling tracks the exact viewport-centered cue and reveals a center hairline
+                //   with an explicit "▶ MM:SS" seek pill for 3.2s.
                 let cues = store.music.currentLyrics
-                ZStack {
-                    ScrollViewReader { reader in
-                        ScrollView(showsIndicators: false) {
-                            LazyVStack(alignment: .leading, spacing: 14) {
-                                Spacer().frame(height: 36)
-                                ForEach(Array(cues.enumerated()), id: \.offset) { idx, cue in
-                                    let isActive = idx == store.activeSubtitleIndex
-                                    let isPreview = idx == lyricPreviewIndex
-                                    Text(cue.text)
-                                        .font(theme.headlineFont(isActive ? 21 : (isPreview ? 18 : 16), weight: (isActive || isPreview) ? .bold : .medium))
-                                        .foregroundStyle(isActive ? .white : (isPreview ? .white.opacity(0.88) : .white.opacity(0.44)))
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .padding(.vertical, 2)
-                                        .scaleEffect(isActive ? 1.02 : 1.0, anchor: .leading)
-                                        .animation(.easeInOut(duration: 0.22), value: isActive)
-                                        .contentShape(Rectangle())
-                                        .onTapGesture {
-                                            if lyricPreviewIndex != nil {
-                                                withAnimation(.easeOut(duration: 0.18)) {
-                                                    lyricPreviewIndex = nil
+                GeometryReader { viewportGeo in
+                    let viewportCenterY = viewportGeo.size.height * 0.5
+                    let edgePadding = max(48, viewportGeo.size.height * 0.38)
+                    let activeTargetIdx = centerLyricIndex ?? max(0, min(store.activeSubtitleIndex, cues.count - 1))
+
+                    ZStack {
+                        ScrollViewReader { reader in
+                            ScrollView(showsIndicators: false) {
+                                LazyVStack(alignment: .leading, spacing: 16) {
+                                    Spacer().frame(height: edgePadding)
+                                    ForEach(Array(cues.enumerated()), id: \.offset) { idx, cue in
+                                        let isActive = idx == store.activeSubtitleIndex
+                                        let isCenterFocused = isBrowsingLyrics && idx == activeTargetIdx
+                                        Text(cue.text)
+                                            .font(theme.headlineFont(isActive ? 21 : (isCenterFocused ? 18 : 16), weight: (isActive || isCenterFocused) ? .bold : .medium))
+                                            .foregroundStyle(isActive ? .white : (isCenterFocused ? .white.opacity(0.88) : .white.opacity(0.42)))
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .padding(.vertical, 2)
+                                            .scaleEffect(isActive ? 1.02 : 1.0, anchor: .leading)
+                                            .animation(.easeInOut(duration: 0.22), value: isActive)
+                                            .background(
+                                                GeometryReader { rowGeo in
+                                                    Color.clear.preference(
+                                                        key: LyricsRowMidYPreferenceKey.self,
+                                                        value: [idx: rowGeo.frame(in: .named("lyricsViewport")).midY]
+                                                    )
                                                 }
-                                                lyricIdleDismissTask?.cancel()
-                                            } else if compactPane == .lyrics {
-                                                withAnimation(.easeInOut(duration: 0.22)) {
-                                                    compactPane = .cover
-                                                }
+                                            )
+                                            .id(idx)
+                                    }
+                                    Spacer().frame(height: edgePadding)
+                                }
+                                .padding(.horizontal, 6)
+                            }
+                            .coordinateSpace(name: "lyricsViewport")
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if isBrowsingLyrics {
+                                    lyricIdleDismissTask?.cancel()
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        isBrowsingLyrics = false
+                                    }
+                                } else if compactPane == .lyrics {
+                                    withAnimation(.easeInOut(duration: 0.22)) {
+                                        compactPane = .cover
+                                    }
+                                }
+                            }
+                            .simultaneousGesture(
+                                DragGesture(minimumDistance: 8)
+                                    .onChanged { _ in
+                                        if !isBrowsingLyrics {
+                                            withAnimation(.easeOut(duration: 0.15)) {
+                                                isBrowsingLyrics = true
                                             }
                                         }
-                                        .onLongPressGesture(minimumDuration: 0.22) {
-                                            withAnimation(.easeInOut(duration: 0.18)) {
-                                                lyricPreviewIndex = idx
-                                                reader.scrollTo(idx, anchor: .center)
-                                            }
+                                        scheduleLyricPreviewAutoDismiss()
+                                    }
+                                    .onEnded { _ in
+                                        if isBrowsingLyrics {
                                             scheduleLyricPreviewAutoDismiss()
                                         }
-                                        .id(idx)
-                                }
-                                Spacer().frame(height: 80)
-                            }
-                            .padding(.horizontal, 6)
-                        }
-                        .simultaneousGesture(
-                            DragGesture(minimumDistance: 12)
-                                .onChanged { value in
-                                    let base = lyricPreviewIndex ?? max(0, store.activeSubtitleIndex)
-                                    let deltaLines = Int((-value.translation.height) / 38.0)
-                                    let candidate = min(max(0, base + deltaLines), max(0, cues.count - 1))
-                                    if lyricPreviewIndex != candidate {
-                                        lyricPreviewIndex = candidate
                                     }
-                                    scheduleLyricPreviewAutoDismiss()
+                            )
+                            .onPreferenceChange(LyricsRowMidYPreferenceKey.self) { positions in
+                                guard !positions.isEmpty else { return }
+                                if let closest = positions.min(by: { abs($0.value - viewportCenterY) < abs($1.value - viewportCenterY) })?.key {
+                                    if centerLyricIndex != closest {
+                                        centerLyricIndex = closest
+                                    }
                                 }
-                        )
-                        .onChange(of: store.activeSubtitleIndex) { newIdx in
-                            if lyricPreviewIndex == nil, cues.indices.contains(newIdx) {
-                                withAnimation(.easeInOut(duration: 0.35)) {
-                                    reader.scrollTo(newIdx, anchor: .center)
+                            }
+                            .onChange(of: store.activeSubtitleIndex) { newIdx in
+                                if !isBrowsingLyrics, cues.indices.contains(newIdx) {
+                                    withAnimation(.easeInOut(duration: 0.35)) {
+                                        reader.scrollTo(newIdx, anchor: .center)
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    // Center horizontal guide line + explicit "▶ MM:SS" seek pill while browsing lyrics
-                    if let previewIdx = lyricPreviewIndex, cues.indices.contains(previewIdx) {
-                        let targetCue = cues[previewIdx]
-                        HStack(spacing: 10) {
-                            Rectangle()
-                                .fill(Color.white.opacity(0.28))
-                                .frame(height: 1)
+                        // Center horizontal guide line + explicit "▶ MM:SS" seek pill while scrolling lyrics
+                        if isBrowsingLyrics, cues.indices.contains(activeTargetIdx) {
+                            let targetCue = cues[activeTargetIdx]
+                            HStack(spacing: 10) {
+                                Rectangle()
+                                    .fill(
+                                        LinearGradient(
+                                            colors: [Color.clear, Color.white.opacity(0.32)],
+                                            startPoint: .leading,
+                                            endPoint: .trailing
+                                        )
+                                    )
+                                    .frame(height: 1)
 
-                            Button {
-                                store.seek(toMs: targetCue.startMs)
-                                lyricIdleDismissTask?.cancel()
-                                withAnimation(.easeOut(duration: 0.18)) {
-                                    lyricPreviewIndex = nil
+                                Button {
+                                    store.seek(toMs: targetCue.startMs)
+                                    lyricIdleDismissTask?.cancel()
+                                    withAnimation(.easeOut(duration: 0.18)) {
+                                        isBrowsingLyrics = false
+                                    }
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "play.fill")
+                                            .font(.system(size: 10, weight: .bold))
+                                        Text(MediaFileParser.formatDurationMs(targetCue.startMs))
+                                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                    }
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 5)
+                                    .background(Capsule().fill(Color(hex: "#1E222E").opacity(0.86)))
+                                    .overlay(Capsule().stroke(Color.white.opacity(0.32), lineWidth: 0.8))
+                                    .shadow(color: Color.black.opacity(0.35), radius: 8, y: 3)
                                 }
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "play.fill")
-                                        .font(.system(size: 10, weight: .bold))
-                                    Text(MediaFileParser.formatDurationMs(targetCue.startMs))
-                                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                                }
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 5)
-                                .background(Capsule().fill(theme.accent.opacity(0.92)))
-                                .shadow(color: Color.black.opacity(0.35), radius: 8, y: 3)
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("定位到此句歌词播放")
                             }
-                            .buttonStyle(.plain)
+                            .padding(.horizontal, 4)
+                            .transition(.opacity)
                         }
-                        .padding(.horizontal, 4)
-                        .transition(.opacity)
                     }
                 }
             }

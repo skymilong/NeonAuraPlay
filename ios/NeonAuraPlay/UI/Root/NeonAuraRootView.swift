@@ -445,7 +445,7 @@ struct NeonAuraRootView: View {
                     }
                 }
 
-                if !store.isFullscreen && !isImmersiveSubscreenOpen {
+                if !store.isFullscreen && !store.mediaSearch.isOpen {
                     DockedMiniPlayerBar(
                         onOpenQueue: {
                             if store.appMode == .VIDEO && store.videoSubMode == .KTV {

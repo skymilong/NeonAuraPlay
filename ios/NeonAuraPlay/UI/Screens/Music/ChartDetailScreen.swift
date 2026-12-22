@@ -252,7 +252,7 @@ struct ChartDetailScreen: View {
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(isCurrentlyPlaying ? theme.accent.opacity(0.55) : theme.border.opacity(0.45), lineWidth: 0.8)
+                .stroke(isCurrentlyPlaying ? theme.accent.opacity(0.55) : Color.clear, lineWidth: 0.8)
         )
         .contentShape(Rectangle())
         .onTapGesture {

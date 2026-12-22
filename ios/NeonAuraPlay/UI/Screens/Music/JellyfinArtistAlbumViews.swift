@@ -197,126 +197,128 @@ struct JellyfinArtistDetailView: View {
     }
 
     private var artistHeroSection: some View {
-        ZStack(alignment: .bottom) {
-            // Full-bleed blurred artist photo backdrop
-            ZStack {
-                AsyncArtworkImage(urlString: artist.imageUrl, cornerRadius: 0, placeholderIcon: "person.fill")
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .blur(radius: 26)
-                    .scaleEffect(1.2)
-                    .clipped()
-
-                LinearGradient(
-                    colors: [
-                        Color.black.opacity(0.32),
-                        Color.black.opacity(0.58),
-                        theme.background
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            }
-            .clipped()
-
-            VStack(spacing: 14) {
-                HStack {
-                    Button {
-                        store.closeMusicDetail()
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(Color.black.opacity(0.34)))
-                            .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.7))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("返回歌手")
-
-                    Spacer()
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.18)) {
-                            showSearch.toggle()
-                            if !showSearch { inlineQuery = "" }
-                        }
-                    } label: {
-                        Image(systemName: showSearch ? "xmark" : "magnifyingglass")
-                            .font(.system(size: 14.5, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 36, height: 36)
-                            .background(Circle().fill(Color.black.opacity(0.34)))
-                            .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.7))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("筛选曲目")
-                }
-
-                AsyncArtworkImage(urlString: artist.imageUrl, cornerRadius: 999, placeholderIcon: "person.fill")
-                    .frame(width: 112, height: 112)
-                    .clipShape(Circle())
-                    .overlay(Circle().stroke(Color.white.opacity(0.28), lineWidth: 2))
-                    .shadow(color: Color.black.opacity(0.45), radius: 20, y: 10)
-
-                VStack(spacing: 5) {
-                    Text(artist.name)
-                        .font(theme.headlineFont(24, weight: .bold))
+        VStack(spacing: 14) {
+            HStack {
+                Button {
+                    store.closeMusicDetail()
+                } label: {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(.white)
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-
-                    HStack(spacing: 8) {
-                        if artist.albumCount > 0 {
-                            Text("\(artist.albumCount) 张专辑")
-                        }
-                        if artist.songCount > 0 {
-                            Text("· \(artist.songCount) 首歌曲")
-                        }
-                    }
-                    .font(theme.captionFont(12.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.8))
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(Color.black.opacity(0.34)))
+                        .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.7))
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("返回歌手")
 
-                if !visibleTracks.isEmpty {
-                    HStack(spacing: 12) {
-                        Button {
-                            if let first = visibleTracks.first {
-                                store.playMusic(first, queue: visibleTracks)
-                            }
-                        } label: {
-                            Label("播放热门", systemImage: "play.fill")
-                                .font(theme.labelFont(13.5, weight: .bold))
-                                .foregroundStyle(theme.onAccent)
-                                .padding(.horizontal, 20)
-                                .padding(.vertical, 10)
-                                .background(Capsule().fill(theme.accent))
-                        }
-                        .buttonStyle(.plain)
+                Spacer()
 
-                        Button {
-                            store.setMusicPlayMode(.SHUFFLE)
-                            if let pick = visibleTracks.randomElement() {
-                                store.playMusic(pick, queue: visibleTracks)
-                            }
-                        } label: {
-                            Label("随机播放", systemImage: "shuffle")
-                                .font(theme.labelFont(13.5, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 18)
-                                .padding(.vertical, 10)
-                                .background(Capsule().fill(Color.white.opacity(0.16)))
-                                .overlay(Capsule().stroke(Color.white.opacity(0.25), lineWidth: 0.8))
-                        }
-                        .buttonStyle(.plain)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        showSearch.toggle()
+                        if !showSearch { inlineQuery = "" }
                     }
-                    .padding(.top, 2)
+                } label: {
+                    Image(systemName: showSearch ? "xmark" : "magnifyingglass")
+                        .font(.system(size: 14.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(Color.black.opacity(0.34)))
+                        .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.7))
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("筛选曲目")
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 12)
-            .padding(.bottom, 22)
+
+            AsyncArtworkImage(urlString: artist.imageUrl, cornerRadius: 999, placeholderIcon: "person.fill")
+                .frame(width: 112, height: 112)
+                .clipShape(Circle())
+                .overlay(Circle().stroke(Color.white.opacity(0.28), lineWidth: 2))
+                .shadow(color: Color.black.opacity(0.45), radius: 20, y: 10)
+
+            VStack(spacing: 5) {
+                Text(artist.name)
+                    .font(theme.headlineFont(24, weight: .bold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+
+                HStack(spacing: 8) {
+                    if artist.albumCount > 0 {
+                        Text("\(artist.albumCount) 张专辑")
+                    }
+                    if artist.songCount > 0 {
+                        Text("· \(artist.songCount) 首歌曲")
+                    }
+                }
+                .font(theme.captionFont(12.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.8))
+            }
+
+            if !visibleTracks.isEmpty {
+                HStack(spacing: 12) {
+                    Button {
+                        if let first = visibleTracks.first {
+                            store.playMusic(first, queue: visibleTracks)
+                        }
+                    } label: {
+                        Label("播放热门", systemImage: "play.fill")
+                            .font(theme.labelFont(13.5, weight: .bold))
+                            .foregroundStyle(theme.onAccent)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 10)
+                            .background(Capsule().fill(theme.accent))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        store.setMusicPlayMode(.SHUFFLE)
+                        if let pick = visibleTracks.randomElement() {
+                            store.playMusic(pick, queue: visibleTracks)
+                        }
+                    } label: {
+                        Label("随机播放", systemImage: "shuffle")
+                            .font(theme.labelFont(13.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                            .background(Capsule().fill(Color.white.opacity(0.16)))
+                            .overlay(Capsule().stroke(Color.white.opacity(0.25), lineWidth: 0.8))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 2)
+            }
         }
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 26)
+        .frame(maxWidth: .infinity)
+        .background {
+            // Full-bleed blurred artist photo backdrop inside .background so .scaledToFill never inflates layout width/height
+            GeometryReader { geo in
+                ZStack {
+                    AsyncArtworkImage(urlString: artist.imageUrl, cornerRadius: 0, placeholderIcon: "person.fill")
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .blur(radius: 26)
+                        .scaleEffect(1.2)
+
+                    LinearGradient(
+                        colors: [
+                            Color.black.opacity(0.32),
+                            Color.black.opacity(0.58),
+                            theme.background
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+                .clipped()
+            }
+        }
+        .clipped()
     }
 }
 

@@ -178,88 +178,89 @@ struct ImmersiveBlurredCoverHero<TopTrailing: View, MetaContent: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ZStack(alignment: .bottom) {
-                // Full-bleed blurred artwork backdrop
-                ZStack {
-                    AsyncArtworkImage(
-                        urlString: coverUrl,
-                        cornerRadius: 0,
-                        placeholderIcon: placeholderIcon
-                    )
-                    .scaledToFill()
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .blur(radius: 36)
-                    .scaleEffect(1.22)
-                    .clipped()
-
-                    LinearGradient(
-                        colors: [
-                            Color.black.opacity(0.42),
-                            Color.black.opacity(0.62),
-                            theme.background.opacity(0.95)
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                }
-                .clipped()
-
-                VStack(alignment: .leading, spacing: 16) {
-                    // Overlay top navigation bar
-                    HStack(spacing: 10) {
-                        Button(action: onBack) {
-                            Image(systemName: "chevron.left")
-                                .font(.system(size: 16, weight: .bold))
-                                .foregroundStyle(.white)
-                                .frame(width: 36, height: 36)
-                                .background(Circle().fill(Color.black.opacity(0.34)))
-                                .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.7))
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("返回")
-
-                        Spacer(minLength: 8)
-
-                        topTrailing()
+            VStack(alignment: .leading, spacing: 16) {
+                // Overlay top navigation bar
+                HStack(spacing: 10) {
+                    Button(action: onBack) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 36, height: 36)
+                            .background(Circle().fill(Color.black.opacity(0.34)))
+                            .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.7))
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("返回")
 
-                    // Cover + Metadata
-                    HStack(alignment: .top, spacing: 16) {
-                        VinylPeekCoverArtwork(
-                            imageUrl: coverUrl,
-                            placeholderIcon: placeholderIcon,
-                            size: 106
-                        )
+                    Spacer(minLength: 8)
 
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(title)
-                                .font(theme.headlineFont(20, weight: .bold))
-                                .foregroundStyle(.white)
-                                .lineLimit(2)
-
-                            metaContent()
-                        }
-                        Spacer(minLength: 0)
-                    }
+                    topTrailing()
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, pillActions.isEmpty ? 20 : 38)
+
+                // Cover + Metadata
+                HStack(alignment: .top, spacing: 16) {
+                    VinylPeekCoverArtwork(
+                        imageUrl: coverUrl,
+                        placeholderIcon: placeholderIcon,
+                        size: 106
+                    )
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(title)
+                            .font(theme.headlineFont(20, weight: .bold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+
+                        metaContent()
+                    }
+                    Spacer(minLength: 0)
+                }
             }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .padding(.bottom, pillActions.isEmpty ? 30 : 56)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                // Full-bleed blurred artwork backdrop inside .background so .scaledToFill never inflates layout width/height
+                GeometryReader { geo in
+                    ZStack {
+                        AsyncArtworkImage(
+                            urlString: coverUrl,
+                            cornerRadius: 0,
+                            placeholderIcon: placeholderIcon
+                        )
+                        .scaledToFill()
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        .blur(radius: 36)
+                        .scaleEffect(1.22)
 
-            // Rising rounded content sheet seam + straddling floating pill bar
-            ZStack(alignment: .top) {
+                        LinearGradient(
+                            colors: [
+                                Color.black.opacity(0.40),
+                                Color.black.opacity(0.60),
+                                theme.background.opacity(0.96)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    }
+                    .clipped()
+                }
+            }
+            .overlay(alignment: .bottom) {
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
                     .fill(theme.background)
-                    .frame(height: 28)
-                    .offset(y: -18)
-
-                if !pillActions.isEmpty {
-                    HeroFloatingPillBar(actions: pillActions)
-                        .offset(y: -26)
-                }
+                    .frame(height: 24)
+                    .offset(y: 12)
             }
-            .frame(height: pillActions.isEmpty ? 12 : 28)
+            .clipped()
+
+            // Symmetric floating pill bar straddling the hero / content seam (v1.0.17)
+            if !pillActions.isEmpty {
+                HeroFloatingPillBar(actions: pillActions)
+                    .padding(.top, -22)
+                    .padding(.bottom, 6)
+            }
         }
     }
 }

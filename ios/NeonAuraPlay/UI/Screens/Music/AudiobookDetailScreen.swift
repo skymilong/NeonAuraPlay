@@ -68,8 +68,11 @@ struct AudiobookDetailScreen: View {
             Button {
                 store.toggleAudiobookSortOrder()
             } label: {
+                let isPodcast = detail.album?.isPodcast == true
                 Label(
-                    detail.sortAscending ? "正序" : "倒序",
+                    isPodcast
+                        ? (detail.sortAscending ? "最早优先" : "最新优先")
+                        : (detail.sortAscending ? "正序" : "倒序"),
                     systemImage: detail.sortAscending ? "arrow.up.circle" : "arrow.down.circle"
                 )
                 .font(theme.captionFont(12, weight: .semibold))

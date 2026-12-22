@@ -31,8 +31,9 @@ struct PodcastCatalogScreen: View {
         return allPodcasts.filter { $0.podcastSubGenres.contains(selectedSubGenre) }
     }
 
-    private var unreadAlbumIds: Set<String> {
-        Set(store.subscriptionHub.updates.map(\.albumId))
+    private var unreadByAlbumId: [String: Int] {
+        guard store.settings.chartBridgeConfig.isConfigured else { return [:] }
+        return store.subscriptionHub.unreadCountByAlbumId
     }
 
     var body: some View {
@@ -124,6 +125,9 @@ struct PodcastCatalogScreen: View {
             .padding(.top, 12)
             .padding(.bottom, 120)
         }
+        .onChange(of: store.music.selectedLibraryId) { _ in
+            selectedSubGenre = nil
+        }
     }
 
     private func podcastFilterChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
@@ -142,7 +146,7 @@ struct PodcastCatalogScreen: View {
     }
 
     private func podcastGridCard(_ pod: JellyfinAlbum) -> some View {
-        let hasUnread = unreadAlbumIds.contains(pod.id)
+        let unreadCount = unreadByAlbumId[pod.id] ?? 0
         return Button {
             store.openAudiobookDetail(pod)
         } label: {
@@ -155,8 +159,8 @@ struct PodcastCatalogScreen: View {
                     )
                     .aspectRatio(1, contentMode: .fit)
 
-                    if hasUnread {
-                        Text("更新")
+                    if unreadCount > 0 {
+                        Text(unreadCount > 1 ? "+\(min(unreadCount, 99))" : "更新")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(.white)
                             .padding(.horizontal, 6)
@@ -191,7 +195,7 @@ struct PodcastCatalogScreen: View {
     }
 
     private func podcastListRow(_ pod: JellyfinAlbum) -> some View {
-        let hasUnread = unreadAlbumIds.contains(pod.id)
+        let unreadCount = unreadByAlbumId[pod.id] ?? 0
         return Button {
             store.openAudiobookDetail(pod)
         } label: {
@@ -209,8 +213,8 @@ struct PodcastCatalogScreen: View {
                             .font(theme.bodyFont(14.5, weight: .semibold))
                             .foregroundStyle(theme.textPrimary)
                             .lineLimit(1)
-                        if hasUnread {
-                            NeonStatusBadge(text: "有更新", color: theme.error)
+                        if unreadCount > 0 {
+                            NeonStatusBadge(text: unreadCount > 1 ? "\(unreadCount) 集更新" : "有更新", color: theme.error)
                         }
                     }
                     HStack(spacing: 6) {

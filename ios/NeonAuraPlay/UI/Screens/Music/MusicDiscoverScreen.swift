@@ -489,16 +489,18 @@ struct MusicDiscoverScreen: View {
     }
 
     private var audiobookLatestEpisodesSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let podcastEpisodes = store.music.tracks.filter(\.isPodcast)
+        let displayed = podcastEpisodes.isEmpty ? Array(store.music.tracks.prefix(6)) : Array(podcastEpisodes.prefix(6))
+        return VStack(alignment: .leading, spacing: 10) {
             NeonSectionHeader(
                 title: "最新更新剧集",
                 subtitle: "点击立即收听",
                 icon: "sparkles"
             )
             LazyVStack(spacing: 8) {
-                ForEach(store.music.tracks.prefix(6)) { ep in
+                ForEach(displayed) { ep in
                     Button {
-                        store.playMusic(ep, queue: store.music.tracks)
+                        store.playMusic(ep, queue: displayed)
                     } label: {
                         HStack(spacing: 11) {
                             AsyncArtworkImage(
