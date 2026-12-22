@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -249,6 +250,25 @@ fun AudiobookDetailScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                if (album.isPodcast && album.podcastSubGenres.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        album.podcastSubGenres.take(3).forEach { genre ->
+                            Text(
+                                text = genre,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.accent,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(tokens.accentSoft)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
                 if (album.overview.isNotBlank()) {
                     Text(
                         text = album.overview,
@@ -360,7 +380,11 @@ fun AudiobookDetailScreen(
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = if (state.sortAscending) "从旧到新" else "从新到旧",
+                    text = if (album.isPodcast) {
+                        if (state.sortAscending) "最早优先" else "最新优先"
+                    } else {
+                        if (state.sortAscending) "从旧到新" else "从新到旧"
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = tokens.textPrimary,
                     fontWeight = FontWeight.Medium
@@ -605,6 +629,29 @@ fun AudiobookDetailScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
+                                    if (track.hasLyrics) {
+                                        Row(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(4.dp))
+                                                .background(tokens.accentSoft)
+                                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Subtitles,
+                                                contentDescription = "含同步台词",
+                                                tint = tokens.accent,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                            Text(
+                                                text = "台词",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.accent,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
                                     if (track.durationMs > 0L) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,

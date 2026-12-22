@@ -349,13 +349,18 @@ internal fun JellyfinAlbumsBrowser(
     onSelectAlbum: (JellyfinAlbum) -> Unit,
     subscribedAlbumIds: Set<String> = emptySet(),
     unreadCountByAlbumId: Map<String, Int> = emptyMap(),
+    headerTitleOverride: String? = null,
     topHeader: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = KtvTheme.tokens
     val safeTotal = maxOf(albums.size, totalCount)
     val countLabel = if (hasMore && safeTotal > albums.size) "${albums.size} / $safeTotal" else "$safeTotal"
-    val headerTitle = if (searchQuery.isBlank()) "全部专辑 ($countLabel)" else "专辑搜索结果 ($countLabel)"
+    val headerTitle = when {
+        !headerTitleOverride.isNullOrBlank() -> "$headerTitleOverride ($countLabel)"
+        searchQuery.isBlank() -> "全部专辑 ($countLabel)"
+        else -> "专辑搜索结果 ($countLabel)"
+    }
 
     when {
         isLoading && albums.isEmpty() -> {

@@ -349,6 +349,20 @@ class OfflineMusicCatalogStore(context: Context) {
             }.getOrDefault(emptyList())
         }
 
+        private fun encodeStringArray(values: List<String>): JSONArray = JSONArray().apply {
+            values.forEach { v -> if (v.isNotBlank()) put(v.trim()) }
+        }
+
+        private fun decodeStringArray(arr: JSONArray?): List<String> {
+            if (arr == null) return emptyList()
+            return buildList {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotEmpty()) add(v)
+                }
+            }
+        }
+
         private fun encodeAlbumsArray(albums: List<JellyfinAlbum>): JSONArray = JSONArray().apply {
             albums.forEach { a ->
                 put(JSONObject().apply {
@@ -360,6 +374,8 @@ class OfflineMusicCatalogStore(context: Context) {
                     put("imageUrl", a.imageUrl.orEmpty())
                     put("overview", a.overview)
                     put("itemType", a.itemType)
+                    if (a.genres.isNotEmpty()) put("genres", encodeStringArray(a.genres))
+                    if (a.tags.isNotEmpty()) put("tags", encodeStringArray(a.tags))
                 })
             }
         }
@@ -381,7 +397,9 @@ class OfflineMusicCatalogStore(context: Context) {
                                 songCount = o.optInt("songCount", 0),
                                 imageUrl = o.optString("imageUrl").trim().takeIf { it.isNotEmpty() },
                                 overview = o.optString("overview").trim(),
-                                itemType = o.optString("itemType").trim().ifEmpty { "MusicAlbum" }
+                                itemType = o.optString("itemType").trim().ifEmpty { "MusicAlbum" },
+                                genres = decodeStringArray(o.optJSONArray("genres")),
+                                tags = decodeStringArray(o.optJSONArray("tags"))
                             )
                         )
                     }
@@ -406,6 +424,8 @@ class OfflineMusicCatalogStore(context: Context) {
                     put("isFavorite", t.isFavorite)
                     put("playbackPositionMs", t.playbackPositionMs)
                     put("hasLyrics", t.hasLyrics)
+                    if (t.genres.isNotEmpty()) put("genres", encodeStringArray(t.genres))
+                    if (t.tags.isNotEmpty()) put("tags", encodeStringArray(t.tags))
                 })
             }
         }
@@ -434,7 +454,9 @@ class OfflineMusicCatalogStore(context: Context) {
                                 itemType = o.optString("itemType").trim().ifEmpty { "Audio" },
                                 isFavorite = o.optBoolean("isFavorite", false),
                                 playbackPositionMs = o.optLong("playbackPositionMs", 0L).coerceAtLeast(0L),
-                                hasLyrics = o.optBoolean("hasLyrics", false)
+                                hasLyrics = o.optBoolean("hasLyrics", false),
+                                genres = decodeStringArray(o.optJSONArray("genres")),
+                                tags = decodeStringArray(o.optJSONArray("tags"))
                             )
                         )
                     }

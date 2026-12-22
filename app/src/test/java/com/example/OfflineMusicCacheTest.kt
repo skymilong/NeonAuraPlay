@@ -180,4 +180,55 @@ class OfflineMusicCacheTest {
         assertTrue(state.isTrackPlayableOffline("cached-1"))
         assertFalse(state.isTrackPlayableOffline("uncached-2"))
     }
+
+    @Test
+    fun podcastClassification_recognizesPodcastGenresTagsAndExtractsSubGenres() {
+        val newsPodcast = JellyfinAlbum(
+            id = "pod-1",
+            name = "每日新闻 · 国内早报",
+            artist = "每日新闻",
+            genres = listOf("新闻播客", "podcast"),
+            tags = listOf("podcast")
+        )
+        val englishPodcast = JellyfinAlbum(
+            id = "pod-2",
+            name = "每日英语 · BBC 6 Minute English",
+            artist = "BBC Learning English",
+            genres = listOf("英语播客", "podcast"),
+            tags = listOf("podcast")
+        )
+        val regularBook = JellyfinAlbum(
+            id = "book-1",
+            name = "三体有声剧",
+            artist = "8082Audio",
+            genres = listOf("有声书"),
+            tags = emptyList()
+        )
+        val tagOnlyPodcast = JellyfinAlbum(
+            id = "pod-3",
+            name = "Tech Talk",
+            artist = "Host",
+            genres = listOf("Technology"),
+            tags = listOf("Podcast")
+        )
+
+        assertTrue(newsPodcast.isPodcast)
+        assertEquals(listOf("新闻播客"), newsPodcast.podcastSubGenres)
+        assertTrue(englishPodcast.isPodcast)
+        assertEquals(listOf("英语播客"), englishPodcast.podcastSubGenres)
+        assertFalse(regularBook.isPodcast)
+        assertTrue(tagOnlyPodcast.isPodcast)
+        assertEquals(listOf("Technology"), tagOnlyPodcast.podcastSubGenres)
+
+        val encoded = OfflineMusicCatalogStore.encodeSnapshot(
+            OfflineMusicCatalogSnapshot(
+                serverKey = "https://jf.local|gudong",
+                albums = listOf(newsPodcast, regularBook)
+            )
+        )
+        val decoded = OfflineMusicCatalogStore.decodeSnapshot(encoded)!!
+        assertTrue(decoded.albums[0].isPodcast)
+        assertEquals(listOf("新闻播客"), decoded.albums[0].podcastSubGenres)
+        assertFalse(decoded.albums[1].isPodcast)
+    }
 }

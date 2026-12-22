@@ -1609,7 +1609,16 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val tracksDeferred = async {
                     if (isActiveAudiobook) {
-                        Result.success(com.example.data.network.JellyfinPage<JellyfinTrack>(emptyList(), 0, 0))
+                        // Fetch latest podcast/audiobook episodes for Audiobook Home ("最新更新" fallback)
+                        jellyfinClient.fetchTracksPaged(
+                            config = cfg,
+                            parentId = activeLibId,
+                            searchTerm = null,
+                            startIndex = 0,
+                            limit = 24,
+                            sortOrder = "Descending",
+                            sortBy = "DateCreated,SortName"
+                        )
                     } else {
                         jellyfinClient.fetchTracksPaged(
                             config = cfg,
@@ -1765,6 +1774,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         musicLyricsJob?.cancel()
         _audiobookDetailState.value = AudiobookDetailState()
         _musicSearchState.value = MusicSearchUiState()
+        if (!isTargetAudiobook && _selectedTab.value == AppTab.PODCASTS) {
+            _selectedTab.value = AppTab.DISCOVER
+        }
 
         val isSwitchingDistinctLibraries = previousLibId != libraryId
         var nextQueue = cur.queue
@@ -2074,7 +2086,10 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         if (!cfg.isConfigured) return
         audiobookSegmentJob?.cancel()
         audiobookSearchJob?.cancel()
-        _selectedTab.value = AppTab.MUSIC_LIBRARY
+        if (_selectedTab.value !in setOf(AppTab.DISCOVER, AppTab.PODCASTS, AppTab.MUSIC_LIBRARY)) {
+            _selectedTab.value = if (album.isPodcast) AppTab.PODCASTS else AppTab.MUSIC_LIBRARY
+        }
+        val defaultSortAscending = !album.isPodcast
         _musicState.value = _musicState.value.copy(
             selectedAlbum = null,
             selectedPlaylist = null,
@@ -2085,12 +2100,12 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             album = album,
             totalEpisodes = album.songCount.coerceAtLeast(0),
             selectedSegmentIndex = 0,
-            sortAscending = true,
+            sortAscending = defaultSortAscending,
             isRangePanelExpanded = false,
             episodes = emptyList(),
             isLoadingSegment = true
         )
-        loadAudiobookSegment(albumId = album.id, segmentIndex = 0, sortAscending = true)
+        loadAudiobookSegment(albumId = album.id, segmentIndex = 0, sortAscending = defaultSortAscending)
     }
 
     fun closeAudiobookDetail() {
@@ -2211,15 +2226,18 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         audiobookSegmentJob?.cancel()
         audiobookSegmentJob = viewModelScope.launch {
             val curTotal = _audiobookDetailState.value.totalEpisodes
+            val isPodcastAlbum = _audiobookDetailState.value.album?.isPodcast == true
             val initialSize = AudiobookPagination.segmentSizeForTotal(curTotal)
             val requestedStart = (segmentIndex * initialSize).coerceAtLeast(0)
             val sortOrder = if (sortAscending) "Ascending" else "Descending"
+            val effectiveSortBy = if (isPodcastAlbum) "SortName" else null
             val res = jellyfinClient.fetchTracksPaged(
                 config = cfg,
                 albumId = albumId,
                 startIndex = requestedStart,
                 limit = initialSize,
-                sortOrder = sortOrder
+                sortOrder = sortOrder,
+                sortBy = effectiveSortBy
             )
             res.fold(
                 onSuccess = { page ->
@@ -2234,7 +2252,8 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                             albumId = albumId,
                             startIndex = 0,
                             limit = idealSize,
-                            sortOrder = sortOrder
+                            sortOrder = sortOrder,
+                            sortBy = effectiveSortBy
                         )
                         val fullPage = fullRes.getOrNull()
                         if (fullPage != null) {
@@ -3421,6 +3440,29 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         if (!cfg.isConfigured || targetAlbumId.isNullOrBlank()) return
 
         audiobookQueueBuildJob = viewModelScope.launch {
+            val isPodcastContext = detail.album?.takeIf { it.id == targetAlbumId }?.isPodcast == true || track.isPodcast
+            if (isPodcastContext) {
+                val res = jellyfinClient.fetchTracksPaged(
+                    config = cfg,
+                    albumId = targetAlbumId,
+                    startIndex = 0,
+                    limit = 150,
+                    sortOrder = if (detail.album?.id == targetAlbumId && detail.sortAscending) "Ascending" else "Descending",
+                    sortBy = "SortName"
+                )
+                val page = res.getOrNull() ?: return@launch
+                if (_musicState.value.currentTrack?.id != track.id) return@launch
+                val favIds = currentFavoriteIdSet()
+                val windowTracks = reconcileFavoriteFlags(page.items, favIds)
+                val idxInWindow = windowTracks.indexOfFirst { it.id == track.id }
+                val finalQueue = if (idxInWindow >= 0) windowTracks else listOf(track) + windowTracks.filterNot { it.id == track.id }
+                val finalIndex = if (idxInWindow >= 0) idxInWindow else 0
+                _musicState.value = _musicState.value.copy(
+                    queue = finalQueue,
+                    currentIndex = finalIndex
+                )
+                return@launch
+            }
             val ascIndex = knownAscendingIndex ?: jellyfinClient.resolveTrackAscendingOffset(
                 config = cfg,
                 albumId = targetAlbumId,

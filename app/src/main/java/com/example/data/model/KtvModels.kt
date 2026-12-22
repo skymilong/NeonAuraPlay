@@ -115,6 +115,7 @@ enum class MusicPlayMode(val label: String) {
 
 enum class AppTab(val label: String) {
     DISCOVER("视频库"),
+    PODCASTS("播客"),
     MUSIC_LIBRARY("媒体库"),
     QUEUE("播放队列"),
     SINGERS("常唱歌单"),
@@ -654,8 +655,28 @@ data class JellyfinAlbum(
     val imageUrl: String? = null,
     val songCount: Int = 0,
     val itemType: String = "MusicAlbum",
-    val overview: String = ""
-)
+    val overview: String = "",
+    val genres: List<String> = emptyList(),
+    val tags: List<String> = emptyList()
+) {
+    val isPodcast: Boolean
+        get() = tags.any { it.equals("podcast", ignoreCase = true) || it.equals("podcasts", ignoreCase = true) } ||
+            genres.any {
+                it.equals("podcast", ignoreCase = true) ||
+                    it.equals("podcasts", ignoreCase = true) ||
+                    it.contains("播客")
+            }
+
+    /** Sub-genres displayed as podcast category filter chips (excludes generic "podcast" tag). */
+    val podcastSubGenres: List<String>
+        get() = genres.map { it.trim() }
+            .filter {
+                it.isNotEmpty() &&
+                    !it.equals("podcast", ignoreCase = true) &&
+                    !it.equals("podcasts", ignoreCase = true)
+            }
+            .distinct()
+}
 
 data class JellyfinArtist(
     val id: String,
@@ -685,10 +706,20 @@ data class JellyfinTrack(
     val overview: String = "",
     val playlistItemId: String? = null,
     val indexNumber: Int? = null,
-    val parentIndexNumber: Int? = null
+    val parentIndexNumber: Int? = null,
+    val genres: List<String> = emptyList(),
+    val tags: List<String> = emptyList()
 ) {
     val isAudiobook: Boolean
         get() = itemType.equals("AudioBook", ignoreCase = true)
+
+    val isPodcast: Boolean
+        get() = tags.any { it.equals("podcast", ignoreCase = true) || it.equals("podcasts", ignoreCase = true) } ||
+            genres.any {
+                it.equals("podcast", ignoreCase = true) ||
+                    it.equals("podcasts", ignoreCase = true) ||
+                    it.contains("播客")
+            }
 
     val isChartPreview: Boolean
         get() = itemType.equals("ChartPreview", ignoreCase = true)

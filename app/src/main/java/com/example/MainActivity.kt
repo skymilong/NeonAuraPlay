@@ -41,6 +41,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.LibraryBooks
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.MenuOpen
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.Album
@@ -51,6 +52,7 @@ import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.LightMode
@@ -60,13 +62,16 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.NotificationsNone
+import androidx.compose.material.icons.filled.Podcasts
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -116,6 +121,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ai.LocalAiUiRegistry
 import com.example.data.model.AppMode
 import com.example.data.model.AppTab
+import com.example.data.model.HomeConnectionStatus
 import com.example.data.model.JellyfinTrack
 import com.example.data.model.RemoteMediaItem
 import com.example.data.model.SearchHistoryCodec
@@ -140,6 +146,8 @@ import com.example.ui.components.VideoSubModeTogglePill
 import com.example.ui.components.WhatsNewDialog
 import com.example.ui.screens.AiChatScreen
 import com.example.ui.screens.AudiobookDetailScreen
+import com.example.ui.screens.AudiobookShelfScreen
+import com.example.ui.screens.PodcastCatalogScreen
 import com.example.ui.screens.CacheScreen
 import com.example.ui.screens.ChartDetailScreen
 import com.example.ui.screens.ChartImportTasksScreen
@@ -569,16 +577,26 @@ private fun NeonKtvAppContent(
         kotlin.math.abs(musicState.playbackSpeed - 1.0f) > 0.02f -> "当前倍速 ${String.format("%.2gx", musicState.playbackSpeed)}"
         else -> ""
     }
+    val isAudiobookLibraryActive = appMode == AppMode.MUSIC &&
+        musicState.selectedLibrary?.let { lib ->
+            lib.isAudiobook || lib.name.contains("书") || lib.name.contains("听")
+        } == true
+    val isMusicHomeRefreshing = musicState.isLoading ||
+        (settings.chartBridgeConfig.isConfigured && (chartHubState.isLoadingCharts || subscriptionHubState.isLoading))
     // Primary mode-exclusive navigation tabs (Queue lives on Mini Player Bar; AI lives in top-right; Settings/Timer in left drawer)
-    val wideSidebarTabs = remember(appMode, videoSubMode) {
+    val wideSidebarTabs = remember(appMode, videoSubMode, isAudiobookLibraryActive) {
         when {
+            appMode == AppMode.MUSIC && isAudiobookLibraryActive ->
+                listOf(AppTab.DISCOVER, AppTab.PODCASTS, AppTab.MUSIC_LIBRARY, AppTab.AI_AGENT)
             appMode == AppMode.MUSIC -> listOf(AppTab.DISCOVER, AppTab.MUSIC_LIBRARY, AppTab.AI_AGENT)
             videoSubMode == VideoSubMode.KTV -> listOf(AppTab.DISCOVER, AppTab.SINGERS, AppTab.CACHE, AppTab.AI_AGENT)
             else -> listOf(AppTab.DISCOVER, AppTab.CACHE, AppTab.AI_AGENT)
         }
     }
-    val compactBottomTabs = remember(appMode, videoSubMode) {
+    val compactBottomTabs = remember(appMode, videoSubMode, isAudiobookLibraryActive) {
         when {
+            appMode == AppMode.MUSIC && isAudiobookLibraryActive ->
+                listOf(AppTab.DISCOVER, AppTab.PODCASTS, AppTab.MUSIC_LIBRARY)
             appMode == AppMode.MUSIC -> listOf(AppTab.DISCOVER, AppTab.MUSIC_LIBRARY)
             videoSubMode == VideoSubMode.KTV -> listOf(AppTab.DISCOVER, AppTab.SINGERS, AppTab.CACHE)
             else -> listOf(AppTab.DISCOVER, AppTab.CACHE)
@@ -798,6 +816,33 @@ private fun NeonKtvAppContent(
                                             onRequestImport = { viewModel.requestChartTrackImport(it) },
                                             modifier = contentMod
                                         )
+                                        isAudiobookLibraryActive && audiobookDetailState.album != null -> {
+                                            val detailAlbum = audiobookDetailState.album!!
+                                            val bridgeReady = settings.chartBridgeConfig.isConfigured && settings.jellyfinConfig.isConfigured
+                                            AudiobookDetailScreen(
+                                                state = audiobookDetailState,
+                                                currentPlayingTrackId = musicState.currentTrack?.id,
+                                                onBack = { viewModel.closeAudiobookDetail() },
+                                                onToggleSortOrder = { viewModel.toggleAudiobookSortOrder() },
+                                                onToggleRangePanel = { viewModel.setAudiobookRangePanelExpanded(it) },
+                                                onSelectSegment = { viewModel.selectAudiobookSegment(it) },
+                                                onOpenInBookSearch = { viewModel.setAudiobookInBookSearchActive(true) },
+                                                onCloseInBookSearch = { viewModel.setAudiobookInBookSearchActive(false) },
+                                                onInBookSearchQueryChange = { viewModel.updateAudiobookInBookSearchQuery(it) },
+                                                onPlayEpisode = { track, ascIdx ->
+                                                    viewModel.playAudiobookEpisode(
+                                                        track = track,
+                                                        knownAscendingIndex = ascIdx,
+                                                        openFullscreen = true
+                                                    )
+                                                },
+                                                showSubscriptionAction = bridgeReady,
+                                                isSubscribed = bridgeReady && subscriptionHubState.isAlbumSubscribed(detailAlbum.id),
+                                                isTogglingSubscription = detailAlbum.id in subscriptionHubState.togglingAlbumIds,
+                                                onToggleSubscription = { viewModel.toggleAlbumSubscription(detailAlbum) },
+                                                modifier = contentMod
+                                            )
+                                        }
                                         else -> MusicDiscoverScreen(
                                             musicState = musicState,
                                             jellyfinConfig = settings.jellyfinConfig,
@@ -809,9 +854,14 @@ private fun NeonKtvAppContent(
                                                 showSubscriptionUpdatesSheet = true
                                                 viewModel.refreshSubscriptionUpdates(silent = true)
                                             },
+                                            onPlaySubscriptionUpdate = { update ->
+                                                viewModel.playSubscriptionUpdate(update)
+                                            },
                                             onMarkAllSubscriptionsRead = {
                                                 viewModel.markAllSubscriptionUpdatesRead()
                                             },
+                                            onGoToPodcastsTab = { viewModel.selectTab(AppTab.PODCASTS) },
+                                            onGoToAudiobooksTab = { viewModel.selectTab(AppTab.MUSIC_LIBRARY) },
                                             onOpenChart = { viewModel.openMusicChart(it) },
                                             onRefreshCharts = { viewModel.loadMusicCharts(force = true) },
                                             onOpenImportTasks = { viewModel.openChartImportTasksScreen() },
@@ -837,8 +887,12 @@ private fun NeonKtvAppContent(
                                             onCreatePlaylist = { showCreatePlaylistDialog = true },
                                             onAddToPlaylist = { addToPlaylistTargetTrack = it },
                                             onOpenAlbum = { album ->
-                                                viewModel.selectJellyfinAlbum(album)
-                                                viewModel.selectTab(AppTab.MUSIC_LIBRARY)
+                                                if (isAudiobookLibraryActive) {
+                                                    viewModel.openAudiobookDetail(album)
+                                                } else {
+                                                    viewModel.selectJellyfinAlbum(album)
+                                                    viewModel.selectTab(AppTab.MUSIC_LIBRARY)
+                                                }
                                             },
                                             onOpenFavoritesTab = {
                                                 viewModel.selectMusicLibrarySection(MusicLibrarySection.FAVORITES)
@@ -850,6 +904,46 @@ private fun NeonKtvAppContent(
                                             modifier = contentMod
                                         )
                                     }
+                                }
+                            }
+
+                            AppTab.PODCASTS -> {
+                                val bridgeReady = settings.chartBridgeConfig.isConfigured && settings.jellyfinConfig.isConfigured
+                                if (audiobookDetailState.album != null) {
+                                    val detailAlbum = audiobookDetailState.album!!
+                                    AudiobookDetailScreen(
+                                        state = audiobookDetailState,
+                                        currentPlayingTrackId = musicState.currentTrack?.id,
+                                        onBack = { viewModel.closeAudiobookDetail() },
+                                        onToggleSortOrder = { viewModel.toggleAudiobookSortOrder() },
+                                        onToggleRangePanel = { viewModel.setAudiobookRangePanelExpanded(it) },
+                                        onSelectSegment = { viewModel.selectAudiobookSegment(it) },
+                                        onOpenInBookSearch = { viewModel.setAudiobookInBookSearchActive(true) },
+                                        onCloseInBookSearch = { viewModel.setAudiobookInBookSearchActive(false) },
+                                        onInBookSearchQueryChange = { viewModel.updateAudiobookInBookSearchQuery(it) },
+                                        onPlayEpisode = { track, ascIdx ->
+                                            viewModel.playAudiobookEpisode(
+                                                track = track,
+                                                knownAscendingIndex = ascIdx,
+                                                openFullscreen = true
+                                            )
+                                        },
+                                        showSubscriptionAction = bridgeReady,
+                                        isSubscribed = bridgeReady && subscriptionHubState.isAlbumSubscribed(detailAlbum.id),
+                                        isTogglingSubscription = detailAlbum.id in subscriptionHubState.togglingAlbumIds,
+                                        onToggleSubscription = { viewModel.toggleAlbumSubscription(detailAlbum) },
+                                        modifier = contentMod
+                                    )
+                                } else {
+                                    PodcastCatalogScreen(
+                                        musicState = musicState,
+                                        chartBridgeConfig = settings.chartBridgeConfig,
+                                        subscriptionState = subscriptionHubState,
+                                        onToggleDisplayLayout = { viewModel.toggleMusicLibraryDisplayLayout() },
+                                        onOpenAlbum = { viewModel.openAudiobookDetail(it) },
+                                        onLoadMoreAlbums = { viewModel.loadMoreMusicAlbums() },
+                                        modifier = contentMod
+                                    )
                                 }
                             }
 
@@ -878,6 +972,16 @@ private fun NeonKtvAppContent(
                                         isSubscribed = bridgeReady && subscriptionHubState.isAlbumSubscribed(detailAlbum.id),
                                         isTogglingSubscription = detailAlbum.id in subscriptionHubState.togglingAlbumIds,
                                         onToggleSubscription = { viewModel.toggleAlbumSubscription(detailAlbum) },
+                                        modifier = contentMod
+                                    )
+                                } else if (isAudiobookLibraryActive) {
+                                    AudiobookShelfScreen(
+                                        musicState = musicState,
+                                        chartBridgeConfig = settings.chartBridgeConfig,
+                                        subscriptionState = subscriptionHubState,
+                                        onToggleDisplayLayout = { viewModel.toggleMusicLibraryDisplayLayout() },
+                                        onOpenAlbum = { viewModel.openAudiobookDetail(it) },
+                                        onLoadMoreAlbums = { viewModel.loadMoreMusicAlbums() },
                                         modifier = contentMod
                                     )
                                 } else {
@@ -1126,7 +1230,7 @@ private fun NeonKtvAppContent(
                         selectedTab == AppTab.DISCOVER &&
                         (chartHubState.showImportTasksScreen || chartHubState.selectedChart != null)
                     val isAudiobookDetailOpen = appMode == AppMode.MUSIC &&
-                        selectedTab == AppTab.MUSIC_LIBRARY &&
+                        selectedTab in setOf(AppTab.DISCOVER, AppTab.PODCASTS, AppTab.MUSIC_LIBRARY) &&
                         audiobookDetailState.album != null
                     val isMusicCollectionDetailOpen = appMode == AppMode.MUSIC &&
                         selectedTab == AppTab.MUSIC_LIBRARY &&
@@ -1174,10 +1278,15 @@ private fun NeonKtvAppContent(
                                         PlanBBottomNavBar(
                                             appMode = appMode,
                                             videoSubMode = videoSubMode,
+                                            isAudiobookLib = isAudiobookLibraryActive,
                                             tabs = compactBottomTabs,
                                             selectedTab = selectedTab,
                                             queueCount = queueBadgeCount,
-                                            onSelectTab = { viewModel.selectTab(it) }
+                                            podcastUnreadCount = if (settings.chartBridgeConfig.isConfigured) subscriptionHubState.unreadCount else 0,
+                                            onSelectTab = { tab ->
+                                                viewModel.closeAudiobookDetail()
+                                                viewModel.selectTab(tab)
+                                            }
                                         )
                                     }
                                 }
@@ -1196,18 +1305,24 @@ private fun NeonKtvAppContent(
                                                 brandTitle = brandTitle,
                                                 appMode = appMode,
                                                 videoSubMode = videoSubMode,
+                                                isAudiobookLib = isAudiobookLibraryActive,
                                                 sidebarMode = settings.sidebarDisplayMode,
                                                 isDark = tokens.isDark,
                                                 compactHeight = isCompactHeight,
                                                 tabs = wideSidebarTabs,
                                                 selectedTab = selectedTab,
                                                 queueCount = queueBadgeCount,
+                                                podcastUnreadCount = if (settings.chartBridgeConfig.isConfigured) subscriptionHubState.unreadCount else 0,
                                                 lanRunning = lanStatus.isRunning,
                                                 guestCount = lanStatus.activeGuestCount,
                                                 hasActiveMusicTimer = hasActiveMusicTimer,
                                                 showLibraryPicker = showLibraryPickerAction,
                                                 activeLibraryLabel = activeLibraryLabel,
                                                 hasActiveSearch = activeSearchQuery.isNotBlank(),
+                                                showRefreshAction = appMode == AppMode.MUSIC && settings.jellyfinConfig.isConfigured,
+                                                connectionStatus = musicState.connectionStatus,
+                                                isRefreshingAll = isMusicHomeRefreshing,
+                                                onRefreshAll = { viewModel.refreshHomeAll() },
                                                 showSubscriptionBell = appMode == AppMode.MUSIC &&
                                                     settings.chartBridgeConfig.isConfigured &&
                                                     settings.jellyfinConfig.isConfigured,
@@ -1216,7 +1331,10 @@ private fun NeonKtvAppContent(
                                                     showSubscriptionUpdatesSheet = true
                                                     viewModel.refreshSubscriptionUpdates(silent = true)
                                                 },
-                                                onSelectTab = { viewModel.selectTab(it) },
+                                                onSelectTab = { tab ->
+                                                    viewModel.closeAudiobookDetail()
+                                                    viewModel.selectTab(tab)
+                                                },
                                                 onSwitchVideoSubMode = { viewModel.switchVideoSubMode(it) },
                                                 onCycleSidebarMode = { viewModel.cycleSidebarDisplayMode() },
                                                 onOpenSearch = { showSearchScreen = true },
@@ -1293,6 +1411,10 @@ private fun NeonKtvAppContent(
                                             showLibraryPicker = showLibraryPickerAction,
                                             activeLibraryLabel = activeLibraryLabel,
                                             hasActiveSearch = activeSearchQuery.isNotBlank(),
+                                            showRefreshAction = appMode == AppMode.MUSIC && settings.jellyfinConfig.isConfigured,
+                                            connectionStatus = musicState.connectionStatus,
+                                            isRefreshingAll = isMusicHomeRefreshing,
+                                            onRefreshAll = { viewModel.refreshHomeAll() },
                                             showSubscriptionBell = appMode == AppMode.MUSIC &&
                                                 settings.chartBridgeConfig.isConfigured &&
                                                 settings.jellyfinConfig.isConfigured,
@@ -1805,18 +1927,24 @@ private fun PlanBSidebarNav(
     brandTitle: String,
     appMode: AppMode,
     videoSubMode: VideoSubMode = VideoSubMode.CINEMA,
+    isAudiobookLib: Boolean = false,
     sidebarMode: SidebarDisplayMode = SidebarDisplayMode.EXPANDED,
     isDark: Boolean,
     compactHeight: Boolean = false,
     tabs: List<AppTab>,
     selectedTab: AppTab,
     queueCount: Int,
+    podcastUnreadCount: Int = 0,
     lanRunning: Boolean,
     guestCount: Int,
     hasActiveMusicTimer: Boolean = false,
     showLibraryPicker: Boolean = false,
     activeLibraryLabel: String = "",
     hasActiveSearch: Boolean = false,
+    showRefreshAction: Boolean = false,
+    connectionStatus: HomeConnectionStatus = HomeConnectionStatus.IDLE,
+    isRefreshingAll: Boolean = false,
+    onRefreshAll: () -> Unit = {},
     showSubscriptionBell: Boolean = false,
     subscriptionUnreadCount: Int = 0,
     onOpenSubscriptionUpdates: () -> Unit = {},
@@ -1892,8 +2020,8 @@ private fun PlanBSidebarNav(
                 Spacer(Modifier.height(4.dp))
                 tabs.forEach { tab ->
                     val selected = selectedTab == tab
-                    val label = tabDisplayLabel(tab, appMode, videoSubMode)
-                    val icon = tabDisplayIcon(tab, appMode, videoSubMode)
+                    val label = tabDisplayLabel(tab, appMode, videoSubMode, isAudiobookLib)
+                    val icon = tabDisplayIcon(tab, appMode, videoSubMode, isAudiobookLib)
                     IconButton(
                         onClick = { onSelectTab(tab) },
                         modifier = Modifier
@@ -1901,23 +2029,45 @@ private fun PlanBSidebarNav(
                             .background(if (selected) modeAccentSoft else Color.Transparent)
                             .testTag(if (tab == AppTab.AI_AGENT) "header_ai_console_btn" else "hd_nav_${tab.name.lowercase()}")
                     ) {
-                        if (tab == AppTab.QUEUE && queueCount > 0) {
-                            BadgedBox(
-                                badge = {
-                                    Badge(
-                                        containerColor = modeAccent,
-                                        contentColor = tokens.onAccent
-                                    ) { Text("$queueCount") }
+                        when {
+                            tab == AppTab.QUEUE && queueCount > 0 -> {
+                                BadgedBox(
+                                    badge = {
+                                        Badge(
+                                            containerColor = modeAccent,
+                                            contentColor = tokens.onAccent
+                                        ) { Text("$queueCount") }
+                                    }
+                                ) {
+                                    Icon(icon, contentDescription = label, tint = if (selected) modeAccent else TextSecondary)
                                 }
-                            ) {
+                            }
+                            tab == AppTab.PODCASTS && podcastUnreadCount > 0 -> {
+                                BadgedBox(
+                                    badge = {
+                                        Badge(
+                                            containerColor = ErrorCrimson,
+                                            contentColor = Color.White
+                                        ) { Text(if (podcastUnreadCount > 99) "99+" else "$podcastUnreadCount") }
+                                    }
+                                ) {
+                                    Icon(icon, contentDescription = label, tint = if (selected) modeAccent else TextSecondary)
+                                }
+                            }
+                            else -> {
                                 Icon(icon, contentDescription = label, tint = if (selected) modeAccent else TextSecondary)
                             }
-                        } else {
-                            Icon(icon, contentDescription = label, tint = if (selected) modeAccent else TextSecondary)
                         }
                     }
                 }
                 HorizontalDivider(color = ObsidianBorder, modifier = Modifier.padding(vertical = 6.dp))
+                if (showRefreshAction) {
+                    TopBarStatusRefreshButton(
+                        connectionStatus = connectionStatus,
+                        isRefreshing = isRefreshingAll,
+                        onClick = onRefreshAll
+                    )
+                }
                 IconButton(onClick = onOpenSearch, modifier = Modifier.testTag("header_search_btn")) {
                     Icon(Icons.Default.Search, contentDescription = "搜索", tint = if (hasActiveSearch) modeAccent else TextSecondary)
                 }
@@ -2046,8 +2196,8 @@ private fun PlanBSidebarNav(
 
             tabs.forEach { tab ->
                 val selected = selectedTab == tab
-                val label = tabDisplayLabel(tab, appMode, videoSubMode)
-                val icon = tabDisplayIcon(tab, appMode, videoSubMode)
+                val label = tabDisplayLabel(tab, appMode, videoSubMode, isAudiobookLib)
+                val icon = tabDisplayIcon(tab, appMode, videoSubMode, isAudiobookLib)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2078,16 +2228,29 @@ private fun PlanBSidebarNav(
                             maxLines = 1
                         )
                     }
-                    if (tab == AppTab.QUEUE && queueCount > 0) {
-                        Text(
-                            text = "$queueCount",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tokens.onAccent,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(modeAccent)
-                                .padding(horizontal = 6.dp, vertical = 1.dp)
-                        )
+                    when {
+                        tab == AppTab.QUEUE && queueCount > 0 -> {
+                            Text(
+                                text = "$queueCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.onAccent,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(modeAccent)
+                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                        tab == AppTab.PODCASTS && podcastUnreadCount > 0 -> {
+                            Text(
+                                text = if (podcastUnreadCount > 99) "99+" else "$podcastUnreadCount",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(ErrorCrimson)
+                                    .padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -2099,6 +2262,13 @@ private fun PlanBSidebarNav(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (showRefreshAction) {
+                    TopBarStatusRefreshButton(
+                        connectionStatus = connectionStatus,
+                        isRefreshing = isRefreshingAll,
+                        onClick = onRefreshAll
+                    )
+                }
                 IconButton(
                     onClick = onOpenSearch,
                     modifier = Modifier.testTag("header_search_btn")
@@ -2256,6 +2426,59 @@ private fun PlanBSidebarNav(
 }
 
 @Composable
+private fun TopBarStatusRefreshButton(
+    connectionStatus: HomeConnectionStatus,
+    isRefreshing: Boolean,
+    onClick: () -> Unit
+) {
+    val tokens = KtvTheme.tokens
+    val effectiveStatus = if (isRefreshing) HomeConnectionStatus.SYNCING else connectionStatus
+    val statusDotColor = when (effectiveStatus) {
+        HomeConnectionStatus.ONLINE -> EmeraldReady
+        HomeConnectionStatus.OFFLINE -> Color(0xFFF59E0B)
+        HomeConnectionStatus.SYNCING -> tokens.accent
+        HomeConnectionStatus.IDLE -> Color.Transparent
+    }
+    val statusDescription = when (effectiveStatus) {
+        HomeConnectionStatus.ONLINE -> "已连接，点击刷新状态"
+        HomeConnectionStatus.OFFLINE -> "离线缓存模式，点击重连刷新"
+        HomeConnectionStatus.SYNCING -> "正在刷新同步"
+        HomeConnectionStatus.IDLE -> "点击刷新状态"
+    }
+    IconButton(
+        onClick = onClick,
+        enabled = !isRefreshing,
+        modifier = Modifier.testTag("home_overall_refresh_btn")
+    ) {
+        if (isRefreshing) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = tokens.accent
+            )
+        } else {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.Refresh,
+                    contentDescription = statusDescription,
+                    tint = if (effectiveStatus == HomeConnectionStatus.OFFLINE) Color(0xFFF59E0B) else TextSecondary,
+                    modifier = Modifier.size(22.dp)
+                )
+                if (statusDotColor != Color.Transparent) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PlanBCompactTopBar(
     brandTitle: String,
     appMode: AppMode,
@@ -2266,6 +2489,10 @@ private fun PlanBCompactTopBar(
     showLibraryPicker: Boolean = false,
     activeLibraryLabel: String = "",
     hasActiveSearch: Boolean = false,
+    showRefreshAction: Boolean = false,
+    connectionStatus: HomeConnectionStatus = HomeConnectionStatus.IDLE,
+    isRefreshingAll: Boolean = false,
+    onRefreshAll: () -> Unit = {},
     showSubscriptionBell: Boolean = false,
     subscriptionUnreadCount: Int = 0,
     onOpenSubscriptionUpdates: () -> Unit = {},
@@ -2372,6 +2599,13 @@ private fun PlanBCompactTopBar(
         }
 
         Row(verticalAlignment = Alignment.CenterVertically) {
+            if (showRefreshAction) {
+                TopBarStatusRefreshButton(
+                    connectionStatus = connectionStatus,
+                    isRefreshing = isRefreshingAll,
+                    onClick = onRefreshAll
+                )
+            }
             IconButton(
                 onClick = onOpenSearch,
                 modifier = Modifier.testTag("header_search_btn")
@@ -2441,9 +2675,11 @@ private fun PlanBCompactTopBar(
 private fun PlanBBottomNavBar(
     appMode: AppMode,
     videoSubMode: VideoSubMode = VideoSubMode.CINEMA,
+    isAudiobookLib: Boolean = false,
     tabs: List<AppTab>,
     selectedTab: AppTab,
     queueCount: Int,
+    podcastUnreadCount: Int = 0,
     onSelectTab: (AppTab) -> Unit
 ) {
     val tokens = KtvTheme.tokens
@@ -2457,25 +2693,40 @@ private fun PlanBBottomNavBar(
         modifier = Modifier.testTag("bottom_nav_bar")
     ) {
         tabs.forEach { tab ->
-            val label = tabDisplayLabel(tab, appMode, videoSubMode)
-            val icon = tabDisplayIcon(tab, appMode, videoSubMode)
+            val label = tabDisplayLabel(tab, appMode, videoSubMode, isAudiobookLib)
+            val icon = tabDisplayIcon(tab, appMode, videoSubMode, isAudiobookLib)
             NavigationBarItem(
                 selected = selectedTab == tab,
                 onClick = { onSelectTab(tab) },
                 icon = {
-                    if (tab == AppTab.QUEUE && queueCount > 0) {
-                        BadgedBox(
-                            badge = {
-                                Badge(
-                                    containerColor = activeAccent,
-                                    contentColor = tokens.onAccent
-                                ) { Text("$queueCount") }
+                    when {
+                        tab == AppTab.QUEUE && queueCount > 0 -> {
+                            BadgedBox(
+                                badge = {
+                                    Badge(
+                                        containerColor = activeAccent,
+                                        contentColor = tokens.onAccent
+                                    ) { Text("$queueCount") }
+                                }
+                            ) {
+                                Icon(icon, contentDescription = label)
                             }
-                        ) {
+                        }
+                        tab == AppTab.PODCASTS && podcastUnreadCount > 0 -> {
+                            BadgedBox(
+                                badge = {
+                                    Badge(
+                                        containerColor = ErrorCrimson,
+                                        contentColor = Color.White
+                                    ) { Text(if (podcastUnreadCount > 99) "99+" else "$podcastUnreadCount") }
+                                }
+                            ) {
+                                Icon(icon, contentDescription = label)
+                            }
+                        }
+                        else -> {
                             Icon(icon, contentDescription = label)
                         }
-                    } else {
-                        Icon(icon, contentDescription = label)
                     }
                 },
                 label = { Text(label, maxLines = 1) },
@@ -2492,8 +2743,17 @@ private fun PlanBBottomNavBar(
     }
 }
 
-private fun tabDisplayLabel(tab: AppTab, appMode: AppMode, videoSubMode: VideoSubMode = VideoSubMode.CINEMA): String = when {
+private fun tabDisplayLabel(
+    tab: AppTab,
+    appMode: AppMode,
+    videoSubMode: VideoSubMode = VideoSubMode.CINEMA,
+    isAudiobookLib: Boolean = false
+): String = when {
+    appMode == AppMode.MUSIC && isAudiobookLib && tab == AppTab.DISCOVER -> "首页"
+    appMode == AppMode.MUSIC && isAudiobookLib && tab == AppTab.PODCASTS -> "播客"
+    appMode == AppMode.MUSIC && isAudiobookLib && tab == AppTab.MUSIC_LIBRARY -> "有声书"
     appMode == AppMode.MUSIC && tab == AppTab.DISCOVER -> "发现"
+    appMode == AppMode.MUSIC && tab == AppTab.PODCASTS -> "播客"
     appMode == AppMode.MUSIC && tab == AppTab.MUSIC_LIBRARY -> "媒体库"
     appMode == AppMode.MUSIC && tab == AppTab.QUEUE -> "播放列表"
     appMode == AppMode.VIDEO && videoSubMode == VideoSubMode.CINEMA && tab == AppTab.DISCOVER -> "视频"
@@ -2503,8 +2763,17 @@ private fun tabDisplayLabel(tab: AppTab, appMode: AppMode, videoSubMode: VideoSu
     else -> tab.label
 }
 
-private fun tabDisplayIcon(tab: AppTab, appMode: AppMode, videoSubMode: VideoSubMode = VideoSubMode.CINEMA): ImageVector = when {
+private fun tabDisplayIcon(
+    tab: AppTab,
+    appMode: AppMode,
+    videoSubMode: VideoSubMode = VideoSubMode.CINEMA,
+    isAudiobookLib: Boolean = false
+): ImageVector = when {
+    appMode == AppMode.MUSIC && isAudiobookLib && tab == AppTab.DISCOVER -> Icons.Default.Home
+    appMode == AppMode.MUSIC && isAudiobookLib && tab == AppTab.PODCASTS -> Icons.Default.Podcasts
+    appMode == AppMode.MUSIC && isAudiobookLib && tab == AppTab.MUSIC_LIBRARY -> Icons.AutoMirrored.Filled.MenuBook
     appMode == AppMode.MUSIC && tab == AppTab.DISCOVER -> Icons.Default.Explore
+    tab == AppTab.PODCASTS -> Icons.Default.Podcasts
     appMode == AppMode.VIDEO && videoSubMode == VideoSubMode.CINEMA && tab == AppTab.DISCOVER -> Icons.Default.VideoLibrary
     tab == AppTab.MUSIC_LIBRARY -> Icons.Default.LibraryMusic
     tab == AppTab.DISCOVER -> Icons.Default.MusicNote

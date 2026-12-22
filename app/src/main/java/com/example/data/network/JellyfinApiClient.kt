@@ -921,7 +921,7 @@ class JellyfinApiClient {
                 "Recursive=true",
                 "SortBy=Random",
                 "EnableUserData=true",
-                "Fields=RunTimeTicks,AlbumId,Artists,Container,HasLyrics,UserData,Overview",
+                "Fields=RunTimeTicks,AlbumId,Artists,Container,HasLyrics,UserData,Overview,Genres,Tags",
                 "Limit=$limit"
             )
             if (!parentId.isNullOrBlank()) {
@@ -953,7 +953,7 @@ class JellyfinApiClient {
                 val resumeParams = mutableListOf(
                     "MediaTypes=Audio",
                     "EnableUserData=true",
-                    "Fields=RunTimeTicks,AlbumId,Artists,Container,HasLyrics,UserData,Overview",
+                    "Fields=RunTimeTicks,AlbumId,Artists,Container,HasLyrics,UserData,Overview,Genres,Tags",
                     "Limit=$limit"
                 )
                 if (!parentId.isNullOrBlank()) resumeParams.add("ParentId=${URLEncoder.encode(parentId, "UTF-8")}")
@@ -975,7 +975,7 @@ class JellyfinApiClient {
                 "SortBy=DatePlayed",
                 "SortOrder=Descending",
                 "EnableUserData=true",
-                "Fields=RunTimeTicks,AlbumId,Artists,Container,HasLyrics,UserData,Overview",
+                "Fields=RunTimeTicks,AlbumId,Artists,Container,HasLyrics,UserData,Overview,Genres,Tags",
                 "Limit=$limit"
             )
             if (!parentId.isNullOrBlank()) recentParams.add("ParentId=${URLEncoder.encode(parentId, "UTF-8")}")
@@ -1007,7 +1007,7 @@ class JellyfinApiClient {
             val base = normalizeBaseUrl(resolved.serverUrl)
             val params = mutableListOf(
                 "IncludeItemTypes=MusicAlbum,AudioBook",
-                "Fields=PrimaryImageAspectRatio,ChildCount,Overview",
+                "Fields=PrimaryImageAspectRatio,ChildCount,Overview,Genres,Tags",
                 "Limit=$limit"
             )
             if (!parentId.isNullOrBlank()) params.add("ParentId=${URLEncoder.encode(parentId, "UTF-8")}")
@@ -1468,7 +1468,7 @@ class JellyfinApiClient {
                     "Recursive=$recursive",
                     "SortBy=DateCreated,SortName",
                     "SortOrder=Descending",
-                    "Fields=PrimaryImageAspectRatio,ChildCount,Overview",
+                    "Fields=PrimaryImageAspectRatio,ChildCount,Overview,Genres,Tags",
                     "StartIndex=$safeStart",
                     "Limit=$limit"
                 )
@@ -1523,7 +1523,8 @@ class JellyfinApiClient {
         searchTerm: String? = null,
         startIndex: Int = 0,
         limit: Int = 150,
-        sortOrder: String = "Ascending"
+        sortOrder: String = "Ascending",
+        sortBy: String? = null
     ): Result<JellyfinPage<JellyfinTrack>> = withContext(Dispatchers.IO) {
         runCatching {
             val resolved = ensureResolved(config)
@@ -1536,7 +1537,7 @@ class JellyfinApiClient {
                 "IncludeItemTypes=Audio,AudioBook",
                 "Recursive=true",
                 "EnableUserData=true",
-                "Fields=RunTimeTicks,AlbumId,ParentId,Artists,Container,HasLyrics,UserData,Overview",
+                "Fields=RunTimeTicks,AlbumId,ParentId,Artists,Container,HasLyrics,UserData,Overview,Genres,Tags",
                 "StartIndex=$safeStart",
                 "Limit=$limit",
                 "SortOrder=$safeOrder"
@@ -1552,11 +1553,12 @@ class JellyfinApiClient {
             if (!artistId.isNullOrBlank()) {
                 params.add("ArtistIds=${URLEncoder.encode(artistId, "UTF-8")}")
             }
-            if (!albumId.isNullOrBlank()) {
-                params.add("SortBy=ParentIndexNumber,IndexNumber,SortName")
+            val effectiveSortBy = sortBy?.trim()?.takeIf { it.isNotEmpty() } ?: if (!albumId.isNullOrBlank()) {
+                "ParentIndexNumber,IndexNumber,SortName"
             } else {
-                params.add("SortBy=SortName")
+                "SortName"
             }
+            params.add("SortBy=${URLEncoder.encode(effectiveSortBy, "UTF-8")}")
             if (cleanTerm != null) {
                 params.add("SearchTerm=${URLEncoder.encode(cleanTerm, "UTF-8")}")
             }
@@ -1906,6 +1908,16 @@ class JellyfinApiClient {
         }.getOrDefault(emptyList())
     }
 
+    private fun parseStringArrayField(obj: JSONObject, key: String): List<String> {
+        val arr = obj.optJSONArray(key) ?: return emptyList()
+        return buildList {
+            for (i in 0 until arr.length()) {
+                val value = arr.optString(i).trim()
+                if (value.isNotEmpty()) add(value)
+            }
+        }
+    }
+
     private fun parseAlbumArray(items: JSONArray, base: String, token: String): List<JellyfinAlbum> = buildList {
         for (i in 0 until items.length()) {
             val obj = items.optJSONObject(i) ?: continue
@@ -1917,6 +1929,8 @@ class JellyfinApiClient {
             }.ifBlank { "未知艺术家" }
             val year = obj.optInt("ProductionYear", 0).takeIf { it > 0 }
             val hasImg = obj.optJSONObject("ImageTags")?.has("Primary") == true
+            val genres = parseStringArrayField(obj, "Genres")
+            val tags = parseStringArrayField(obj, "Tags")
             add(
                 JellyfinAlbum(
                     id = id,
@@ -1926,7 +1940,9 @@ class JellyfinApiClient {
                     imageUrl = if (hasImg) buildImageUrl(base, id, token) else null,
                     songCount = obj.optInt("ChildCount", 0),
                     itemType = obj.optString("Type", "MusicAlbum"),
-                    overview = obj.optString("Overview", "").trim()
+                    overview = obj.optString("Overview", "").trim(),
+                    genres = genres,
+                    tags = tags
                 )
             )
         }
@@ -1970,6 +1986,8 @@ class JellyfinApiClient {
                 val itemType = obj.optString("Type", "Audio")
                 val indexNumber = obj.optInt("IndexNumber", -1).takeIf { it > 0 }
                 val parentIndexNumber = obj.optInt("ParentIndexNumber", -1).takeIf { it > 0 }
+                val genres = parseStringArrayField(obj, "Genres")
+                val tags = parseStringArrayField(obj, "Tags")
 
                 add(
                     JellyfinTrack(
@@ -1991,7 +2009,9 @@ class JellyfinApiClient {
                         overview = obj.optString("Overview", "").trim(),
                         playlistItemId = obj.optString("PlaylistItemId").takeIf { it.isNotBlank() },
                         indexNumber = indexNumber,
-                        parentIndexNumber = parentIndexNumber
+                        parentIndexNumber = parentIndexNumber,
+                        genres = genres,
+                        tags = tags
                     )
                 )
             }
