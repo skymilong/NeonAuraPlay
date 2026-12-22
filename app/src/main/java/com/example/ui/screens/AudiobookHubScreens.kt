@@ -124,17 +124,6 @@ fun AudiobookHomeScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        if (musicState.isOfflineFallback) {
-            item(key = "audiobook_home_offline") {
-                OfflineCachedTracksSection(
-                    musicCacheState = musicCacheState,
-                    currentTrackId = musicState.currentTrack?.id,
-                    onPlayTrack = onPlayOfflineCachedTrack,
-                    onPlayAll = onPlayAllOfflineCached
-                )
-            }
-        }
-
         // 1. Continue Listening
         if (continueTracks.isNotEmpty()) {
             item(key = "audiobook_continue_section") {

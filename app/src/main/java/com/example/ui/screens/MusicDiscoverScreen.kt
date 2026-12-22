@@ -214,18 +214,6 @@ fun MusicDiscoverScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        // Offline Mode: dedicated playable cached tracks card (only shown when server is unreachable)
-        if (musicState.isOfflineFallback) {
-            item(key = "offline_cached_tracks") {
-                OfflineCachedTracksSection(
-                    musicCacheState = musicCacheState,
-                    currentTrackId = musicState.currentTrack?.id,
-                    onPlayTrack = onPlayOfflineCachedTrack,
-                    onPlayAll = onPlayAllOfflineCached
-                )
-            }
-        }
-
         // 1. NetEase-Style Quick Feature Cards: 每日推荐 + 私人漫游 + 我喜欢
         item(key = "hero_cards") {
             Row(

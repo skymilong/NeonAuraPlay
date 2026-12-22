@@ -137,6 +137,15 @@ object AppVersionCatalog {
     fun buildHistory(currentVersionName: String = BuildConfig.VERSION_NAME): List<AppReleaseEntry> = listOf(
         AppReleaseEntry(
             versionName = "v$currentVersionName",
+            title = "榜单详情沉浸式改版、歌手页样式修复与首页精简去冗余",
+            highlights = listOf(
+                "【新特性】热门榜单详情页同步升级为毛玻璃封面背景 + 黑胶露边封套 + 曲库收录进度条 + 悬浮胶囊功能栏（播放全部 / 仅看已入库 / 存歌单）与无边框圆角榜单列表，并隐藏外层重复顶栏",
+                "【优化】移除音乐发现页与有声书首页顶部的「本地已缓存 · 离线可播」卡片，首屏更清爽简洁（缓存查看与清理仍完整保留在设置页）",
+                "【修复】修复歌手主页「最新专辑」横条被下方圆角浮起「音乐 / 专辑」栏遮挡裁切的样式问题，并优化专辑/有声书/榜单悬浮胶囊栏的居中对齐间距"
+            )
+        ),
+        AppReleaseEntry(
+            versionName = "v1.0.16",
             title = "沉浸式歌手与专辑/有声书详情页、播放页直达歌手主页及歌词防误触",
             highlights = listOf(
                 "【新特性】重构歌手主页为全宽写真头图 + 居中操作按钮 + 最新专辑入口 + 圆角浮起「音乐 / 专辑」分栏列表",

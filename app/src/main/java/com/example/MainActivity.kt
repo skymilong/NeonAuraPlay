@@ -1403,7 +1403,7 @@ private fun NeonKtvAppContent(
                                         isAiOpen -> AiTopHeaderBar(
                                             onBack = { viewModel.selectTab(lastPrimaryTab) }
                                         )
-                                        !isAudiobookDetailOpen && !isMusicCollectionDetailOpen -> PlanBCompactTopBar(
+                                        !isAudiobookDetailOpen && !isMusicCollectionDetailOpen && !isChartSubPageOpen -> PlanBCompactTopBar(
                                             brandTitle = brandTitle,
                                             appMode = appMode,
                                             videoSubMode = videoSubMode,

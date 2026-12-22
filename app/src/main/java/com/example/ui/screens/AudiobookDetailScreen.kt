@@ -298,7 +298,7 @@ fun AudiobookDetailScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(bottom = 44.dp)
+                                .padding(bottom = 60.dp)
                         ) {
                             // Top Hero Nav Bar
                             Row(
@@ -443,22 +443,22 @@ fun AudiobookDetailScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(22.dp)
+                                .height(24.dp)
                                 .align(Alignment.BottomCenter)
                                 .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                                 .background(tokens.background)
                         )
                     }
 
-                    Spacer(Modifier.height(28.dp))
+                    Spacer(Modifier.height(14.dp))
                 }
 
-                // Floating Pill Action Bar straddling the hero/sheet seam
+                // Floating Pill Action Bar straddling the hero/sheet seam symmetrically
                 FloatingHeroActionPill(
                     actions = floatingActions,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .offset(y = (-6).dp)
+                        .padding(bottom = 14.dp)
                 )
             }
         }

@@ -1,8 +1,8 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,24 +17,21 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.Leaderboard
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -59,20 +56,21 @@ import com.example.data.model.MediaFileParser
 import com.example.data.model.MusicChartTrack
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldReady
+import com.example.ui.theme.ErrorCrimson
 import com.example.ui.theme.KtvTheme
 
-private val RankGold = Color(0xFFFFC107)
-private val RankSilver = Color(0xFFB0BEC5)
+private val RankGold = Color(0xFFFFB300)
+private val RankSilver = Color(0xFF90A4AE)
 private val RankBronze = Color(0xFFD48B57)
 private val ReviewAmber = Color(0xFFFFB74D)
 
 /**
  * Chart Detail Screen for music-bridge charts.
- * Reuses NeonAuraPlay's unified card/surface language and supports:
- * - Instant lossless playback for pre-matched Jellyfin items
- * - Proxy preview streaming fallback when streamUrl is available
- * - One-tap track import request + live queue/download progress badges
- * - Filter toggle ("仅看已入库") & one-tap "同步为歌单"
+ * Unified immersive visual language matching Album & Audiobook detail pages:
+ * - Full-bleed blurred artwork backdrop + vinyl-peek sleeve cover
+ * - Top overlay navigation bar with Import Progress pill & Refresh button
+ * - Floating action pill straddling the hero/sheet seam (播放全部 | 仅看已入库 | 存歌单)
+ * - Rising rounded sheet with circular play-all header and clean borderless ranked rows
  */
 @Composable
 fun ChartDetailScreen(
@@ -103,339 +101,408 @@ fun ChartDetailScreen(
     val matchedCount = detail.effectiveMatchedCount
     val matchRatio = if (totalCount > 0) (matchedCount.toFloat() / totalCount.toFloat()).coerceIn(0f, 1f) else 0f
 
-    Column(
+    val floatingActions = buildList {
+        add(
+            HeroFloatingPillAction(
+                icon = Icons.Default.PlayArrow,
+                label = if (chartHubState.onlyMatchedFilter) "无损连播" else "播放全部",
+                highlighted = true,
+                enabled = displayedTracks.isNotEmpty(),
+                testTag = "chart_play_all_btn",
+                onClick = onPlayAll
+            )
+        )
+        add(
+            HeroFloatingPillAction(
+                icon = Icons.Default.FilterList,
+                label = if (chartHubState.onlyMatchedFilter) "已看入库" else "仅看已入库",
+                highlighted = chartHubState.onlyMatchedFilter,
+                testTag = "chart_only_matched_chip",
+                onClick = onToggleOnlyMatched
+            )
+        )
+        if (jellyfinConfigured) {
+            add(
+                HeroFloatingPillAction(
+                    icon = Icons.AutoMirrored.Filled.PlaylistAdd,
+                    label = "存歌单",
+                    enabled = matchedCount > 0 && !chartHubState.isSyncingPlaylist,
+                    loading = chartHubState.isSyncingPlaylist,
+                    testTag = "chart_sync_playlist_btn",
+                    onClick = onSyncPlaylist
+                )
+            )
+        }
+    }
+
+    LazyColumn(
         modifier = modifier
             .fillMaxSize()
-            .testTag("chart_detail_screen")
+            .background(tokens.background)
+            .testTag("chart_detail_screen"),
+        contentPadding = PaddingValues(bottom = 28.dp)
     ) {
-        // Top navigation bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.testTag("chart_detail_back_btn")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "返回发现页",
-                    tint = tokens.textPrimary
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = detail.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = tokens.textPrimary,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                val subtitle = listOfNotNull(
-                    detail.source.takeIf { it.isNotBlank() },
-                    detail.updatedAt.takeIf { it.isNotBlank() }?.let { "更新 $it" }
-                ).joinToString(" · ")
-                if (subtitle.isNotBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = tokens.textSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+        // 1. Immersive Blurred Cover Hero + Vinyl-Peek Cover + Floating Action Pill
+        item(key = "chart_immersive_hero") {
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        ImmersiveBlurredHeroBackdrop(
+                            imageUrl = detail.coverUrl,
+                            modifier = Modifier.matchParentSize()
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 60.dp)
+                        ) {
+                            // Top Hero Overlay Nav Bar
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = onBack,
+                                        modifier = Modifier.testTag("chart_detail_back_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                            contentDescription = "返回发现页",
+                                            tint = Color.White
+                                        )
+                                    }
+                                    Text(
+                                        text = "榜单",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Surface(
+                                        onClick = onOpenImportTasks,
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = Color.White.copy(alpha = 0.16f),
+                                        border = BorderStroke(0.8.dp, Color.White.copy(alpha = 0.24f)),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("chart_detail_import_progress_btn")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.CloudDownload,
+                                                contentDescription = "补全进度",
+                                                tint = if (chartHubState.activeImportCount > 0) ElectricCyan else Color.White,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Text(
+                                                text = if (chartHubState.activeImportCount > 0) {
+                                                    "进度 (${chartHubState.activeImportCount})"
+                                                } else {
+                                                    "补全进度"
+                                                },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (chartHubState.activeImportCount > 0) ElectricCyan else Color.White,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
+                                    }
+
+                                    IconButton(
+                                        onClick = onRefresh,
+                                        enabled = !chartHubState.isLoadingDetail,
+                                        modifier = Modifier.testTag("chart_detail_refresh_btn")
+                                    ) {
+                                        if (chartHubState.isLoadingDetail) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(18.dp),
+                                                strokeWidth = 2.dp,
+                                                color = Color.White
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Default.Refresh,
+                                                contentDescription = "刷新榜单",
+                                                tint = Color.White
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Vinyl-Peek Cover + Right Metadata Block
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                VinylPeekCoverArtwork(
+                                    imageUrl = detail.coverUrl,
+                                    fallbackIcon = Icons.Default.Leaderboard,
+                                    sizeDp = 112
+                                )
+
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                    ) {
+                                        if (detail.source.isNotBlank()) {
+                                            Text(
+                                                text = detail.source,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White,
+                                                fontWeight = FontWeight.SemiBold,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(Color.White.copy(alpha = 0.20f))
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Text(
+                                            text = "共 $totalCount 首",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White.copy(alpha = 0.78f)
+                                        )
+                                    }
+
+                                    Text(
+                                        text = detail.name,
+                                        style = MaterialTheme.typography.titleLarge,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+
+                                    if (detail.updatedAt.isNotBlank()) {
+                                        Text(
+                                            text = "更新 ${detail.updatedAt}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White.copy(alpha = 0.70f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = "曲库已收录 $matchedCount / $totalCount 首",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = Color(0xFF7CF4B8),
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            Text(
+                                                text = "${(matchRatio * 100).toInt()}%",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White.copy(alpha = 0.80f)
+                                            )
+                                        }
+                                        LinearProgressIndicator(
+                                            progress = { matchRatio },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(4.dp)
+                                                .clip(RoundedCornerShape(999.dp)),
+                                            color = Color(0xFF5EE8A2),
+                                            trackColor = Color.White.copy(alpha = 0.22f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // Rising rounded sheet cap at the bottom of the hero
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(24.dp)
+                                .align(Alignment.BottomCenter)
+                                .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                                .background(tokens.background)
+                        )
+                    }
+
+                    // Spacer below seam so floating pill straddles 50/50 cleanly
+                    Spacer(Modifier.height(14.dp))
                 }
-            }
-            OutlinedButton(
-                onClick = onOpenImportTasks,
-                shape = RoundedCornerShape(999.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.testTag("chart_detail_import_progress_btn")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.CloudDownload,
-                    contentDescription = "补全进度",
-                    tint = if (chartHubState.activeImportCount > 0) ElectricCyan else tokens.textSecondary,
-                    modifier = Modifier.size(15.dp)
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = if (chartHubState.activeImportCount > 0) {
-                        "进度 (${chartHubState.activeImportCount})"
-                    } else {
-                        "补全进度"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (chartHubState.activeImportCount > 0) ElectricCyan else tokens.textPrimary
+
+                // Floating Pill Action Bar straddling the hero/sheet seam symmetrically
+                FloatingHeroActionPill(
+                    actions = floatingActions,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 14.dp)
                 )
             }
-            IconButton(
-                onClick = onRefresh,
-                enabled = !chartHubState.isLoadingDetail,
-                modifier = Modifier.testTag("chart_detail_refresh_btn")
-            ) {
-                if (chartHubState.isLoadingDetail) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = tokens.accent
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "刷新榜单",
-                        tint = tokens.textSecondary
+        }
+
+        // 2. Play All Header inside the rising sheet
+        if (displayedTracks.isNotEmpty()) {
+            item(key = "chart_play_all_header") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onPlayAll)
+                        .padding(horizontal = 18.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(tokens.accent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = tokens.onAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.weight(1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (chartHubState.onlyMatchedFilter) "无损连播" else "播放全部",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = tokens.textPrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "(${displayedTracks.size})",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = tokens.textSecondary
+                        )
+                    }
+                    Text(
+                        text = if (chartHubState.onlyMatchedFilter) "仅已入库" else "已收录 $matchedCount 首",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = tokens.textMuted
                     )
                 }
             }
         }
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // Hero Chart Summary Card
-            item(key = "chart_hero_card") {
-                Column(
+        // 3. Loading / Error / Empty / Ranked Track List
+        if (chartHubState.isLoadingDetail && detail.tracks.isEmpty()) {
+            item(key = "chart_loading") {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(tokens.cardCorner))
-                        .background(tokens.surface)
-                        .border(tokens.borderWidth, tokens.border, RoundedCornerShape(tokens.cardCorner))
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(vertical = 48.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        AlbumArtThumb(imageUrl = detail.coverUrl, sizeDp = 92, cornerDp = 14)
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                if (detail.source.isNotBlank()) {
-                                    Text(
-                                        text = detail.source,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = tokens.accent,
-                                        fontWeight = FontWeight.SemiBold,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(tokens.accentSoft)
-                                            .padding(horizontal = 7.dp, vertical = 2.dp)
-                                    )
-                                }
-                                Text(
-                                    text = "共 $totalCount 首",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.textSecondary
-                                )
-                            }
-
-                            Text(
-                                text = detail.name,
-                                style = MaterialTheme.typography.titleLarge,
-                                color = tokens.textPrimary,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "曲库已收录 $matchedCount / $totalCount 首",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = EmeraldReady,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    text = "${(matchRatio * 100).toInt()}%",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.textSecondary
-                                )
-                            }
-                            LinearProgressIndicator(
-                                progress = { matchRatio },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(5.dp)
-                                    .clip(RoundedCornerShape(999.dp)),
-                                color = EmeraldReady,
-                                trackColor = tokens.surfaceElevated
-                            )
-                        }
-                    }
-
-                    // Action controls row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Button(
-                            onClick = onPlayAll,
-                            enabled = displayedTracks.isNotEmpty(),
-                            shape = RoundedCornerShape(999.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = tokens.accent,
-                                contentColor = tokens.onAccent
-                            ),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                            modifier = Modifier.testTag("chart_play_all_btn")
-                        ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = if (chartHubState.onlyMatchedFilter) "无损连播" else "播放全部",
-                                style = MaterialTheme.typography.labelLarge
-                            )
-                        }
-
-                        FilterChip(
-                            selected = chartHubState.onlyMatchedFilter,
-                            onClick = onToggleOnlyMatched,
-                            label = {
-                                Text(
-                                    text = "仅看已入库",
-                                    style = MaterialTheme.typography.labelMedium
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.FilterList,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            modifier = Modifier.testTag("chart_only_matched_chip")
-                        )
-
-                        Spacer(Modifier.weight(1f))
-
-                        if (jellyfinConfigured) {
-                            OutlinedButton(
-                                onClick = onSyncPlaylist,
-                                enabled = matchedCount > 0 && !chartHubState.isSyncingPlaylist,
-                                shape = RoundedCornerShape(999.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                                modifier = Modifier.testTag("chart_sync_playlist_btn")
-                            ) {
-                                if (chartHubState.isSyncingPlaylist) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(14.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.AutoMirrored.Filled.PlaylistAdd,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                                Spacer(Modifier.width(4.dp))
-                                Text("存歌单", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Loading / Error / Empty states
-            if (chartHubState.isLoadingDetail && detail.tracks.isEmpty()) {
-                item(key = "chart_loading") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 40.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            CircularProgressIndicator(color = tokens.accent)
-                            Text("正在加载榜单曲目与匹配状态...", style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
-                        }
-                    }
-                }
-            } else if (!chartHubState.detailError.isNullOrBlank() && detail.tracks.isEmpty()) {
-                item(key = "chart_error") {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(tokens.cardCorner))
-                            .background(tokens.surface)
-                            .border(tokens.borderWidth, tokens.border, RoundedCornerShape(tokens.cardCorner))
-                            .padding(20.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(Icons.Default.ErrorOutline, contentDescription = null, tint = tokens.accent, modifier = Modifier.size(28.dp))
+                        CircularProgressIndicator(color = tokens.accent)
                         Text(
-                            text = chartHubState.detailError,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = tokens.textPrimary
-                        )
-                        OutlinedButton(onClick = onRefresh, shape = RoundedCornerShape(999.dp)) {
-                            Text("重试加载")
-                        }
-                    }
-                }
-            } else if (displayedTracks.isEmpty()) {
-                item(key = "chart_empty") {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(tokens.cardCorner))
-                            .background(tokens.surface)
-                            .border(tokens.borderWidth, tokens.border, RoundedCornerShape(tokens.cardCorner))
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = if (chartHubState.onlyMatchedFilter) {
-                                "当前榜单暂无已入库曲目，关闭筛选后可试听或一键补全"
-                            } else {
-                                "该榜单暂无曲目"
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "正在加载榜单曲目与匹配状态...",
+                            style = MaterialTheme.typography.bodySmall,
                             color = tokens.textSecondary
                         )
                     }
                 }
-            } else {
-                // Track List Container
-                items(
-                    items = displayedTracks,
-                    key = { "chart_track_${it.uniqueKey}" }
-                ) { track ->
-                    val isPlaying = currentPlayingTrackId != null && (
-                        currentPlayingTrackId == track.jellyfinItemId ||
-                            currentPlayingTrackId == "chart_preview:${track.uniqueKey}"
-                        )
-                    ChartTrackRowItem(
-                        track = track,
-                        isPlaying = isPlaying,
-                        onPlay = { onPlayTrack(track) },
-                        onRequestImport = { onRequestImport(track) }
+            }
+        } else if (!chartHubState.detailError.isNullOrBlank() && detail.tracks.isEmpty()) {
+            item(key = "chart_error") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ErrorOutline,
+                        contentDescription = null,
+                        tint = tokens.accent,
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Text(
+                        text = chartHubState.detailError,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.textPrimary
+                    )
+                    OutlinedButton(onClick = onRefresh, shape = RoundedCornerShape(999.dp)) {
+                        Text("重试加载")
+                    }
+                }
+            }
+        } else if (displayedTracks.isEmpty()) {
+            item(key = "chart_empty") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 40.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (chartHubState.onlyMatchedFilter) {
+                            "当前榜单暂无已入库曲目，关闭筛选后可试听或一键补全"
+                        } else {
+                            "该榜单暂无曲目"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.textSecondary
                     )
                 }
             }
-
-            item { Spacer(Modifier.height(18.dp)) }
+        } else {
+            itemsIndexed(
+                items = displayedTracks,
+                key = { _, it -> "chart_track_${it.uniqueKey}" }
+            ) { index, track ->
+                val isPlaying = currentPlayingTrackId != null && (
+                    currentPlayingTrackId == track.jellyfinItemId ||
+                        currentPlayingTrackId == "chart_preview:${track.uniqueKey}"
+                    )
+                ChartTrackRowItem(
+                    track = track,
+                    isPlaying = isPlaying,
+                    onPlay = { onPlayTrack(track) },
+                    onRequestImport = { onRequestImport(track) }
+                )
+                if (index < displayedTracks.lastIndex) {
+                    HorizontalDivider(
+                        color = tokens.border.copy(alpha = 0.42f),
+                        thickness = 0.5.dp,
+                        modifier = Modifier.padding(start = 56.dp, end = 16.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -459,22 +526,16 @@ private fun ChartTrackRowItem(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(if (isPlaying) tokens.accentSoft.copy(alpha = 0.45f) else tokens.surface)
-            .border(
-                width = if (isPlaying) 1.dp else tokens.borderWidth,
-                color = if (isPlaying) tokens.accent.copy(alpha = 0.6f) else tokens.border,
-                shape = RoundedCornerShape(14.dp)
-            )
+            .background(if (isPlaying) tokens.accentSoft.copy(alpha = 0.35f) else Color.Transparent)
             .clickable(onClick = onPlay)
-            .padding(horizontal = 10.dp, vertical = 9.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
             .testTag("chart_track_row_${track.rank}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Rank number
+        // Rank number or playing indicator
         Box(
-            modifier = Modifier.width(26.dp),
+            modifier = Modifier.width(28.dp),
             contentAlignment = Alignment.Center
         ) {
             if (isPlaying) {
@@ -489,15 +550,15 @@ private fun ChartTrackRowItem(
                     text = track.rank.toString(),
                     style = MaterialTheme.typography.titleSmall,
                     color = rankColor,
-                    fontWeight = if (track.rank <= 3) FontWeight.ExtraBold else FontWeight.SemiBold
+                    fontWeight = if (track.rank <= 3) FontWeight.ExtraBold else FontWeight.Medium
                 )
             }
         }
 
         // Cover art
-        AlbumArtThumb(imageUrl = track.coverUrl, sizeDp = 44, cornerDp = 8)
+        AlbumArtThumb(imageUrl = track.coverUrl, sizeDp = 46, cornerDp = 9)
 
-        // Track title + artist + quality badge
+        // Track title + quality badge + artist/album subtitle
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -603,7 +664,7 @@ private fun ChartTrackRowItem(
                 Surface(
                     onClick = onRequestImport,
                     shape = RoundedCornerShape(999.dp),
-                    color = com.example.ui.theme.ErrorCrimson.copy(alpha = 0.16f),
+                    color = ErrorCrimson.copy(alpha = 0.16f),
                     modifier = Modifier
                         .minimumInteractiveComponentSize()
                         .testTag("chart_track_retry_${track.rank}")
@@ -611,7 +672,7 @@ private fun ChartTrackRowItem(
                     Text(
                         text = "重试补全",
                         style = MaterialTheme.typography.labelSmall,
-                        color = com.example.ui.theme.ErrorCrimson,
+                        color = ErrorCrimson,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )

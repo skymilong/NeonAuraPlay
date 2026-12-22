@@ -98,6 +98,7 @@ internal data class HeroFloatingPillAction(
     val icon: ImageVector,
     val label: String,
     val highlighted: Boolean = false,
+    val enabled: Boolean = true,
     val loading: Boolean = false,
     val testTag: String? = null,
     val onClick: () -> Unit
@@ -259,12 +260,18 @@ internal fun FloatingHeroActionPill(
             verticalAlignment = Alignment.CenterVertically
         ) {
             actions.forEachIndexed { idx, action ->
+                val isInteractive = action.enabled && !action.loading
+                val contentTint = when {
+                    !action.enabled -> tokens.textMuted
+                    action.highlighted -> tokens.accent
+                    else -> tokens.textPrimary
+                }
                 Row(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .clickable(enabled = !action.loading, onClick = action.onClick)
+                        .clickable(enabled = isInteractive, onClick = action.onClick)
                         .padding(horizontal = 6.dp, vertical = 10.dp)
                         .then(if (action.testTag != null) Modifier.testTag(action.testTag) else Modifier),
                     horizontalArrangement = Arrangement.Center,
@@ -280,7 +287,7 @@ internal fun FloatingHeroActionPill(
                         Icon(
                             imageVector = action.icon,
                             contentDescription = action.label,
-                            tint = if (action.highlighted) tokens.accent else tokens.textPrimary,
+                            tint = contentTint,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -288,8 +295,8 @@ internal fun FloatingHeroActionPill(
                     Text(
                         text = action.label,
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (action.highlighted) tokens.accent else tokens.textPrimary,
-                        fontWeight = if (action.highlighted) FontWeight.Bold else FontWeight.Medium,
+                        color = contentTint,
+                        fontWeight = if (action.highlighted && action.enabled) FontWeight.Bold else FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -436,11 +443,10 @@ internal fun MediaCollectionDetailView(
                     musicState.selectedArtistAlbums.sortedByDescending { it.year ?: 0 }.firstOrNull()
                 }
                 Box(modifier = Modifier.fillMaxWidth()) {
-                    // Full-bleed artist portrait photo + layered scrim
+                    // Full-bleed artist portrait photo + atmospheric scrim naturally sized to foreground
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(if (latestAlbum != null) 340.dp else 284.dp)
+                            .matchParentSize()
                             .background(
                                 Brush.verticalGradient(
                                     colors = listOf(Color(0xFF473E37), Color(0xFF231F1C))
@@ -464,7 +470,6 @@ internal fun MediaCollectionDetailView(
                                     .size(96.dp)
                             )
                         }
-                        // Top + bottom atmospheric scrim ensuring white text pops on any photo
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -472,18 +477,20 @@ internal fun MediaCollectionDetailView(
                                     Brush.verticalGradient(
                                         0.0f to Color(0x6612100E),
                                         0.28f to Color(0x2E12100E),
-                                        0.62f to Color(0x99161310),
-                                        1.0f to Color(0xE0181411)
+                                        0.62f to Color(0x9E161310),
+                                        1.0f to Color(0xE8181411)
                                     )
                                 )
                         )
+                    }
 
+                    // Foreground column — guarantees zero overlap between latestAlbum card and rising sheet
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         // Top overlay bar: Back & Search
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .align(Alignment.TopCenter)
-                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                                .padding(horizontal = 6.dp, vertical = 4.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -514,13 +521,14 @@ internal fun MediaCollectionDetailView(
                             }
                         }
 
+                        // Portrait breathing space so the artist's face shows cleanly above identity text
+                        Spacer(Modifier.height(92.dp))
+
                         // Centered Artist Identity + Dual CTAs + Latest Album strip
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .align(Alignment.BottomCenter)
-                                .padding(horizontal = 20.dp)
-                                .padding(bottom = 34.dp),
+                                .padding(horizontal = 20.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
@@ -543,7 +551,7 @@ internal fun MediaCollectionDetailView(
                                 Text(
                                     text = statsLabel,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.82f)
+                                    color = Color.White.copy(alpha = 0.84f)
                                 )
                                 if (overview.isNotBlank()) {
                                     Row(
@@ -634,17 +642,17 @@ internal fun MediaCollectionDetailView(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(Color.White.copy(alpha = 0.14f))
+                                        .background(Color.White.copy(alpha = 0.16f))
                                         .clickable { onSelectAlbum(latestAlbum) }
                                         .padding(horizontal = 10.dp, vertical = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    AlbumArtThumb(imageUrl = latestAlbum.imageUrl, sizeDp = 30, cornerDp = 6)
+                                    AlbumArtThumb(imageUrl = latestAlbum.imageUrl, sizeDp = 32, cornerDp = 7)
                                     Text(
                                         text = "最新专辑 · ${latestAlbum.name}",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = Color.White.copy(alpha = 0.92f),
+                                        color = Color.White.copy(alpha = 0.94f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
@@ -652,7 +660,7 @@ internal fun MediaCollectionDetailView(
                                     Box(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(999.dp))
-                                            .background(Color.White.copy(alpha = 0.18f))
+                                            .background(Color.White.copy(alpha = 0.20f))
                                             .padding(horizontal = 10.dp, vertical = 4.dp)
                                     ) {
                                         Text(
@@ -665,60 +673,60 @@ internal fun MediaCollectionDetailView(
                                 }
                             }
                         }
-                    }
 
-                    // Rising rounded sheet cap with underline tabs: 音乐 | 专辑
-                    Surface(
-                        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
-                        color = tokens.background,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .align(Alignment.BottomCenter)
-                    ) {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 20.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.spacedBy(28.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                ArtistDetailSubTab.entries.forEach { tab ->
-                                    val selected = artistSubTab == tab
-                                    val label = when (tab) {
-                                        ArtistDetailSubTab.MUSIC -> tab.label
-                                        ArtistDetailSubTab.ALBUMS -> if (musicState.selectedArtistAlbums.isNotEmpty()) {
-                                            "${tab.label} (${musicState.selectedArtistAlbums.size})"
-                                        } else {
-                                            tab.label
+                        Spacer(Modifier.height(18.dp))
+
+                        // Rising rounded sheet cap sits cleanly below the hero content
+                        Surface(
+                            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                            color = tokens.background,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(28.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    ArtistDetailSubTab.entries.forEach { tab ->
+                                        val selected = artistSubTab == tab
+                                        val label = when (tab) {
+                                            ArtistDetailSubTab.MUSIC -> tab.label
+                                            ArtistDetailSubTab.ALBUMS -> if (musicState.selectedArtistAlbums.isNotEmpty()) {
+                                                "${tab.label} (${musicState.selectedArtistAlbums.size})"
+                                            } else {
+                                                tab.label
+                                            }
+                                        }
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable { artistSubTab = tab }
+                                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                                .testTag("artist_subtab_${tab.name.lowercase()}")
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = if (selected) tokens.textPrimary else tokens.textSecondary,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            )
+                                            Spacer(Modifier.height(5.dp))
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(24.dp)
+                                                    .height(3.dp)
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(if (selected) tokens.accent else Color.Transparent)
+                                            )
                                         }
                                     }
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable { artistSubTab = tab }
-                                            .padding(horizontal = 6.dp, vertical = 4.dp)
-                                            .testTag("artist_subtab_${tab.name.lowercase()}")
-                                    ) {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = if (selected) tokens.textPrimary else tokens.textSecondary,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                        )
-                                        Spacer(Modifier.height(5.dp))
-                                        Box(
-                                            modifier = Modifier
-                                                .width(24.dp)
-                                                .height(3.dp)
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .background(if (selected) tokens.accent else Color.Transparent)
-                                        )
-                                    }
                                 }
+                                HorizontalDivider(color = tokens.border.copy(alpha = 0.55f), thickness = 0.5.dp)
                             }
-                            HorizontalDivider(color = tokens.border.copy(alpha = 0.55f), thickness = 0.5.dp)
                         }
                     }
                 }
@@ -778,7 +786,7 @@ internal fun MediaCollectionDetailView(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(bottom = 44.dp)
+                                    .padding(bottom = 60.dp)
                             ) {
                                 // Top Hero Nav Bar
                                 Row(
@@ -948,23 +956,23 @@ internal fun MediaCollectionDetailView(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(22.dp)
+                                    .height(24.dp)
                                     .align(Alignment.BottomCenter)
                                     .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                                     .background(tokens.background)
                             )
                         }
 
-                        // Spacer below seam to leave clean breathing room under the floating pill
-                        Spacer(Modifier.height(28.dp))
+                        // Spacer below seam so floating pill straddles 50/50 cleanly
+                        Spacer(Modifier.height(14.dp))
                     }
 
-                    // Floating Pill Action Bar straddling the hero/sheet seam
+                    // Floating Pill Action Bar straddling the hero/sheet seam symmetrically
                     FloatingHeroActionPill(
                         actions = floatingActions,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .offset(y = (-6).dp)
+                            .padding(bottom = 14.dp)
                     )
                 }
             }
