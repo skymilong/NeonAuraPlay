@@ -1,17 +1,37 @@
 import Foundation
 
-/// Client for the optional `music-bridge` Chart Service protocol:
+/// Thrown when the configured `music-bridge` service responds with 404/405/501 or
+/// non-JSON catch-all HTML on all external search endpoints.
+public struct ExternalSearchEndpointUnavailableError: LocalizedError, Equatable, Sendable {
+    public let message: String
+    public init(_ message: String) { self.message = message }
+    public var errorDescription: String? { message }
+}
+
+/// Client for the optional `music-bridge` extension service protocol:
 /// - Optional `Authorization: Bearer <token>`
-/// - `GET  /api/v1/charts[?refresh=1]` (fallback `/charts`)
-/// - `GET  /api/v1/charts/{id}[?refresh=1]` (fallback `/charts/{id}`)
-/// - `POST /api/v1/requests` (fallbacks `/api/v1/charts/requests`, `/requests`)
-/// - `GET  /api/v1/requests/{taskId}` (fallbacks `/api/v1/charts/requests/{taskId}`, `/requests/{taskId}`)
+/// - `GET    /api/v1/charts[?refresh=1]`
+/// - `GET    /api/v1/charts/{id}[?refresh=1]`
+/// - `GET    /api/v1/search?q={query}&limit={limit}`
+/// - `POST   /api/v1/requests`
+/// - `GET    /api/v1/requests/{taskId}`
+/// - `POST   /api/v1/requests/{taskId}/approve`
+/// - `POST   /api/v1/requests/{taskId}/resolve`
+/// - `POST   /api/v1/requests/{taskId}/cancel`
+/// - `POST   /api/v1/requests/{taskId}/retry`
+/// - `POST   /api/v1/subscriptions/{albumId}?user={user}`
+/// - `DELETE /api/v1/subscriptions/{albumId}?user={user}`
+/// - `GET    /api/v1/subscriptions?user={user}`
+/// - `GET    /api/v1/subscriptions/updates?user={user}&days=7&limit=30`
+/// - `POST   /api/v1/subscriptions/ack`
 public final class ChartBridgeClient: @unchecked Sendable {
     private let transport: HTTPTransport
 
     public init(transport: HTTPTransport = URLSessionTransport()) {
         self.transport = transport
     }
+
+    // MARK: - Charts
 
     public func fetchCharts(config: ChartBridgeConfig, forceRefresh: Bool = false) async throws -> [MusicChartSummary] {
         let base = try Self.normalizeBaseUrl(config.baseUrl)
@@ -41,6 +61,8 @@ public final class ChartBridgeClient: @unchecked Sendable {
         )
         return try Self.parseChartDetailJson(data, baseUrl: base, fallbackId: chartId)
     }
+
+    // MARK: - Import Tasks & Review Lifecycle (v1.0.9 / v1.0.12)
 
     public func requestTrackImport(
         config: ChartBridgeConfig,
@@ -87,6 +109,300 @@ public final class ChartBridgeClient: @unchecked Sendable {
             actionLabel: "查询补全进度"
         )
         return try Self.parseImportPollJson(data, fallbackTaskId: taskId)
+    }
+
+    /// Approves a metadata review task (`POST /api/v1/requests/{taskId}/approve`).
+    public func approveImportTask(
+        config: ChartBridgeConfig,
+        taskId: String,
+        title: String? = nil,
+        artist: String? = nil,
+        album: String? = nil
+    ) async throws -> ChartImportPollResult {
+        let base = try Self.normalizeBaseUrl(config.baseUrl)
+        let encodedId = Self.encodePathSegment(taskId.trimmed)
+        var payload: [String: Any] = [:]
+        if let t = title?.trimmed, !t.isEmpty { payload["title"] = t }
+        if let a = artist?.trimmed, !a.isEmpty { payload["artist"] = a }
+        if let al = album?.trimmed, !al.isEmpty { payload["album"] = al }
+        let data = try await executePostWithFallbacks(
+            urls: [
+                "\(base)/api/v1/requests/\(encodedId)/approve",
+                "\(base)/api/v1/charts/requests/\(encodedId)/approve",
+                "\(base)/requests/\(encodedId)/approve"
+            ],
+            token: config.token,
+            body: payload,
+            actionLabel: "审核通过入库"
+        )
+        if data.isEmpty || (String(data: data, encoding: .utf8)?.trimmed.isEmpty ?? true) {
+            return ChartImportPollResult(taskId: taskId, status: .SCANNING)
+        }
+        return try Self.parseImportPollJson(data, fallbackTaskId: taskId)
+    }
+
+    /// Resolves a duplicate conflict review task (`POST /api/v1/requests/{taskId}/resolve`).
+    /// `action` must be `"replace"`, `"keep"`, or `"cancel"`.
+    public func resolveImportConflict(
+        config: ChartBridgeConfig,
+        taskId: String,
+        action: String,
+        title: String? = nil,
+        artist: String? = nil,
+        album: String? = nil
+    ) async throws -> ChartImportPollResult {
+        let base = try Self.normalizeBaseUrl(config.baseUrl)
+        let encodedId = Self.encodePathSegment(taskId.trimmed)
+        let cleanAction = action.trimmed.lowercased()
+        var payload: [String: Any] = ["action": cleanAction]
+        if cleanAction == "keep" {
+            if let t = title?.trimmed, !t.isEmpty { payload["title"] = t }
+            if let a = artist?.trimmed, !a.isEmpty { payload["artist"] = a }
+            if let al = album?.trimmed, !al.isEmpty { payload["album"] = al }
+        }
+        let data = try await executePostWithFallbacks(
+            urls: [
+                "\(base)/api/v1/requests/\(encodedId)/resolve",
+                "\(base)/api/v1/charts/requests/\(encodedId)/resolve",
+                "\(base)/requests/\(encodedId)/resolve"
+            ],
+            token: config.token,
+            body: payload,
+            actionLabel: "处理重名冲突"
+        )
+        if data.isEmpty || (String(data: data, encoding: .utf8)?.trimmed.isEmpty ?? true) {
+            return ChartImportPollResult(taskId: taskId, status: cleanAction == "cancel" ? .CANCELED : .SCANNING)
+        }
+        var parsed = try Self.parseImportPollJson(data, fallbackTaskId: taskId)
+        if cleanAction == "cancel" && parsed.status == .NONE {
+            parsed.status = .CANCELED
+        }
+        return parsed
+    }
+
+    /// Cancels an in-flight or pending-review import task (`POST /api/v1/requests/{taskId}/cancel`).
+    public func cancelImportTask(
+        config: ChartBridgeConfig,
+        taskId: String
+    ) async throws -> ChartImportPollResult {
+        let base = try Self.normalizeBaseUrl(config.baseUrl)
+        let encodedId = Self.encodePathSegment(taskId.trimmed)
+        let data = try await executePostWithFallbacks(
+            urls: [
+                "\(base)/api/v1/requests/\(encodedId)/cancel",
+                "\(base)/api/v1/charts/requests/\(encodedId)/cancel",
+                "\(base)/requests/\(encodedId)/cancel"
+            ],
+            token: config.token,
+            body: [:],
+            actionLabel: "取消补全任务"
+        )
+        if data.isEmpty || (String(data: data, encoding: .utf8)?.trimmed.isEmpty ?? true) {
+            return ChartImportPollResult(taskId: taskId, status: .CANCELED, message: "已取消")
+        }
+        var parsed = try Self.parseImportPollJson(data, fallbackTaskId: taskId)
+        if parsed.status == .NONE {
+            parsed.status = .CANCELED
+        }
+        return parsed
+    }
+
+    /// Retries a failed or canceled import task in-place (`POST /api/v1/requests/{taskId}/retry`).
+    public func retryImportTaskById(
+        config: ChartBridgeConfig,
+        taskId: String
+    ) async throws -> ChartImportPollResult {
+        let base = try Self.normalizeBaseUrl(config.baseUrl)
+        let encodedId = Self.encodePathSegment(taskId.trimmed)
+        let data = try await executePostWithFallbacks(
+            urls: [
+                "\(base)/api/v1/requests/\(encodedId)/retry",
+                "\(base)/api/v1/charts/requests/\(encodedId)/retry",
+                "\(base)/requests/\(encodedId)/retry"
+            ],
+            token: config.token,
+            body: [:],
+            actionLabel: "重试补全任务"
+        )
+        if data.isEmpty || (String(data: data, encoding: .utf8)?.trimmed.isEmpty ?? true) {
+            return ChartImportPollResult(taskId: taskId, status: .PENDING, message: "已重新排队")
+        }
+        var parsed = try Self.parseImportPollJson(data, fallbackTaskId: taskId)
+        if parsed.status == .NONE {
+            parsed.status = .PENDING
+        }
+        return parsed
+    }
+
+    // MARK: - External Music Search (v1.0.11 / v1.0.12)
+
+    public func searchExternalTracks(
+        config: ChartBridgeConfig,
+        query: String,
+        limit: Int = 25
+    ) async throws -> [MusicChartTrack] {
+        let cleanQuery = query.trimmed
+        guard !cleanQuery.isEmpty else { return [] }
+        let base = try Self.normalizeBaseUrl(config.baseUrl)
+        let encodedQuery = Self.encodeQueryValue(cleanQuery)
+        let safeLimit = min(50, max(1, limit))
+        let candidates = Self.deduplicated([
+            "\(base)/api/v1/search?q=\(encodedQuery)&limit=\(safeLimit)",
+            "\(base)/api/v1/charts/search?q=\(encodedQuery)&limit=\(safeLimit)",
+            "\(base)/search?q=\(encodedQuery)&limit=\(safeLimit)"
+        ])
+
+        var lastStatus = 0
+        var lastBody = ""
+        var allNotImplemented = true
+
+        for (idx, rawUrl) in candidates.enumerated() {
+            guard let url = URL(string: rawUrl) else { continue }
+            let req = try HTTPUtilities.request(url: url, method: "GET", headers: buildHeaders(token: config.token))
+            let resp = try await transport.send(req)
+            let bodyText = String(data: resp.data, encoding: .utf8) ?? ""
+            let trimmedBody = bodyText.trimmed
+            if (200..<300).contains(resp.status) {
+                let isJsonBody = trimmedBody.hasPrefix("{") || trimmedBody.hasPrefix("[")
+                if isJsonBody {
+                    return try Self.parseExternalSearchJson(resp.data, baseUrl: base)
+                }
+                // Non-JSON 200 (e.g. SPA HTML catch-all) means route is unavailable
+                lastStatus = 404
+                lastBody = bodyText
+                if idx == candidates.count - 1 && allNotImplemented {
+                    throw ExternalSearchEndpointUnavailableError("当前扩展服务暂未提供外部搜索接口")
+                }
+                continue
+            }
+            lastStatus = resp.status
+            lastBody = bodyText
+            let isMissingRoute = resp.status == 404 || resp.status == 405 || resp.status == 501
+            if !isMissingRoute {
+                allNotImplemented = false
+                throw NeonError.invalid(Self.buildHttpErrorMessage(actionLabel: "外部扩展搜索", status: resp.status, body: bodyText))
+            }
+            if idx == candidates.count - 1 && allNotImplemented {
+                throw ExternalSearchEndpointUnavailableError("当前扩展服务暂未提供外部搜索接口 (HTTP \(lastStatus))")
+            }
+        }
+        throw NeonError.invalid(Self.buildHttpErrorMessage(actionLabel: "外部扩展搜索", status: lastStatus, body: lastBody))
+    }
+
+    // MARK: - Audiobook Album Subscriptions & Updates (v1.0.13)
+
+    public func subscribeAlbum(
+        config: ChartBridgeConfig,
+        albumId: String,
+        user: String
+    ) async throws {
+        let base = try Self.normalizeBaseUrl(config.baseUrl)
+        let cleanAlbum = albumId.trimmed
+        let cleanUser = user.trimmed
+        guard !cleanAlbum.isEmpty else { throw NeonError.invalid("缺少专辑 ID") }
+        guard !cleanUser.isEmpty else { throw NeonError.invalid("缺少 Jellyfin 用户名或用户 ID") }
+        let encodedAlbum = Self.encodePathSegment(cleanAlbum)
+        let encodedUser = Self.encodeQueryValue(cleanUser)
+        _ = try await executePostWithFallbacks(
+            urls: [
+                "\(base)/api/v1/subscriptions/\(encodedAlbum)?user=\(encodedUser)",
+                "\(base)/subscriptions/\(encodedAlbum)?user=\(encodedUser)"
+            ],
+            token: config.token,
+            body: [:],
+            actionLabel: "订阅专辑"
+        )
+    }
+
+    public func unsubscribeAlbum(
+        config: ChartBridgeConfig,
+        albumId: String,
+        user: String
+    ) async throws {
+        let base = try Self.normalizeBaseUrl(config.baseUrl)
+        let cleanAlbum = albumId.trimmed
+        let cleanUser = user.trimmed
+        guard !cleanAlbum.isEmpty else { throw NeonError.invalid("缺少专辑 ID") }
+        guard !cleanUser.isEmpty else { throw NeonError.invalid("缺少 Jellyfin 用户名或用户 ID") }
+        let encodedAlbum = Self.encodePathSegment(cleanAlbum)
+        let encodedUser = Self.encodeQueryValue(cleanUser)
+        _ = try await executeDeleteWithFallbacks(
+            urls: [
+                "\(base)/api/v1/subscriptions/\(encodedAlbum)?user=\(encodedUser)",
+                "\(base)/subscriptions/\(encodedAlbum)?user=\(encodedUser)"
+            ],
+            token: config.token,
+            actionLabel: "取消订阅专辑"
+        )
+    }
+
+    public func fetchSubscribedAlbumIds(
+        config: ChartBridgeConfig,
+        user: String
+    ) async throws -> Set<String> {
+        let base = try Self.normalizeBaseUrl(config.baseUrl)
+        let cleanUser = user.trimmed
+        guard !cleanUser.isEmpty else { throw NeonError.invalid("缺少 Jellyfin 用户名或用户 ID") }
+        let encodedUser = Self.encodeQueryValue(cleanUser)
+        let data = try await executeGetWithFallbacks(
+            urls: [
+                "\(base)/api/v1/subscriptions?user=\(encodedUser)",
+                "\(base)/subscriptions?user=\(encodedUser)"
+            ],
+            token: config.token,
+            actionLabel: "获取已订阅专辑"
+        )
+        return try Self.parseSubscribedAlbumIdsJson(data)
+    }
+
+    public func fetchSubscriptionUpdates(
+        config: ChartBridgeConfig,
+        user: String,
+        days: Int = 7,
+        limit: Int = 30
+    ) async throws -> SubscriptionUpdatesResponse {
+        let base = try Self.normalizeBaseUrl(config.baseUrl)
+        let cleanUser = user.trimmed
+        guard !cleanUser.isEmpty else { throw NeonError.invalid("缺少 Jellyfin 用户名或用户 ID") }
+        let encodedUser = Self.encodeQueryValue(cleanUser)
+        let safeDays = min(90, max(1, days))
+        let safeLimit = min(100, max(1, limit))
+        let data = try await executeGetWithFallbacks(
+            urls: [
+                "\(base)/api/v1/subscriptions/updates?user=\(encodedUser)&days=\(safeDays)&limit=\(safeLimit)",
+                "\(base)/subscriptions/updates?user=\(encodedUser)&days=\(safeDays)&limit=\(safeLimit)"
+            ],
+            token: config.token,
+            actionLabel: "获取订阅更新提醒"
+        )
+        return try Self.parseSubscriptionUpdatesJson(data)
+    }
+
+    public func ackSubscriptionUpdates(
+        config: ChartBridgeConfig,
+        user: String,
+        itemIds: [String] = [],
+        all: Bool = false
+    ) async throws {
+        let base = try Self.normalizeBaseUrl(config.baseUrl)
+        let cleanUser = user.trimmed
+        guard !cleanUser.isEmpty else { throw NeonError.invalid("缺少 Jellyfin 用户名或用户 ID") }
+        var payload: [String: Any] = ["user": cleanUser]
+        if all {
+            payload["all"] = true
+        } else {
+            var seen = Set<String>()
+            payload["item_ids"] = itemIds.map(\.trimmed).filter { !$0.isEmpty && seen.insert($0).inserted }
+        }
+        _ = try await executePostWithFallbacks(
+            urls: [
+                "\(base)/api/v1/subscriptions/ack",
+                "\(base)/subscriptions/ack"
+            ],
+            token: config.token,
+            body: payload,
+            actionLabel: "同步已读状态"
+        )
     }
 
     // MARK: - HTTP Execution with 404 Path Fallbacks
@@ -142,6 +458,27 @@ public final class ChartBridgeClient: @unchecked Sendable {
         throw NeonError.invalid(Self.buildHttpErrorMessage(actionLabel: actionLabel, status: lastStatus, body: lastBody))
     }
 
+    private func executeDeleteWithFallbacks(urls: [String], token: String, actionLabel: String) async throws -> Data {
+        let candidates = Self.deduplicated(urls)
+        var lastStatus = 0
+        var lastBody = ""
+        for (idx, rawUrl) in candidates.enumerated() {
+            guard let url = URL(string: rawUrl) else { continue }
+            let req = try HTTPUtilities.request(url: url, method: "DELETE", headers: buildHeaders(token: token))
+            let resp = try await transport.send(req)
+            if (200..<300).contains(resp.status) {
+                return resp.data
+            }
+            let bodyText = String(data: resp.data, encoding: .utf8) ?? ""
+            lastStatus = resp.status
+            lastBody = bodyText
+            if resp.status != 404 || idx == candidates.count - 1 {
+                throw NeonError.invalid(Self.buildHttpErrorMessage(actionLabel: actionLabel, status: resp.status, body: bodyText))
+            }
+        }
+        throw NeonError.invalid(Self.buildHttpErrorMessage(actionLabel: actionLabel, status: lastStatus, body: lastBody))
+    }
+
     private static func deduplicated(_ list: [String]) -> [String] {
         var seen = Set<String>()
         return list.filter { seen.insert($0).inserted }
@@ -150,6 +487,12 @@ public final class ChartBridgeClient: @unchecked Sendable {
     private static func encodePathSegment(_ raw: String) -> String {
         var allowed = CharacterSet.urlPathAllowed
         allowed.remove(charactersIn: "/?&#+")
+        return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw
+    }
+
+    private static func encodeQueryValue(_ raw: String) -> String {
+        var allowed = CharacterSet.urlQueryAllowed
+        allowed.remove(charactersIn: ":/?#[]@!$&'()*+,;=")
         return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw
     }
 
@@ -181,7 +524,7 @@ public final class ChartBridgeClient: @unchecked Sendable {
     }
 
     /// Normalizes user-entered service URL, stripping trailing slashes and accidental
-    /// `/api/v1`, `/api/v1/charts`, `/api/v1/requests`, or `/charts` suffixes.
+    /// API path suffixes (`/api/v1/charts/search`, `/api/v1/charts`, `/api/v1/requests`, `/api/v1/search`, `/api/v1`, `/charts`, `/search`).
     public static func normalizeBaseUrl(_ raw: String) throws -> String {
         var cleaned = raw.trimmed
         guard !cleaned.isEmpty else { throw NeonError.invalid("请输入榜单服务地址") }
@@ -191,7 +534,7 @@ public final class ChartBridgeClient: @unchecked Sendable {
         }
         cleaned = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let lower = cleaned.lowercased()
-        for suffix in ["/api/v1/charts", "/api/v1/requests", "/api/v1", "/charts"] {
+        for suffix in ["/api/v1/charts/search", "/api/v1/charts", "/api/v1/requests", "/api/v1/search", "/api/v1", "/charts", "/search"] {
             if lower.hasSuffix(suffix) {
                 cleaned = String(cleaned.dropLast(suffix.count))
                 break
@@ -262,6 +605,24 @@ public final class ChartBridgeClient: @unchecked Sendable {
         return "\(cleanBase)/\(trimmed)"
     }
 
+    /// Splits a raw user search query into `(title, artist)` when explicit separators
+    /// like `" - "` or `" / "` are present, preserving plain song titles with spaces intact.
+    public static func parseDirectImportQuery(_ rawQuery: String) -> (title: String, artist: String) {
+        let clean = rawQuery.trimmed
+        guard !clean.isEmpty else { return ("", "") }
+        let delimiters = [" - ", " — ", " – ", " / ", " | ", "｜"]
+        for sep in delimiters {
+            if let range = clean.range(of: sep) {
+                let left = String(clean[..<range.lowerBound]).trimmed
+                let right = String(clean[range.upperBound...]).trimmed
+                if !left.isEmpty && !right.isEmpty {
+                    return (left, right)
+                }
+            }
+        }
+        return (clean, "")
+    }
+
     private static func firstNonEmpty(_ dict: [String: Any], keys: [String]) -> String {
         for key in keys {
             let val = dict.string(key).trimmed
@@ -292,6 +653,74 @@ public final class ChartBridgeClient: @unchecked Sendable {
             if let n = dict[key] as? NSNumber { return n.boolValue }
         }
         return false
+    }
+
+    private static func parseChartTrackObject(
+        _ obj: [String: Any],
+        index: Int,
+        baseUrl: String,
+        defaultSource: String = ""
+    ) -> MusicChartTrack? {
+        let title = firstNonEmpty(obj, keys: ["title", "name"])
+        guard !title.isEmpty else { return nil }
+        let jfIdStr = firstNonEmpty(obj, keys: ["jellyfinItemId", "jellyfin_item_id"])
+        let jfId = jfIdStr.isEmpty ? nil : jfIdStr
+        let streamUrl = resolveUrl(baseUrl: baseUrl, rawUrl: firstNonEmpty(obj, keys: ["streamUrl", "stream_url"]))
+        let rawStatus = ChartImportStatus.fromWire(firstNonEmpty(obj, keys: ["importStatus", "import_status"]))
+        let effectiveStatus: ChartImportStatus = jfId != nil ? .DONE : rawStatus
+        let durationMs: Int64
+        if let d = firstInt64(obj, keys: ["durationMs", "duration_ms"]) {
+            durationMs = max(0, d)
+        } else if let d = firstInt64(obj, keys: ["duration"]) {
+            durationMs = max(0, (1...10_000).contains(d) ? d * 1000 : d)
+        } else {
+            durationMs = 0
+        }
+        let artistRaw = obj.string("artist").trimmed
+        let sourceRefRaw = firstNonEmpty(obj, keys: ["sourceRef", "source_ref"])
+        let resolvedSource = resolveSourceDisplayName(
+            sourceName: firstNonEmpty(obj, keys: ["sourceName", "source_name"]),
+            source: firstNonEmpty(obj, keys: ["source", "platform"])
+        )
+        return MusicChartTrack(
+            rank: max(1, firstInt(obj, keys: ["rank"], defaultValue: index + 1)),
+            title: title,
+            artist: artistRaw.isEmpty ? "未知歌手" : artistRaw,
+            album: obj.string("album").trimmed,
+            durationMs: durationMs,
+            coverUrl: resolveUrl(baseUrl: baseUrl, rawUrl: firstNonEmpty(obj, keys: ["coverUrl", "cover_url"])),
+            jellyfinItemId: jfId,
+            streamUrl: streamUrl,
+            importStatus: effectiveStatus,
+            sourceRef: sourceRefRaw.isEmpty ? nil : sourceRefRaw,
+            source: resolvedSource.isEmpty ? defaultSource : resolvedSource
+        )
+    }
+
+    public static func parseExternalSearchJson(_ data: Data, baseUrl: String) throws -> [MusicChartTrack] {
+        guard !data.isEmpty else { return [] }
+        let raw = try JSONSerialization.jsonObject(with: data)
+        let array: [[String: Any]]
+        if let list = raw as? [[String: Any]] {
+            array = list
+        } else if let root = raw as? [String: Any] {
+            let dataObj = root["data"] as? [String: Any]
+            array = (root["tracks"] as? [[String: Any]])
+                ?? (root["results"] as? [[String: Any]])
+                ?? (root["items"] as? [[String: Any]])
+                ?? (root["songs"] as? [[String: Any]])
+                ?? (dataObj?["tracks"] as? [[String: Any]])
+                ?? (dataObj?["results"] as? [[String: Any]])
+                ?? (dataObj?["items"] as? [[String: Any]])
+                ?? (dataObj?["songs"] as? [[String: Any]])
+                ?? (root["data"] as? [[String: Any]])
+                ?? []
+        } else {
+            array = []
+        }
+        return array.enumerated().compactMap { idx, obj in
+            parseChartTrackObject(obj, index: idx, baseUrl: baseUrl)
+        }
     }
 
     public static func parseChartsJson(_ data: Data, baseUrl: String) throws -> [MusicChartSummary] {
@@ -356,44 +785,16 @@ public final class ChartBridgeClient: @unchecked Sendable {
         } else {
             root = rawObj
         }
-        let tracksArr = (root["tracks"] as? [[String: Any]]) ?? (root["items"] as? [[String: Any]]) ?? []
-        let tracks: [MusicChartTrack] = tracksArr.enumerated().compactMap { idx, obj in
-            let title = obj.string("title").trimmed
-            guard !title.isEmpty else { return nil }
-            let jfIdStr = firstNonEmpty(obj, keys: ["jellyfinItemId", "jellyfin_item_id"])
-            let jfId = jfIdStr.isEmpty ? nil : jfIdStr
-            let streamUrl = resolveUrl(baseUrl: baseUrl, rawUrl: firstNonEmpty(obj, keys: ["streamUrl", "stream_url"]))
-            let rawStatus = ChartImportStatus.fromWire(firstNonEmpty(obj, keys: ["importStatus", "import_status"]))
-            let effectiveStatus: ChartImportStatus = jfId != nil ? .DONE : rawStatus
-            let durationMs: Int64
-            if let d = firstInt64(obj, keys: ["durationMs", "duration_ms"]) {
-                durationMs = max(0, d)
-            } else if let d = firstInt64(obj, keys: ["duration"]) {
-                durationMs = max(0, (1...10_000).contains(d) ? d * 1000 : d)
-            } else {
-                durationMs = 0
-            }
-            let artistRaw = obj.string("artist").trimmed
-            let sourceRefRaw = firstNonEmpty(obj, keys: ["sourceRef", "source_ref"])
-            return MusicChartTrack(
-                rank: max(1, firstInt(obj, keys: ["rank"], defaultValue: idx + 1)),
-                title: title,
-                artist: artistRaw.isEmpty ? "未知歌手" : artistRaw,
-                album: obj.string("album").trimmed,
-                durationMs: durationMs,
-                coverUrl: resolveUrl(baseUrl: baseUrl, rawUrl: firstNonEmpty(obj, keys: ["coverUrl", "cover_url"])),
-                jellyfinItemId: jfId,
-                streamUrl: streamUrl,
-                importStatus: effectiveStatus,
-                sourceRef: sourceRefRaw.isEmpty ? nil : sourceRefRaw
-            )
-        }
-
-        let matchedFromTracks = tracks.filter { !($0.jellyfinItemId?.trimmed.isEmpty ?? true) }.count
         let displaySource = resolveSourceDisplayName(
             sourceName: firstNonEmpty(root, keys: ["sourceName", "source_name"]),
             source: root.string("source")
         )
+        let tracksArr = (root["tracks"] as? [[String: Any]]) ?? (root["items"] as? [[String: Any]]) ?? []
+        let tracks: [MusicChartTrack] = tracksArr.enumerated().compactMap { idx, obj in
+            parseChartTrackObject(obj, index: idx, baseUrl: baseUrl, defaultSource: displaySource)
+        }
+
+        let matchedFromTracks = tracks.filter { !($0.jellyfinItemId?.trimmed.isEmpty ?? true) }.count
         let id = root.string("id").trimmed
         let name = root.string("name").trimmed
         let parsedTrackCount = firstInt(root, keys: ["trackCount", "track_count"], defaultValue: tracks.count)
@@ -457,16 +858,122 @@ public final class ChartBridgeClient: @unchecked Sendable {
         }
 
         let parsedStatus = ChartImportStatus.fromWire(root.string("status"))
-        let effectiveStatus: ChartImportStatus = (jfId != nil && parsedStatus != .FAILED) ? .DONE : parsedStatus
+        let effectiveStatus: ChartImportStatus = (jfId != nil && parsedStatus != .FAILED && parsedStatus != .CANCELED) ? .DONE : parsedStatus
         let msgRaw = root.string("message").trimmed
         let errRaw = firstNonEmpty(root, keys: ["errorMessage", "error_message"])
+        let reviewType = ChartImportReviewType.fromWire(firstNonEmpty(root, keys: ["reviewType", "review_type"]))
+        let existingPathRaw = firstNonEmpty(root, keys: ["existingLibraryPath", "existing_library_path"])
+
+        var parsedMeta: ChartImportMetadata? = nil
+        if let mObj = root["meta"] as? [String: Any] {
+            let candidate = ChartImportMetadata(
+                title: firstNonEmpty(mObj, keys: ["title"]),
+                artist: firstNonEmpty(mObj, keys: ["artist"]),
+                album: firstNonEmpty(mObj, keys: ["album"])
+            )
+            if candidate.hasAnyField { parsedMeta = candidate }
+        }
+
+        var parsedSuggestion: ChartImportSuggestion? = nil
+        if let sObj = root["suggestion"] as? [String: Any] {
+            let conf: Double? = (sObj["confidence"] as? NSNumber)?.doubleValue
+            let candidate = ChartImportSuggestion(
+                title: firstNonEmpty(sObj, keys: ["title"]),
+                artist: firstNonEmpty(sObj, keys: ["artist"]),
+                album: firstNonEmpty(sObj, keys: ["album"]),
+                confidence: conf,
+                reason: firstNonEmpty(sObj, keys: ["reason"])
+            )
+            if candidate.hasAnyField { parsedSuggestion = candidate }
+        }
+
         return ChartImportPollResult(
             taskId: taskId,
             status: effectiveStatus,
             progress: rawProgress,
             jellyfinItemId: jfId,
             message: (!msgRaw.isEmpty && msgRaw.lowercased() != "null") ? msgRaw : nil,
-            errorMessage: errRaw.isEmpty ? nil : errRaw
+            errorMessage: errRaw.isEmpty ? nil : errRaw,
+            reviewType: reviewType,
+            existingLibraryPath: existingPathRaw.isEmpty ? nil : existingPathRaw,
+            meta: parsedMeta,
+            suggestion: parsedSuggestion
+        )
+    }
+
+    public static func parseSubscribedAlbumIdsJson(_ data: Data) throws -> Set<String> {
+        guard !data.isEmpty else { return [] }
+        let raw = try JSONSerialization.jsonObject(with: data)
+        let list: [Any]
+        if let direct = raw as? [Any] {
+            list = direct
+        } else if let obj = raw as? [String: Any] {
+            let root = (obj["data"] as? [String: Any]) ?? obj
+            list = (root["subscriptions"] as? [Any])
+                ?? (root["albums"] as? [Any])
+                ?? (root["items"] as? [Any])
+                ?? (root["album_ids"] as? [Any])
+                ?? (root["albumIds"] as? [Any])
+                ?? []
+        } else {
+            list = []
+        }
+        var out = Set<String>()
+        for elem in list {
+            if let str = elem as? String {
+                let clean = str.trimmed
+                if !clean.isEmpty && clean.lowercased() != "null" { out.insert(clean) }
+            } else if let dict = elem as? [String: Any] {
+                let id = firstNonEmpty(dict, keys: ["album_id", "albumId", "id", "Id"])
+                if !id.isEmpty { out.insert(id) }
+            }
+        }
+        return out
+    }
+
+    public static func parseSubscriptionUpdatesJson(_ data: Data) throws -> SubscriptionUpdatesResponse {
+        guard !data.isEmpty else { return SubscriptionUpdatesResponse() }
+        let rawObj = (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        let root = (rawObj["data"] as? [String: Any]) ?? rawObj
+        let updatesArr = (root["updates"] as? [[String: Any]]) ?? (root["items"] as? [[String: Any]]) ?? []
+        let updates: [SubscriptionUpdateItem] = updatesArr.compactMap { obj in
+            let itemId = firstNonEmpty(obj, keys: ["item_id", "itemId", "id"])
+            let title = firstNonEmpty(obj, keys: ["title", "name"])
+            guard !itemId.isEmpty, !title.isEmpty else { return nil }
+            let albumId = firstNonEmpty(obj, keys: ["album_id", "albumId"])
+            let albumName = firstNonEmpty(obj, keys: ["album_name", "albumName", "album"])
+            let artist = obj.string("artist").trimmed
+            let durationSec = max(0, firstInt(obj, keys: ["duration_sec", "durationSec"], defaultValue: 0))
+            let hasLyrics = firstBool(obj, keys: ["has_lyrics", "hasLyrics"])
+            let imageTagRaw = firstNonEmpty(obj, keys: ["primary_image_tag", "primaryImageTag"])
+            let rawDate = firstNonEmpty(obj, keys: ["date_created", "dateCreated"])
+            let isUnread = firstBool(obj, keys: ["is_unread", "isUnread"])
+            return SubscriptionUpdateItem(
+                itemId: itemId,
+                albumId: albumId,
+                albumName: albumName,
+                title: title,
+                artist: artist,
+                durationSec: durationSec,
+                hasLyrics: hasLyrics,
+                primaryImageTag: imageTagRaw.isEmpty ? nil : imageTagRaw,
+                dateCreated: rawDate,
+                formattedDate: formatUpdatedAt(rawDate),
+                isUnread: isUnread
+            )
+        }
+        let parsedUnread: Int
+        if root["unread_count"] != nil || root["unreadCount"] != nil {
+            parsedUnread = max(0, firstInt(root, keys: ["unread_count", "unreadCount"], defaultValue: updates.filter(\.isUnread).count))
+        } else {
+            parsedUnread = updates.filter(\.isUnread).count
+        }
+        return SubscriptionUpdatesResponse(
+            user: root.string("user").trimmed,
+            subscribedCount: max(0, firstInt(root, keys: ["subscribed_count", "subscribedCount"], defaultValue: 0)),
+            unreadCount: parsedUnread,
+            ackAt: firstNonEmpty(root, keys: ["ack_at", "ackAt"]),
+            updates: updates
         )
     }
 }

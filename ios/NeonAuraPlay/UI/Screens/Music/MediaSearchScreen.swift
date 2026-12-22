@@ -387,11 +387,21 @@ struct MediaSearchScreen: View {
         }
     }
 
+    private var canUseExternalSearch: Bool {
+        store.settings.chartBridgeConfig.isConfigured && !isAudiobookSearchScope
+    }
+
+    private var visibleMusicTabs: [MusicSearchTab] {
+        MusicSearchTab.allCases.filter { tab in
+            tab != .EXTERNAL || canUseExternalSearch
+        }
+    }
+
     private var musicResultsView: some View {
         VStack(alignment: .leading, spacing: 14) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
-                    ForEach(MusicSearchTab.allCases) { tab in
+                    ForEach(visibleMusicTabs) { tab in
                         let count = musicTabCount(tab)
                         NeonPillChip(
                             title: tab.label(isAudiobook: isAudiobookSearchScope),
@@ -399,17 +409,32 @@ struct MediaSearchScreen: View {
                             isSelected: state.musicTab == tab
                         ) {
                             store.mediaSearch.musicTab = tab
+                            if tab == .EXTERNAL && !state.externalSearchAttempted && !state.isSearchingExternal {
+                                store.triggerExternalMusicSearch(state.query, autoFallback: false)
+                            }
                         }
+                        .fixedSize(horizontal: true, vertical: false)
                     }
                 }
             }
 
-            if state.musicTracks.isEmpty && state.musicAlbums.isEmpty && state.musicArtists.isEmpty && state.musicPlaylists.isEmpty {
-                NeonEmptyStateView(
-                    icon: "magnifyingglass",
-                    title: "未找到相关音乐或有声书",
-                    message: "换个关键词，或在上方切换其他 Jellyfin 媒体库试试。"
-                )
+            let jellyfinEmpty = state.musicTracks.isEmpty && state.musicAlbums.isEmpty && state.musicArtists.isEmpty && state.musicPlaylists.isEmpty
+
+            if state.musicTab == .EXTERNAL {
+                externalSearchSection
+            } else if jellyfinEmpty {
+                VStack(alignment: .leading, spacing: 14) {
+                    NeonEmptyStateView(
+                        icon: "magnifyingglass",
+                        title: "Jellyfin 曲库未找到相关内容",
+                        message: canUseExternalSearch
+                            ? "已为您自动尝试通过音乐扩展服务检索外部曲源，或可切换其他媒体库试试。"
+                            : "换个关键词，或在上方切换其他 Jellyfin 媒体库试试。"
+                    )
+                    if canUseExternalSearch {
+                        externalSearchSection
+                    }
+                }
             } else {
                 switch state.musicTab {
                 case .ALL:
@@ -427,6 +452,22 @@ struct MediaSearchScreen: View {
                     }
                     if !state.musicTracks.isEmpty {
                         searchTracksSection(state.musicTracks, showLoadMore: state.hasMoreMusicTracks)
+                    } else if canUseExternalSearch {
+                        externalSearchSection
+                    }
+                    if canUseExternalSearch && !state.musicTracks.isEmpty {
+                        if state.externalSearchAttempted {
+                            externalSearchSection
+                        } else {
+                            Button {
+                                store.mediaSearch.musicTab = .EXTERNAL
+                                store.triggerExternalMusicSearch(state.query, autoFallback: false)
+                            } label: {
+                                Label("没找到想要的歌？去「外部扩展」搜一搜", systemImage: "globe")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(NeonSecondaryButtonStyle(compact: true, tint: theme.accent))
+                        }
                     }
                 case .TRACKS:
                     searchTracksSection(state.musicTracks, showLoadMore: state.hasMoreMusicTracks)
@@ -436,6 +477,8 @@ struct MediaSearchScreen: View {
                     searchAlbumsSection(title: isAudiobookSearchScope ? "有声书" : "专辑", albums: state.musicAlbums)
                 case .PLAYLISTS:
                     searchPlaylistsSection(state.musicPlaylists)
+                case .EXTERNAL:
+                    externalSearchSection
                 }
             }
         }
@@ -448,6 +491,160 @@ struct MediaSearchScreen: View {
         case .ARTISTS: return state.musicArtists.count
         case .ALBUMS: return state.musicAlbums.count
         case .PLAYLISTS: return state.musicPlaylists.count
+        case .EXTERNAL: return state.externalTracks.count
+        }
+    }
+
+    private var externalSearchSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            NeonSectionHeader(
+                title: "外部扩展搜索",
+                subtitle: store.settings.chartBridgeConfig.serviceName,
+                icon: "globe"
+            ) {
+                Button {
+                    store.triggerExternalMusicSearch(state.query, autoFallback: false)
+                } label: {
+                    if state.isSearchingExternal {
+                        ProgressView().scaleEffect(0.75)
+                    } else {
+                        Label("刷新", systemImage: "arrow.clockwise")
+                    }
+                }
+                .buttonStyle(NeonSecondaryButtonStyle(compact: true))
+                .disabled(state.isSearchingExternal)
+            }
+
+            if state.isSearchingExternal {
+                ProgressView("正在通过扩展服务检索外部曲目...")
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 28)
+            } else if state.externalSearchUnsupported {
+                NeonEmptyStateView(
+                    icon: "exclamationmark.triangle",
+                    title: "扩展服务暂未提供外部搜索接口",
+                    message: state.externalSearchError ?? "请升级 music-bridge 服务端至支持 /api/v1/search 的版本。"
+                )
+            } else if let err = state.externalSearchError, !err.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("外部搜索请求失败：\(err)")
+                        .font(theme.captionFont(12.5))
+                        .foregroundStyle(theme.error)
+                    Button("重试") {
+                        store.triggerExternalMusicSearch(state.query, autoFallback: false)
+                    }
+                    .buttonStyle(NeonSecondaryButtonStyle(compact: true, tint: theme.accent))
+                }
+                .neonCard(padding: 12)
+            } else if state.externalTracks.isEmpty {
+                NeonEmptyStateView(
+                    icon: "music.note.list",
+                    title: "未检索到外部匹配曲目",
+                    message: "尝试输入更具体的「歌名 歌手」组合重新搜索。"
+                )
+            } else {
+                LazyVStack(spacing: 8) {
+                    ForEach(state.externalTracks) { track in
+                        externalTrackRow(track)
+                    }
+                }
+            }
+        }
+    }
+
+    private func externalTrackRow(_ track: MusicChartTrack) -> some View {
+        let sourceBadge: String = {
+            if track.isMatchedInLibrary { return "Jellyfin 曲库 · 无损" }
+            let src = track.source.trimmed
+            return src.isEmpty ? "外部来源" : "外部来源 · \(src)"
+        }()
+
+        return HStack(spacing: 10) {
+            AsyncArtworkImage(
+                urlString: track.coverUrl,
+                cornerRadius: 8,
+                placeholderIcon: "music.note"
+            )
+            .frame(width: 44, height: 44)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(track.title)
+                    .font(theme.bodyFont(14, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+                    .lineLimit(1)
+
+                HStack(spacing: 6) {
+                    Text(track.artist)
+                        .font(theme.captionFont(11.5))
+                        .foregroundStyle(theme.textSecondary)
+                        .lineLimit(1)
+                    if !track.album.trimmed.isEmpty {
+                        Text("· \(track.album)")
+                            .font(theme.captionFont(11))
+                            .foregroundStyle(theme.textMuted)
+                            .lineLimit(1)
+                    }
+                }
+
+                NeonStatusBadge(
+                    text: sourceBadge,
+                    color: track.isMatchedInLibrary ? theme.success : theme.secondary
+                )
+            }
+
+            Spacer(minLength: 4)
+
+            if track.isMatchedInLibrary {
+                Button {
+                    store.playExternalSearchTrack(track)
+                } label: {
+                    Label("播放", systemImage: "play.fill")
+                }
+                .buttonStyle(NeonPrimaryButtonStyle(compact: true))
+            } else {
+                if track.canPreviewStream {
+                    Button {
+                        store.playExternalSearchTrack(track)
+                    } label: {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundStyle(theme.accent)
+                            .frame(width: 32, height: 32)
+                            .background(Circle().fill(theme.accentSoft))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("试听")
+                }
+
+                if track.importStatus.isInFlight {
+                    NeonStatusBadge(
+                        text: track.importProgress.map { "\(track.importStatus.label) \($0)%" } ?? track.importStatus.label,
+                        color: theme.accent
+                    )
+                } else if track.importStatus == .NEEDS_REVIEW {
+                    Button {
+                        store.closeMediaSearch()
+                        store.openChartImportTasksScreen()
+                    } label: {
+                        Text("待审核")
+                    }
+                    .buttonStyle(NeonSecondaryButtonStyle(compact: true, tint: theme.tertiary))
+                } else {
+                    Button {
+                        store.requestExternalTrackImport(track)
+                    } label: {
+                        Label("补全", systemImage: "arrow.down.circle.fill")
+                    }
+                    .buttonStyle(NeonSecondaryButtonStyle(compact: true, tint: theme.accent))
+                }
+            }
+        }
+        .neonCard(padding: 10)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if track.isMatchedInLibrary || track.canPreviewStream {
+                store.playExternalSearchTrack(track)
+            }
         }
     }
 

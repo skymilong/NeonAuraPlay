@@ -84,14 +84,40 @@ struct NeonAuraRootView: View {
             }
         }
         .fullScreenCover(isPresented: $store.isFullscreen) {
-            Group {
+            ZStack(alignment: .top) {
                 if store.appMode == .MUSIC {
                     MusicFullscreenStage()
                 } else {
                     VideoFullscreenStage()
                 }
+
+                // v1.0.12: Mount toast & error banners inside fullScreenCover so Favorite /
+                // Add-to-Playlist feedback is immediately visible while playing fullscreen.
+                VStack(spacing: 8) {
+                    if let err = store.errorMessage, !err.isEmpty {
+                        GlobalErrorBanner(message: err) {
+                            store.errorMessage = nil
+                        }
+                    }
+                    if let toast = store.toastMessage, !toast.isEmpty {
+                        GlobalToastBanner(message: toast) {
+                            store.toastMessage = nil
+                        }
+                    }
+                }
+                .padding(.top, horizontalSizeClass == .regular ? 18 : 54)
+                .animation(.easeInOut(duration: 0.22), value: store.toastMessage)
+                .animation(.easeInOut(duration: 0.22), value: store.errorMessage)
             }
             .environment(\.neonTheme, theme)
+        }
+        .sheet(
+            isPresented: Binding(
+                get: { store.subscriptionHub.isSheetOpen },
+                set: { if !$0 { store.closeSubscriptionUpdatesSheet() } }
+            )
+        ) {
+            SubscriptionUpdatesSheet().environment(\.neonTheme, theme)
         }
         .sheet(isPresented: $showingLanQr) {
             LanQrDialog().environment(\.neonTheme, theme)
@@ -192,6 +218,8 @@ struct NeonAuraRootView: View {
         .onChange(of: scenePhase) { phase in
             if phase == .background || phase == .inactive {
                 store.onAppBackgrounded()
+            } else if phase == .active {
+                store.onAppForegrounded()
             }
         }
     }
@@ -271,6 +299,13 @@ struct NeonAuraRootView: View {
 
             if store.appMode == .MUSIC {
                 if store.settings.chartBridgeConfig.isConfigured {
+                    topBarIconButton(
+                        icon: store.subscriptionHub.unreadCount > 0 ? "bell.badge.fill" : "bell",
+                        label: "订阅更新提醒",
+                        highlighted: store.subscriptionHub.unreadCount > 0
+                    ) {
+                        store.openSubscriptionUpdatesSheet()
+                    }
                     topBarIconButton(
                         icon: "arrow.down.circle.fill",
                         label: "补全入库进度",
@@ -544,6 +579,14 @@ struct NeonAuraRootView: View {
                     }
                     if store.appMode == .MUSIC {
                         if store.settings.chartBridgeConfig.isConfigured {
+                            sidebarToolRow(
+                                icon: store.subscriptionHub.unreadCount > 0 ? "bell.badge.fill" : "bell",
+                                title: "订阅更新提醒",
+                                badge: store.subscriptionHub.unreadCount > 0 ? "\(store.subscriptionHub.unreadCount)" : nil,
+                                badgeColor: theme.tertiary
+                            ) {
+                                store.openSubscriptionUpdatesSheet()
+                            }
                             sidebarToolRow(
                                 icon: "arrow.down.circle.fill",
                                 title: "补全入库进度",

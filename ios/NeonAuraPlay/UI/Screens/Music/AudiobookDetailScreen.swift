@@ -310,24 +310,42 @@ struct AudiobookDetailScreen: View {
                         }
                     }
 
-                    if let first = detail.segmentTracks.first {
-                        let resumeIdx = detail.segmentTracks.firstIndex(where: { $0.playbackPositionMs > 5_000 })
-                        let targetTrack = resumeIdx.map { detail.segmentTracks[$0] } ?? first
-                        let startOffset = detail.activeSegment?.startOffset ?? 0
-                        let knownAsc = AudiobookPagination.ascendingIndexForSegmentItem(
-                            segmentStartOffset: startOffset,
-                            indexInSegment: resumeIdx ?? 0,
-                            totalEpisodes: max(detail.totalEpisodes, detail.segmentTracks.count),
-                            sortAscending: detail.sortAscending
-                        )
-                        Button {
-                            store.playAudiobookEpisode(targetTrack, knownAscendingIndex: knownAsc)
-                        } label: {
-                            Label(resumeIdx != nil ? "继续上次进度" : "开始收听", systemImage: "play.fill")
+                    HStack(spacing: 8) {
+                        if let first = detail.segmentTracks.first {
+                            let resumeIdx = detail.segmentTracks.firstIndex(where: { $0.playbackPositionMs > 5_000 })
+                            let targetTrack = resumeIdx.map { detail.segmentTracks[$0] } ?? first
+                            let startOffset = detail.activeSegment?.startOffset ?? 0
+                            let knownAsc = AudiobookPagination.ascendingIndexForSegmentItem(
+                                segmentStartOffset: startOffset,
+                                indexInSegment: resumeIdx ?? 0,
+                                totalEpisodes: max(detail.totalEpisodes, detail.segmentTracks.count),
+                                sortAscending: detail.sortAscending
+                            )
+                            Button {
+                                store.playAudiobookEpisode(targetTrack, knownAscendingIndex: knownAsc)
+                            } label: {
+                                Label(resumeIdx != nil ? "继续上次进度" : "开始收听", systemImage: "play.fill")
+                            }
+                            .buttonStyle(NeonPrimaryButtonStyle(compact: true))
                         }
-                        .buttonStyle(NeonPrimaryButtonStyle(compact: true))
-                        .padding(.top, 2)
+
+                        if store.settings.chartBridgeConfig.isConfigured {
+                            let isSub = store.isAlbumSubscribed(album.id)
+                            let isBusy = store.subscriptionHub.togglingAlbumIds.contains(album.id)
+                            Button {
+                                store.toggleAlbumSubscription(album)
+                            } label: {
+                                if isBusy {
+                                    ProgressView().scaleEffect(0.72)
+                                } else {
+                                    Label(isSub ? "已订阅" : "订阅更新", systemImage: isSub ? "bell.fill" : "bell")
+                                }
+                            }
+                            .buttonStyle(NeonSecondaryButtonStyle(compact: true, tint: isSub ? theme.accent : theme.textSecondary))
+                            .disabled(isBusy)
+                        }
                     }
+                    .padding(.top, 2)
                 }
                 Spacer(minLength: 0)
             }

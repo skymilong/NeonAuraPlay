@@ -78,7 +78,10 @@ public final class JellyfinApiClient {
         album: String = "",
         durationMs: Int64 = 0,
         fallbackImageUrl: String? = nil,
-        isFavorite: Bool = false
+        isFavorite: Bool = false,
+        albumId: String? = nil,
+        hasLyrics: Bool = false,
+        itemType: String = "Audio"
     ) -> JellyfinTrack? {
         let cleanId = itemId.trimmed
         let token = config.apiKey.trimmed
@@ -92,13 +95,29 @@ public final class JellyfinApiClient {
             title: title.trimmed.isEmpty ? "未知曲目" : title.trimmed,
             artist: artist.trimmed.isEmpty ? "未知歌手" : artist.trimmed,
             album: album.trimmed,
+            albumId: albumId?.trimmed.nonEmpty,
             durationMs: max(0, durationMs),
             imageUrl: primaryImage,
             streamUrl: stream.absoluteString,
             authHeader: authHeaders(token: token)["Authorization"],
-            itemType: "Audio",
+            hasLyrics: hasLyrics,
+            itemType: itemType.trimmed.isEmpty ? "Audio" : itemType.trimmed,
             isFavorite: isFavorite
         )
+    }
+
+    public static func buildPrimaryImageUrl(
+        config: JellyfinConfig,
+        itemId: String,
+        imageTag: String? = nil,
+        maxWidth: Int = 480
+    ) -> String? {
+        let cleanId = itemId.trimmed
+        guard !cleanId.isEmpty else { return nil }
+        var query: [String: String] = ["maxWidth": String(maxWidth), "quality": "90"]
+        if let tag = imageTag?.trimmed.nonEmpty { query["tag"] = tag }
+        if !config.apiKey.trimmed.isEmpty { query["api_key"] = config.apiKey.trimmed }
+        return try? HTTPUtilities.url(base: config.serverUrl, path: "/Items/\(cleanId)/Images/Primary", query: query).absoluteString
     }
 
     public func buildDirectTrackResolved(
@@ -109,7 +128,10 @@ public final class JellyfinApiClient {
         album: String = "",
         durationMs: Int64 = 0,
         fallbackImageUrl: String? = nil,
-        isFavorite: Bool = false
+        isFavorite: Bool = false,
+        albumId: String? = nil,
+        hasLyrics: Bool = false,
+        itemType: String = "Audio"
     ) async -> JellyfinTrack? {
         if let direct = buildDirectTrack(
             config: config,
@@ -119,7 +141,10 @@ public final class JellyfinApiClient {
             album: album,
             durationMs: durationMs,
             fallbackImageUrl: fallbackImageUrl,
-            isFavorite: isFavorite
+            isFavorite: isFavorite,
+            albumId: albumId,
+            hasLyrics: hasLyrics,
+            itemType: itemType
         ) {
             return direct
         }
@@ -132,7 +157,10 @@ public final class JellyfinApiClient {
             album: album,
             durationMs: durationMs,
             fallbackImageUrl: fallbackImageUrl,
-            isFavorite: isFavorite
+            isFavorite: isFavorite,
+            albumId: albumId,
+            hasLyrics: hasLyrics,
+            itemType: itemType
         )
     }
 
@@ -384,59 +412,183 @@ public final class JellyfinApiClient {
         return (resume + recent).filter { seen.insert($0.id).inserted }
     }
 
+    public struct FavoriteWriteEndpoint: Equatable, Sendable {
+        public let path: String
+        public let query: [String: String]
+        public let method: String
+        public let useJsonUserDataBody: Bool
+
+        public init(path: String, query: [String: String] = [:], method: String, useJsonUserDataBody: Bool = false) {
+            self.path = path
+            self.query = query
+            self.method = method
+            self.useJsonUserDataBody = useJsonUserDataBody
+        }
+    }
+
+    public static func buildFavoriteWriteEndpoints(userId: String, itemId: String, favorite: Bool) -> [FavoriteWriteEndpoint] {
+        let method = favorite ? "POST" : "DELETE"
+        let cleanUser = userId.trimmed
+        let cleanItem = itemId.trimmed
+        var list: [FavoriteWriteEndpoint] = []
+        if !cleanUser.isEmpty {
+            // 1. Standard Jellyfin 10.8–10.11+ favorite endpoint
+            list.append(FavoriteWriteEndpoint(path: "/Users/\(cleanUser)/FavoriteItems/\(cleanItem)", method: method))
+            // 2. Jellyfin 10.10+ userId-query favorite endpoint
+            list.append(FavoriteWriteEndpoint(path: "/UserFavoriteItems/\(cleanItem)", query: ["userId": cleanUser], method: method))
+        }
+        // 3. Token-scoped favorite endpoint
+        list.append(FavoriteWriteEndpoint(path: "/UserFavoriteItems/\(cleanItem)", method: method))
+        // 4. Direct UserData JSON fallback (when reverse proxies block DELETE or empty-body POST)
+        if !cleanUser.isEmpty {
+            list.append(FavoriteWriteEndpoint(path: "/UserItems/\(cleanItem)/UserData", query: ["userId": cleanUser], method: "POST", useJsonUserDataBody: true))
+        }
+        return list
+    }
+
+    public static func buildFavoriteFetchRequests(userId: String, parentId: String? = nil, limit: Int = 200) -> [(path: String, query: [String: String])] {
+        let cleanUser = userId.trimmed
+        let fields = "Genres,Overview,PrimaryImageAspectRatio,MediaSources,UserData"
+        let safeLimit = String(max(1, limit))
+        var candidates: [(path: String, query: [String: String])] = []
+        let appendParent: ([String: String]) -> [String: String] = { base in
+            var q = base
+            if let p = parentId?.trimmed.nonEmpty { q["ParentId"] = p }
+            return q
+        }
+        // 1. Standard user-scoped Audio + AudioBook
+        candidates.append((
+            "/Users/\(cleanUser)/Items",
+            appendParent([
+                "IncludeItemTypes": "Audio,AudioBook",
+                "Recursive": "true",
+                "Filters": "IsFavorite",
+                "EnableUserData": "true",
+                "Fields": fields,
+                "SortBy": "DateCreated",
+                "SortOrder": "Descending",
+                "Limit": safeLimit
+            ])
+        ))
+        // 2. Pure Audio (some Jellyfin versions return 0 items when AudioBook is combined)
+        candidates.append((
+            "/Users/\(cleanUser)/Items",
+            appendParent([
+                "IncludeItemTypes": "Audio",
+                "Recursive": "true",
+                "Filters": "IsFavorite",
+                "EnableUserData": "true",
+                "Fields": fields,
+                "SortBy": "DateCreated",
+                "SortOrder": "Descending",
+                "Limit": safeLimit
+            ])
+        ))
+        // 3. Modern Jellyfin 10.10+ root /Items with IsFavorite=true (Audio,AudioBook)
+        candidates.append((
+            "/Items",
+            appendParent([
+                "UserId": cleanUser,
+                "IncludeItemTypes": "Audio,AudioBook",
+                "Recursive": "true",
+                "IsFavorite": "true",
+                "EnableUserData": "true",
+                "Fields": fields,
+                "SortBy": "DateCreated",
+                "SortOrder": "Descending",
+                "Limit": safeLimit
+            ])
+        ))
+        // 4. Modern root /Items with pure Audio
+        candidates.append((
+            "/Items",
+            appendParent([
+                "UserId": cleanUser,
+                "IncludeItemTypes": "Audio",
+                "Recursive": "true",
+                "IsFavorite": "true",
+                "EnableUserData": "true",
+                "Fields": fields,
+                "SortBy": "DateCreated",
+                "SortOrder": "Descending",
+                "Limit": safeLimit
+            ])
+        ))
+        // 5. MediaTypes=Audio fallback (handles custom audio subtypes)
+        candidates.append((
+            "/Users/\(cleanUser)/Items",
+            appendParent([
+                "MediaTypes": "Audio",
+                "Recursive": "true",
+                "EnableUserData": "true",
+                "Filters": "IsFavorite",
+                "SortBy": "SortName",
+                "SortOrder": "Ascending",
+                "Fields": fields,
+                "Limit": safeLimit
+            ])
+        ))
+        return candidates
+    }
+
+    /// Case-insensitive `IsFavorite` / `isFavorite` parser supporting both direct UserData and nested `UserData` objects.
+    public static func parseFavoriteFlagFromJson(_ data: Data) -> Bool? {
+        guard !data.isEmpty,
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            return nil
+        }
+        for (k, v) in obj {
+            if k.caseInsensitiveCompare("IsFavorite") == .orderedSame {
+                if let b = v as? Bool { return b }
+                if let n = v as? NSNumber { return n.boolValue }
+            }
+        }
+        for (k, v) in obj {
+            if k.caseInsensitiveCompare("UserData") == .orderedSame, let nested = v as? [String: Any] {
+                for (nk, nv) in nested where nk.caseInsensitiveCompare("IsFavorite") == .orderedSame {
+                    if let b = nv as? Bool { return b }
+                    if let n = nv as? NSNumber { return n.boolValue }
+                }
+            }
+        }
+        return nil
+    }
+
     public func fetchFavoriteTracks(_ config: JellyfinConfig, parentId: String? = nil, limit: Int = 200) async throws -> [JellyfinTrack] {
-        var query: [String: String] = [
-            "IncludeItemTypes": "Audio,AudioBook",
-            "Recursive": "true",
-            "Filters": "IsFavorite",
-            "EnableUserData": "true",
-            "Fields": trackFields,
-            "SortBy": "DateCreated",
-            "SortOrder": "Descending",
-            "Limit": String(limit)
-        ]
-        if let parentId = parentId?.trimmed.nonEmpty { query["ParentId"] = parentId }
-        var primaryError: Error?
-        var list: [JellyfinTrack] = []
         do {
-            list = try await tracks(config, path: "/Users/\(config.userId)/Items", query: query)
-        } catch {
-            primaryError = error
+            return try await fetchFavoriteTracksOnce(config, parentId: parentId, limit: limit)
+        } catch let error as NeonError {
+            // Single re-auth retry on 401 when username/password are configured
+            if error.localizedDescription.contains("401"),
+               !config.username.trimmed.isEmpty, !config.password.isEmpty {
+                var reauthCfg = config
+                reauthCfg.apiKey = ""
+                if let refreshed = try? await authenticateAndTest(reauthCfg) {
+                    return try await fetchFavoriteTracksOnce(refreshed.resolvedConfig, parentId: parentId, limit: limit)
+                }
+            }
+            throw error
         }
-        if !list.isEmpty {
-            return list.map { var t = $0; t.isFavorite = true; return t }
-        }
+    }
 
-        // Second fallback: Jellyfin 10.10+ root /Items?UserId=...&IsFavorite=true
-        var v10Query = query
-        v10Query.removeValue(forKey: "Filters")
-        v10Query["UserId"] = config.userId
-        v10Query["IsFavorite"] = "true"
-        let modernList = try? await tracks(config, path: "/Items", query: v10Query)
-        if let modernList, !modernList.isEmpty {
-            return modernList.map { var t = $0; t.isFavorite = true; return t }
+    private func fetchFavoriteTracksOnce(_ config: JellyfinConfig, parentId: String?, limit: Int) async throws -> [JellyfinTrack] {
+        let requests = Self.buildFavoriteFetchRequests(userId: config.userId, parentId: parentId, limit: limit)
+        var firstError: Error?
+        var anySucceeded = false
+        for req in requests {
+            do {
+                let list = try await tracks(config, path: req.path, query: req.query)
+                anySucceeded = true
+                if !list.isEmpty {
+                    return list.map { var t = $0; t.isFavorite = true; return t }
+                }
+            } catch {
+                if firstError == nil { firstError = error }
+            }
         }
-
-        // Third fallback: MediaTypes=Audio without IncludeItemTypes (handles custom audio subtypes)
-        var mediaTypeQuery: [String: String] = [
-            "MediaTypes": "Audio",
-            "Recursive": "true",
-            "EnableUserData": "true",
-            "Filters": "IsFavorite",
-            "SortBy": "SortName",
-            "SortOrder": "Ascending",
-            "Fields": trackFields,
-            "Limit": String(limit)
-        ]
-        if let parentId = parentId?.trimmed.nonEmpty { mediaTypeQuery["ParentId"] = parentId }
-        if let mediaTypeList = try? await tracks(config, path: "/Users/\(config.userId)/Items", query: mediaTypeQuery), !mediaTypeList.isEmpty {
-            return mediaTypeList.map { var t = $0; t.isFavorite = true; return t }
-        }
-        if let modernList {
-            return modernList.map { var t = $0; t.isFavorite = true; return t }
-        }
-        if let primaryError { throw primaryError }
-        return list.map { var t = $0; t.isFavorite = true; return t }
+        if anySucceeded { return [] }
+        if let firstError { throw firstError }
+        return []
     }
 
     public func fetchInstantMix(_ config: JellyfinConfig, itemId: String, limit: Int = 50) async throws -> [JellyfinTrack] {
@@ -445,51 +597,103 @@ public final class JellyfinApiClient {
 
     @discardableResult
     public func setItemFavorite(_ config: JellyfinConfig, itemId: String, favorite: Bool) async throws -> Bool {
-        let method = favorite ? "POST" : "DELETE"
-        let candidates: [(path: String, query: [String: String], method: String, body: [String: Any]?)] = [
-            ("/UserFavoriteItems/\(itemId)", ["userId": config.userId], method, nil),
-            ("/Users/\(config.userId)/FavoriteItems/\(itemId)", [:], method, nil),
-            ("/UserFavoriteItems/\(itemId)", [:], method, nil),
-            ("/UserItems/\(itemId)/UserData", ["userId": config.userId], "POST", ["IsFavorite": favorite])
-        ]
-        for candidate in candidates {
-            guard let response = try? await sendRaw(config, path: candidate.path, query: candidate.query, method: candidate.method, body: candidate.body),
-                  (200...299).contains(response.status) else { continue }
-            let contentType = response.headers.first(where: { $0.key.lowercased() == "content-type" })?.value.lowercased() ?? ""
-            let text = (String(data: response.data, encoding: .utf8) ?? "").trimmed
-            if contentType.contains("text/html") || text.hasPrefix("<") { continue }
-            if !text.isEmpty {
-                guard let obj = (try? JSONSerialization.jsonObject(with: response.data)) as? [String: Any] else { continue }
-                if let confirmed = obj["IsFavorite"] as? Bool {
-                    if confirmed == favorite { return true }
-                    continue
-                }
-            }
-            // HTTP 204 or JSON without explicit IsFavorite field: MUST verify readback on server
-            if let readBack = await verifyItemFavoriteOnServer(config, itemId: itemId), readBack == favorite {
-                return true
+        let firstAttempt = try await setItemFavoriteOnce(config, itemId: itemId, favorite: favorite)
+        if firstAttempt.succeeded { return true }
+
+        // Single re-auth retry on 401 when credentials exist
+        if firstAttempt.sawUnauthorized,
+           !config.username.trimmed.isEmpty, !config.password.isEmpty {
+            var reauthCfg = config
+            reauthCfg.apiKey = ""
+            if let refreshed = try? await authenticateAndTest(reauthCfg) {
+                let secondAttempt = try await setItemFavoriteOnce(refreshed.resolvedConfig, itemId: itemId, favorite: favorite)
+                if secondAttempt.succeeded { return true }
+                throw NeonError.invalid(secondAttempt.lastError ?? "收藏状态写入失败，请检查 Jellyfin 账号权限")
             }
         }
-        return false
+        throw NeonError.invalid(firstAttempt.lastError ?? "收藏状态写入失败，请检查 Jellyfin 连接与账号权限")
+    }
+
+    private func setItemFavoriteOnce(
+        _ config: JellyfinConfig,
+        itemId: String,
+        favorite: Bool
+    ) async throws -> (succeeded: Bool, sawUnauthorized: Bool, lastError: String?) {
+        let endpoints = Self.buildFavoriteWriteEndpoints(userId: config.userId, itemId: itemId, favorite: favorite)
+        var saw401 = false
+        var lastError: String?
+
+        for candidate in endpoints {
+            let body: [String: Any]? = candidate.useJsonUserDataBody ? ["IsFavorite": favorite] : nil
+            var response: HTTPResult
+            do {
+                response = try await sendRaw(config, path: candidate.path, query: candidate.query, method: candidate.method, body: body)
+            } catch {
+                lastError = error.localizedDescription
+                continue
+            }
+            if response.status == 401 {
+                saw401 = true
+                lastError = "Jellyfin 鉴权已过期 (HTTP 401)"
+                continue
+            }
+            // Retry bare empty-body POST without JSON Content-Type if proxy returned 400/415
+            if (response.status == 400 || response.status == 415), candidate.method == "POST", !candidate.useJsonUserDataBody {
+                if let retryUrl = try? HTTPUtilities.url(base: config.serverUrl, path: candidate.path, query: candidate.query) {
+                    var bareReq = URLRequest(url: retryUrl)
+                    bareReq.httpMethod = "POST"
+                    bareReq.httpBody = Data()
+                    for (k, v) in authHeaders(token: config.apiKey) {
+                        bareReq.setValue(v, forHTTPHeaderField: k)
+                    }
+                    if let retryResp = try? await transport.send(bareReq) {
+                        response = retryResp
+                    }
+                }
+            }
+            guard (200...299).contains(response.status) else {
+                lastError = "HTTP \(response.status)"
+                continue
+            }
+            let contentType = response.headers.first(where: { $0.key.lowercased() == "content-type" })?.value.lowercased() ?? ""
+            let text = (String(data: response.data, encoding: .utf8) ?? "").trimmed
+            if contentType.contains("text/html") || text.hasPrefix("<") {
+                lastError = "服务返回非 JSON 响应"
+                continue
+            }
+            if let confirmed = Self.parseFavoriteFlagFromJson(response.data) {
+                if confirmed == favorite {
+                    return (true, saw401, nil)
+                }
+                lastError = "服务端返回收藏状态不匹配"
+                continue
+            }
+            // HTTP 204 or JSON without explicit IsFavorite field: verify readback on server
+            if let readBack = await verifyItemFavoriteOnServer(config, itemId: itemId), readBack == favorite {
+                return (true, saw401, nil)
+            }
+            // Standard FavoriteItems / UserFavoriteItems HTTP 200/204 accepted even if readback endpoint is disabled
+            if !candidate.useJsonUserDataBody && (response.status == 200 || response.status == 204) && text.isEmpty {
+                return (true, saw401, nil)
+            }
+        }
+        return (false, saw401, lastError)
     }
 
     private func verifyItemFavoriteOnServer(_ config: JellyfinConfig, itemId: String) async -> Bool? {
         // 1. Direct UserData endpoint
         if let resp = try? await send(config, path: "/UserItems/\(itemId)/UserData", query: ["userId": config.userId]),
-           let json = try? resp.json(),
-           let value = json["IsFavorite"] as? Bool {
+           let value = Self.parseFavoriteFlagFromJson(resp.data) {
             return value
         }
         // 2. Universal /Users/{userId}/Items/{itemId}?EnableUserData=true&Fields=UserData
         if let resp = try? await send(config, path: "/Users/\(config.userId)/Items/\(itemId)", query: ["EnableUserData": "true", "Fields": "UserData"]),
-           let json = try? resp.json(),
-           let value = json.object("UserData")["IsFavorite"] as? Bool {
+           let value = Self.parseFavoriteFlagFromJson(resp.data) {
             return value
         }
         // 3. Jellyfin 10.10+ /Items/{itemId}?userId=...&EnableUserData=true&Fields=UserData
         if let resp = try? await send(config, path: "/Items/\(itemId)", query: ["userId": config.userId, "EnableUserData": "true", "Fields": "UserData"]),
-           let json = try? resp.json(),
-           let value = json.object("UserData")["IsFavorite"] as? Bool {
+           let value = Self.parseFavoriteFlagFromJson(resp.data) {
             return value
         }
         return nil

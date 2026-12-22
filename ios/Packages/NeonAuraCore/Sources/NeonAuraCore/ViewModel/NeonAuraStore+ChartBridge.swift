@@ -28,7 +28,7 @@ public enum ChartImportTasksCodec {
             copy.taskId = tid
             copy.title = title
             copy.artist = item.artist.trimmed.isEmpty ? "未知歌手" : item.artist.trimmed
-            if let jfId = item.jellyfinItemId?.trimmed, !jfId.isEmpty, item.status != .FAILED {
+            if let jfId = item.jellyfinItemId?.trimmed, !jfId.isEmpty, item.status != .FAILED && item.status != .CANCELED {
                 copy.jellyfinItemId = jfId
                 copy.status = .DONE
             }
@@ -116,6 +116,25 @@ public enum ChartTrackMatchHelper {
             }
         }
         return bestScore >= 60 ? bestTrack : nil
+    }
+
+    /// Anti-duplicate guard (v1.0.12): locates an existing in-flight, completed, or pending-review
+    /// import task for the same `(title, artist)` song key so users cannot accidentally double-submit.
+    public static func findBlockingExistingImportTask(
+        title: String,
+        artist: String,
+        tasks: [ChartImportTaskItem],
+        ignoreTaskId: String? = nil
+    ) -> ChartImportTaskItem? {
+        let targetKey = MediaFileParser.normalizeSongKey(title: title, artist: artist)
+        guard !targetKey.isEmpty else { return nil }
+        let cleanIgnore = ignoreTaskId?.trimmed
+        return tasks.first { task in
+            if let cleanIgnore, !cleanIgnore.isEmpty, task.taskId == cleanIgnore { return false }
+            let key = MediaFileParser.normalizeSongKey(title: task.title, artist: task.artist)
+            guard key == targetKey else { return false }
+            return task.status.isInFlight || task.status == .DONE || task.status == .NEEDS_REVIEW
+        }
     }
 }
 
@@ -374,6 +393,9 @@ extension NeonAuraStore {
                 self.chartHub.testStatus = msg
                 self.log("榜单服务连通成功：\(cleanConfig.baseUrl) (\(charts.count) 个榜单)")
                 self.toastMessage = "榜单扩展服务已保存：\(msg)"
+                if self.settings.jellyfinConfig.isConfigured {
+                    self.loadSubscriptionsAndUpdates(force: true, silent: true)
+                }
             } catch {
                 let msg = error.localizedDescription
                 self.chartHub.isTesting = false
@@ -386,12 +408,21 @@ extension NeonAuraStore {
 
     public func clearChartBridgeConfig() {
         cancelAllChartImportPolls()
+        externalSearchTask?.cancel()
+        subscriptionLoadTask?.cancel()
         chartAutoLoadKey = nil
         editSettings {
             $0.chartBridgeConfig = ChartBridgeConfig()
             $0.chartImportTasksJson = "[]"
         }
         chartHub = ChartHubUiState()
+        subscriptionHub = SubscriptionHubUiState()
+        mediaSearch.externalTracks = []
+        mediaSearch.isSearchingExternal = false
+        mediaSearch.externalSearchAttempted = false
+        mediaSearch.externalSearchError = nil
+        mediaSearch.externalSearchUnsupported = false
+        if mediaSearch.musicTab == .EXTERNAL { mediaSearch.musicTab = .ALL }
         toastMessage = "已清除榜单扩展服务配置"
     }
 
@@ -832,6 +863,50 @@ extension NeonAuraStore {
     }
 
     public func retryChartImportTask(_ task: ChartImportTaskItem) {
+        let cfg = settings.chartBridgeConfig
+        guard cfg.isConfigured else {
+            toastMessage = "请先在设置中配置榜单扩展服务"
+            return
+        }
+        let cleanTaskId = task.taskId.trimmed
+        if !cleanTaskId.isEmpty && !cleanTaskId.hasPrefix("local_") {
+            guard !chartHub.busyTaskIds.contains(cleanTaskId) else { return }
+            chartHub.busyTaskIds.insert(cleanTaskId)
+            Task { [weak self] in
+                guard let self else { return }
+                defer { self.chartHub.busyTaskIds.remove(cleanTaskId) }
+                do {
+                    let poll = try await self.chartBridge.retryImportTaskById(config: cfg, taskId: cleanTaskId)
+                    self.applyPollResultToState(
+                        taskId: cleanTaskId,
+                        trackKey: task.trackKey,
+                        trackTitle: task.title,
+                        trackArtist: task.artist,
+                        poll: poll
+                    )
+                    if poll.status.isInFlight {
+                        self.startPollingChartImportTask(config: cfg, taskId: cleanTaskId, trackKey: task.trackKey, trackTitle: task.title)
+                    }
+                    self.toastMessage = "已重新提交《\(task.title)》补全任务"
+                } catch {
+                    // Fallback to fresh submit when server doesn't have the old task record
+                    self.submitChartImportInternal(
+                        trackKey: task.trackKey,
+                        title: task.title,
+                        artist: task.artist,
+                        album: task.album,
+                        coverUrl: task.coverUrl,
+                        sourceChartId: task.sourceChartId,
+                        sourceChartName: task.sourceChartName,
+                        sourceRef: task.sourceRef,
+                        alreadyMatched: false,
+                        inFlightStatus: nil,
+                        replaceTaskId: task.taskId
+                    )
+                }
+            }
+            return
+        }
         submitChartImportInternal(
             trackKey: task.trackKey,
             title: task.title,
@@ -844,6 +919,311 @@ extension NeonAuraStore {
             alreadyMatched: false,
             inFlightStatus: nil,
             replaceTaskId: task.taskId
+        )
+    }
+
+    /// Approves a metadata review task (`POST /api/v1/requests/{taskId}/approve`) and resumes polling
+    /// so any currently playing preview still hot-swaps seamlessly to lossless upon completion.
+    public func approveChartImportTask(
+        taskId: String,
+        title: String,
+        artist: String,
+        album: String
+    ) {
+        let cfg = settings.chartBridgeConfig
+        let cleanId = taskId.trimmed
+        guard cfg.isConfigured, !cleanId.isEmpty, !chartHub.busyTaskIds.contains(cleanId) else { return }
+        guard let task = chartHub.importTasks.first(where: { $0.taskId == cleanId }) else { return }
+        chartHub.busyTaskIds.insert(cleanId)
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.chartHub.busyTaskIds.remove(cleanId) }
+            do {
+                let poll = try await self.chartBridge.approveImportTask(
+                    config: cfg,
+                    taskId: cleanId,
+                    title: title,
+                    artist: artist,
+                    album: album
+                )
+                self.updateChartImportTaskById(cleanId) { cur in
+                    var copy = cur
+                    if !title.trimmed.isEmpty { copy.title = title.trimmed }
+                    if !artist.trimmed.isEmpty { copy.artist = artist.trimmed }
+                    copy.album = album.trimmed
+                    copy.reviewType = .NONE
+                    return copy
+                }
+                self.applyPollResultToState(
+                    taskId: cleanId,
+                    trackKey: task.trackKey,
+                    trackTitle: title.trimmed.isEmpty ? task.title : title.trimmed,
+                    trackArtist: artist.trimmed.isEmpty ? task.artist : artist.trimmed,
+                    poll: poll
+                )
+                if poll.status == .DONE {
+                    let switched = await self.resolveCompletedImportAndAutoUpgrade(
+                        taskId: cleanId,
+                        trackKey: task.trackKey,
+                        title: title.trimmed.isEmpty ? task.title : title.trimmed,
+                        artist: artist.trimmed.isEmpty ? task.artist : artist.trimmed,
+                        album: album.trimmed,
+                        coverUrl: task.coverUrl,
+                        preferredItemId: poll.jellyfinItemId ?? task.jellyfinItemId,
+                        maxAttempts: 3
+                    )
+                    self.toastMessage = switched
+                        ? "已审核通过并自动切换为无损音源"
+                        : "已审核通过，《\(title.trimmed.isEmpty ? task.title : title.trimmed)》已入库"
+                } else {
+                    self.startPollingChartImportTask(
+                        config: cfg,
+                        taskId: cleanId,
+                        trackKey: task.trackKey,
+                        trackTitle: title.trimmed.isEmpty ? task.title : title.trimmed
+                    )
+                    self.toastMessage = "已审核通过，正在完成入库扫描"
+                }
+            } catch {
+                self.toastMessage = "审核提交失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Resolves a duplicate conflict review task (`replace` / `keep` / `cancel`).
+    public func resolveChartImportConflict(
+        taskId: String,
+        action: String,
+        title: String? = nil,
+        artist: String? = nil,
+        album: String? = nil
+    ) {
+        let cfg = settings.chartBridgeConfig
+        let cleanId = taskId.trimmed
+        guard cfg.isConfigured, !cleanId.isEmpty, !chartHub.busyTaskIds.contains(cleanId) else { return }
+        guard let task = chartHub.importTasks.first(where: { $0.taskId == cleanId }) else { return }
+        chartHub.busyTaskIds.insert(cleanId)
+        let cleanAction = action.trimmed.lowercased()
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.chartHub.busyTaskIds.remove(cleanId) }
+            do {
+                let poll = try await self.chartBridge.resolveImportConflict(
+                    config: cfg,
+                    taskId: cleanId,
+                    action: cleanAction,
+                    title: title,
+                    artist: artist,
+                    album: album
+                )
+                let nextTitle = (cleanAction == "keep" ? title?.trimmed.nilIfEmpty : nil) ?? task.title
+                let nextArtist = (cleanAction == "keep" ? artist?.trimmed.nilIfEmpty : nil) ?? task.artist
+                let nextAlbum = (cleanAction == "keep" ? album?.trimmed : nil) ?? task.album
+                self.updateChartImportTaskById(cleanId) { cur in
+                    var copy = cur
+                    copy.title = nextTitle
+                    copy.artist = nextArtist
+                    copy.album = nextAlbum
+                    copy.reviewType = .NONE
+                    return copy
+                }
+                self.applyPollResultToState(
+                    taskId: cleanId,
+                    trackKey: task.trackKey,
+                    trackTitle: nextTitle,
+                    trackArtist: nextArtist,
+                    poll: poll
+                )
+                if cleanAction == "cancel" || poll.status == .CANCELED {
+                    self.chartImportPollTasks[cleanId]?.cancel()
+                    self.chartImportPollTasks.removeValue(forKey: cleanId)
+                    self.toastMessage = "已取消《\(task.title)》的冲突入库"
+                } else if poll.status == .DONE {
+                    let switched = await self.resolveCompletedImportAndAutoUpgrade(
+                        taskId: cleanId,
+                        trackKey: task.trackKey,
+                        title: nextTitle,
+                        artist: nextArtist,
+                        album: nextAlbum,
+                        coverUrl: task.coverUrl,
+                        preferredItemId: poll.jellyfinItemId ?? task.jellyfinItemId,
+                        maxAttempts: 3
+                    )
+                    self.toastMessage = switched
+                        ? "冲突已处理并自动切换为无损音源"
+                        : "冲突已处理，《\(nextTitle)》已入库"
+                } else {
+                    self.startPollingChartImportTask(config: cfg, taskId: cleanId, trackKey: task.trackKey, trackTitle: nextTitle)
+                    self.toastMessage = cleanAction == "replace" ? "已选择覆盖原曲，正在入库..." : "已选择保留两版，正在入库..."
+                }
+            } catch {
+                self.toastMessage = "处理重名冲突失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Cancels an active or pending-review import task (`POST /api/v1/requests/{taskId}/cancel`).
+    public func cancelChartImportTask(taskId: String) {
+        let cfg = settings.chartBridgeConfig
+        let cleanId = taskId.trimmed
+        guard !cleanId.isEmpty, !chartHub.busyTaskIds.contains(cleanId) else { return }
+        guard let task = chartHub.importTasks.first(where: { $0.taskId == cleanId }) else { return }
+        chartImportPollTasks[cleanId]?.cancel()
+        chartImportPollTasks.removeValue(forKey: cleanId)
+
+        if !cfg.isConfigured || cleanId.hasPrefix("local_") {
+            updateChartImportTaskById(cleanId) { cur in
+                var copy = cur
+                copy.status = .CANCELED
+                copy.message = "已取消"
+                copy.updatedAtMs = Date.nowMilliseconds
+                return copy
+            }
+            toastMessage = "已取消《\(task.title)》补全任务"
+            return
+        }
+
+        chartHub.busyTaskIds.insert(cleanId)
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.chartHub.busyTaskIds.remove(cleanId) }
+            do {
+                let poll = try await self.chartBridge.cancelImportTask(config: cfg, taskId: cleanId)
+                self.applyPollResultToState(
+                    taskId: cleanId,
+                    trackKey: task.trackKey,
+                    trackTitle: task.title,
+                    trackArtist: task.artist,
+                    poll: poll
+                )
+                self.toastMessage = "已取消《\(task.title)》补全任务"
+            } catch {
+                self.toastMessage = "取消任务失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    // MARK: - Optional External Music Search (v1.0.11 / v1.0.12)
+
+    public func triggerExternalMusicSearch(_ rawQuery: String? = nil, autoFallback: Bool = false) {
+        let clean = (rawQuery ?? mediaSearch.query).trimmed
+        guard !clean.isEmpty else { return }
+        let cfg = settings.chartBridgeConfig
+        guard cfg.isConfigured else {
+            if !autoFallback { toastMessage = "请先在设置中配置音乐扩展服务" }
+            return
+        }
+        guard !isSelectedLibrarySpecificallyAudiobook else { return }
+
+        externalSearchTask?.cancel()
+        mediaSearch.isSearchingExternal = true
+        mediaSearch.externalSearchAttempted = true
+        mediaSearch.externalSearchError = nil
+        mediaSearch.externalSearchUnsupported = false
+
+        externalSearchTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.mediaSearch.isSearchingExternal = false }
+            do {
+                let rawTracks = try await self.chartBridge.searchExternalTracks(config: cfg, query: clean, limit: 25)
+                guard !Task.isCancelled else { return }
+                let enriched = self.enrichExternalTracksWithLocalAndTaskState(rawTracks)
+                self.mediaSearch.externalTracks = enriched
+                self.mediaSearch.externalSearchError = nil
+                self.mediaSearch.externalSearchUnsupported = false
+            } catch is CancellationError {
+            } catch let unavailable as ExternalSearchEndpointUnavailableError {
+                self.mediaSearch.externalTracks = []
+                self.mediaSearch.externalSearchUnsupported = true
+                self.mediaSearch.externalSearchError = unavailable.message
+            } catch {
+                self.mediaSearch.externalTracks = []
+                self.mediaSearch.externalSearchError = error.localizedDescription
+            }
+        }
+    }
+
+    private func enrichExternalTracksWithLocalAndTaskState(_ tracks: [MusicChartTrack]) -> [MusicChartTrack] {
+        let pool = (music.tracks + music.dailyPicks + music.favoriteTracks + music.recentTracks + mediaSearch.musicTracks)
+            .filter { !$0.isChartPreview && !$0.isAudiobook }
+        var keyToId: [String: String] = [:]
+        for t in pool {
+            let k = MediaFileParser.normalizeSongKey(title: t.title, artist: t.artist)
+            if !k.isEmpty, keyToId[k] == nil { keyToId[k] = t.id }
+        }
+        var tasksByKey: [String: ChartImportTaskItem] = [:]
+        for task in chartHub.importTasks {
+            let k = MediaFileParser.normalizeSongKey(title: task.title, artist: task.artist)
+            if !k.isEmpty, tasksByKey[k] == nil { tasksByKey[k] = task }
+        }
+        return tracks.map { item in
+            var copy = item
+            let songKey = MediaFileParser.normalizeSongKey(title: item.title, artist: item.artist)
+            if (copy.jellyfinItemId?.trimmed.isEmpty ?? true), let localId = keyToId[songKey] {
+                copy.jellyfinItemId = localId
+                copy.importStatus = .DONE
+            }
+            if let task = tasksByKey[songKey], (copy.jellyfinItemId?.trimmed.isEmpty ?? true) {
+                copy.jellyfinItemId = task.jellyfinItemId ?? copy.jellyfinItemId
+                if task.status != .NONE { copy.importStatus = task.status }
+                copy.importProgress = task.progress
+                copy.importTaskId = task.taskId
+                let msg = task.errorMessage.trimmed.isEmpty ? task.message.trimmed : task.errorMessage.trimmed
+                copy.importMessage = msg.isEmpty ? nil : msg
+            }
+            return copy
+        }
+    }
+
+    public func playExternalSearchTrack(_ track: MusicChartTrack) {
+        if let resolved = resolvePlayableChartTrack(track) {
+            playTrackFromSearch(resolved)
+            if resolved.isChartPreview {
+                toastMessage = "正在试听外部曲目《\(track.title)》· 点「补全」可入库无损版"
+            }
+            return
+        }
+        if track.isMatchedInLibrary && settings.jellyfinConfig.isConfigured {
+            Task { [weak self] in
+                guard let self else { return }
+                if let found = await self.resolveTrackFromJellyfinServer(
+                    title: track.title,
+                    artist: track.artist,
+                    album: track.album,
+                    durationMs: track.durationMs,
+                    coverUrl: track.coverUrl,
+                    preferredItemId: track.jellyfinItemId
+                ) {
+                    self.backfillResolvedJellyfinId(
+                        trackKey: track.uniqueKey,
+                        title: track.title,
+                        artist: track.artist,
+                        jellyfinItemId: found.id,
+                        taskId: track.importTaskId
+                    )
+                    self.playTrackFromSearch(found)
+                } else {
+                    self.toastMessage = "《\(track.title)》仍在 Jellyfin 扫描中，请稍后再试"
+                }
+            }
+            return
+        }
+        toastMessage = "《\(track.title)》暂无可用试听流，请点击「补全」下载入库"
+    }
+
+    public func requestExternalTrackImport(_ track: MusicChartTrack) {
+        submitChartImportInternal(
+            trackKey: track.uniqueKey,
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            coverUrl: track.coverUrl,
+            sourceChartId: "external_search",
+            sourceChartName: track.source.trimmed.isEmpty ? "外部扩展搜索" : "外部搜索 · \(track.source)",
+            sourceRef: track.sourceRef,
+            alreadyMatched: track.isMatchedInLibrary,
+            inFlightStatus: track.importStatus.isInFlight ? track.importStatus : nil,
+            replaceTaskId: nil
         )
     }
 
@@ -874,6 +1254,41 @@ extension NeonAuraStore {
             return
         }
 
+        // Layer 1 anti-duplicate guard: in-flight submission lock per normalized song key
+        let lockKey = MediaFileParser.normalizeSongKey(title: title, artist: artist)
+        if !lockKey.isEmpty && inFlightImportSubmitKeys.contains(lockKey) {
+            toastMessage = "《\(title)》正在提交补全，请勿重复点击"
+            return
+        }
+
+        // Layer 2 anti-duplicate guard: existing blocking task (in-flight / DONE / NEEDS_REVIEW)
+        if let blocking = ChartTrackMatchHelper.findBlockingExistingImportTask(
+            title: title,
+            artist: artist,
+            tasks: chartHub.importTasks,
+            ignoreTaskId: replaceTaskId
+        ) {
+            if blocking.status == .DONE {
+                toastMessage = "《\(title)》已完成补全入库，无需重复提交"
+            } else if blocking.status == .NEEDS_REVIEW {
+                toastMessage = "《\(title)》正在等待人工审核确认，请前往「补全进度」处理"
+            } else {
+                toastMessage = "《\(title)》已在补全队列中（\(blocking.status.label)），请勿重复提交"
+            }
+            return
+        }
+
+        // Layer 3 anti-duplicate guard: already exists in loaded Jellyfin music library
+        let localPool = (music.tracks + music.dailyPicks + music.favoriteTracks + music.recentTracks + mediaSearch.musicTracks)
+            .filter { !$0.isChartPreview && !$0.isAudiobook }
+        if let existingLocal = ChartTrackMatchHelper.findBestJellyfinMatch(targetTitle: title, targetArtist: artist, candidates: localPool) {
+            backfillResolvedJellyfinId(trackKey: trackKey, title: title, artist: artist, jellyfinItemId: existingLocal.id)
+            toastMessage = "《\(title)》已在 Jellyfin 曲库中，可直接无损播放"
+            return
+        }
+
+        if !lockKey.isEmpty { inFlightImportSubmitKeys.insert(lockKey) }
+
         updateChartTrackInSelected(trackKey: trackKey, title: title, artist: artist) { cur in
             var copy = cur
             copy.importStatus = .PENDING
@@ -883,6 +1298,9 @@ extension NeonAuraStore {
         }
 
         Task {
+            defer {
+                if !lockKey.isEmpty { self.inFlightImportSubmitKeys.remove(lockKey) }
+            }
             do {
                 let result = try await self.chartBridge.requestTrackImport(
                     config: cfg,
@@ -1085,7 +1503,13 @@ extension NeonAuraStore {
                         : "《\(effectiveTitle)》补全入库完成，已解锁无损播放"
                     return
                 case .NEEDS_REVIEW:
-                    self.toastMessage = "《\(effectiveTitle)》需要服务端审核确认"
+                    let reviewHint = poll.reviewType == .DUPLICATE_CONFLICT
+                        ? "《\(effectiveTitle)》存在曲库重名冲突，请前往「补全进度」确认"
+                        : "《\(effectiveTitle)》需要审核曲目信息，请前往「补全进度」确认"
+                    self.toastMessage = reviewHint
+                    return
+                case .CANCELED:
+                    self.toastMessage = "《\(effectiveTitle)》补全任务已取消"
                     return
                 case .FAILED:
                     let reason = poll.errorMessage ?? poll.message ?? "未找到可用音源"
@@ -1126,6 +1550,14 @@ extension NeonAuraStore {
             } else if poll.status != .FAILED {
                 copy.errorMessage = ""
             }
+            if poll.reviewType != .NONE {
+                copy.reviewType = poll.reviewType
+            } else if poll.status != .NEEDS_REVIEW {
+                copy.reviewType = .NONE
+            }
+            if let path = poll.existingLibraryPath { copy.existingLibraryPath = path }
+            if let m = poll.meta { copy.reviewMeta = m }
+            if let s = poll.suggestion { copy.reviewSuggestion = s }
             copy.updatedAtMs = now
             return copy
         }
@@ -1145,8 +1577,15 @@ extension NeonAuraStore {
         artist: String,
         transform: (MusicChartTrack) -> MusicChartTrack
     ) {
-        guard var curDetail = chartHub.selectedChart else { return }
         let targetNorm = MediaFileParser.normalizeSongKey(title: title, artist: artist)
+        if !mediaSearch.externalTracks.isEmpty {
+            mediaSearch.externalTracks = mediaSearch.externalTracks.map { track in
+                let matches = track.uniqueKey == trackKey
+                    || (!targetNorm.isEmpty && MediaFileParser.normalizeSongKey(title: track.title, artist: track.artist) == targetNorm)
+                return matches ? transform(track) : track
+            }
+        }
+        guard var curDetail = chartHub.selectedChart else { return }
         let updatedTracks = curDetail.tracks.map { track -> MusicChartTrack in
             let matches = track.uniqueKey == trackKey
                 || (!targetNorm.isEmpty && MediaFileParser.normalizeSongKey(title: track.title, artist: track.artist) == targetNorm)

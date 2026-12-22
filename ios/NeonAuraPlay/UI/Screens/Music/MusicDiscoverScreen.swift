@@ -50,6 +50,11 @@ struct MusicDiscoverScreen: View {
                     }
                 }
 
+                if store.settings.jellyfinConfig.isConfigured {
+                    HomeConnectionStatusBar()
+                    AudiobookUpdatesBanner()
+                }
+
                 if !store.settings.jellyfinConfig.isConfigured {
                     NeonEmptyStateView(
                         icon: "music.note.house",

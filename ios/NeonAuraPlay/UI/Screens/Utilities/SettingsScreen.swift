@@ -23,6 +23,7 @@ struct SettingsScreen: View {
                     HStack(alignment: .top, spacing: 16) {
                         VStack(spacing: 16) {
                             servicesCard
+                            SettingsMusicCacheCard()
                             openListServersCard
                             playbackPreferencesCard
                         }
@@ -38,6 +39,7 @@ struct SettingsScreen: View {
                     }
                 } else {
                     servicesCard
+                    SettingsMusicCacheCard()
                     openListServersCard
                     playbackPreferencesCard
                     AppearanceSettingsCard()

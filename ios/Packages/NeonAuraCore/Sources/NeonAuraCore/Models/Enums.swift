@@ -260,7 +260,7 @@ public enum MusicSearchPhase: String, Codable, Equatable, Sendable {
 }
 
 public enum MusicSearchTab: String, Codable, CaseIterable, Equatable, Sendable, Identifiable {
-    case ALL, TRACKS, ARTISTS, ALBUMS, PLAYLISTS
+    case ALL, TRACKS, ARTISTS, ALBUMS, PLAYLISTS, EXTERNAL
     public var id: String { rawValue }
     public func label(isAudiobook: Bool) -> String {
         switch self {
@@ -269,6 +269,7 @@ public enum MusicSearchTab: String, Codable, CaseIterable, Equatable, Sendable, 
         case .ARTISTS: return "歌手"
         case .ALBUMS: return isAudiobook ? "有声书" : "专辑"
         case .PLAYLISTS: return "歌单"
+        case .EXTERNAL: return "外部扩展"
         }
     }
 }

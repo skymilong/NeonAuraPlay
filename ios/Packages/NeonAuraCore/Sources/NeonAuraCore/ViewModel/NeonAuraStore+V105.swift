@@ -82,6 +82,7 @@ extension NeonAuraStore {
     }
 
     internal func syncAndMergeFavorites(config: JellyfinConfig) async {
+        let startSeq = favoriteMutationSeq
         let key = LocalFavoritesStore.accountKey(for: config)
         let aliases = LocalFavoritesStore.accountKeyAliases(for: config).filter { $0 != key }
         var raw = await localFavoritesRepo.currentJson()
@@ -108,6 +109,10 @@ extension NeonAuraStore {
             serverFetchSucceeded = false
         }
 
+        // Guard against race: if the user toggled a favorite while this library sync was in flight,
+        // do NOT overwrite the newer local state with stale server data.
+        guard favoriteMutationSeq == startSeq else { return }
+
         let merged = LocalFavoritesStore.mergeWithServer(
             rawJson: raw,
             accountKey: key,
@@ -126,6 +131,7 @@ extension NeonAuraStore {
             toastMessage = "当前为榜单试听流，请先点击「补全」入库后再收藏"
             return
         }
+        favoriteMutationSeq += 1
         let config = settings.jellyfinConfig
         let key = LocalFavoritesStore.accountKey(for: config)
         let aliases = LocalFavoritesStore.accountKeyAliases(for: config).filter { $0 != key }
@@ -149,8 +155,8 @@ extension NeonAuraStore {
         }
         reconcileFavoriteFlags()
 
-        let synced = (try? await jellyfin.setItemFavorite(config, itemId: track.id, favorite: targetFavorite)) ?? false
-        if synced {
+        do {
+            _ = try await jellyfin.setItemFavorite(config, itemId: track.id, favorite: targetFavorite)
             let latestRaw = await localFavoritesRepo.currentJson()
             let confirmed = LocalFavoritesStore.recordToggle(
                 rawJson: latestRaw,
@@ -161,8 +167,10 @@ extension NeonAuraStore {
                 aliases: aliases
             )
             try? await localFavoritesRepo.saveJson(confirmed.json)
-        } else {
-            toastMessage = "已保存在本地收藏，待服务端恢复后自动同步"
+            toastMessage = targetFavorite ? "已添加到「我喜欢的」" : "已从「我喜欢的」移除"
+        } catch {
+            log("收藏状态同步 Jellyfin 失败 (\(track.id)): \(error.localizedDescription)", level: "WARN")
+            toastMessage = "已保存在本地收藏，同步服务端失败：\(error.localizedDescription)"
         }
     }
 
@@ -528,6 +536,26 @@ extension NeonAuraStore {
             }
             return
         }
+        if music.isOfflineFallback {
+            let cachedIndices = music.queue.indices.filter { isTrackAudioCached(music.queue[$0].id) }
+            guard !cachedIndices.isEmpty else {
+                toastMessage = "离线缓存模式：队列中没有已缓存的本地曲目"
+                return
+            }
+            if music.playMode == .SHUFFLE {
+                let target = cachedIndices.randomElement() ?? cachedIndices[0]
+                playMusicQueueIndex(target)
+                return
+            }
+            let count = music.queue.count
+            for offset in 1...count {
+                let candidate = (music.currentIndex + offset) % count
+                if isTrackAudioCached(music.queue[candidate].id) {
+                    playMusicQueueIndex(candidate)
+                    return
+                }
+            }
+        }
         let nextIndex = music.playMode == .SHUFFLE
             ? Int.random(in: music.queue.indices)
             : (music.currentIndex + 1) % music.queue.count
@@ -557,6 +585,18 @@ extension NeonAuraStore {
                 self.reconcileFavoriteFlags()
                 self.playMusicQueueIndex(prepended.count - 1)
             }
+            return
+        }
+        if music.isOfflineFallback {
+            let count = music.queue.count
+            for offset in 1...count {
+                let candidate = (music.currentIndex - offset + count) % count
+                if isTrackAudioCached(music.queue[candidate].id) {
+                    playMusicQueueIndex(candidate)
+                    return
+                }
+            }
+            toastMessage = "离线缓存模式：队列中没有已缓存的本地曲目"
             return
         }
         let prevIdx = (music.currentIndex - 1 + music.queue.count) % music.queue.count
@@ -631,11 +671,20 @@ extension NeonAuraStore {
         guard !clean.isEmpty else { return }
         suggestionSearchTask?.cancel()
         catalogSearchTask?.cancel()
+        externalSearchTask?.cancel()
         mediaSearch.query = clean
         mediaSearch.phase = .RESULTS
         mediaSearch.isSearching = true
         mediaSearch.error = nil
         mediaSearch.searchAllLibraries = false
+        mediaSearch.externalTracks = []
+        mediaSearch.isSearchingExternal = false
+        mediaSearch.externalSearchAttempted = false
+        mediaSearch.externalSearchError = nil
+        mediaSearch.externalSearchUnsupported = false
+        if mediaSearch.musicTab == .EXTERNAL && (!settings.chartBridgeConfig.isConfigured || isSelectedLibrarySpecificallyAudiobook) {
+            mediaSearch.musicTab = .ALL
+        }
         editSettings { $0.searchHistoryJson = SearchHistoryCodec.addQuery(currentJson: $0.searchHistoryJson, query: clean) }
 
         if appMode == .MUSIC {
@@ -667,6 +716,14 @@ extension NeonAuraStore {
                     $0.name.localizedCaseInsensitiveContains(clean) || $0.overview.localizedCaseInsensitiveContains(clean)
                 }
                 self.reconcileFavoriteFlags()
+
+                // Auto-fallback to optional external music-bridge search when Jellyfin finds 0 tracks
+                // (strictly gated on chartBridgeConfig.isConfigured and non-Audiobook library).
+                if self.settings.chartBridgeConfig.isConfigured
+                    && !self.isSelectedLibrarySpecificallyAudiobook
+                    && (self.mediaSearch.musicTracks.isEmpty || self.mediaSearch.musicTab == .EXTERNAL) {
+                    self.triggerExternalMusicSearch(clean, autoFallback: true)
+                }
             }
         } else {
             catalogSearchTask = Task { [weak self] in

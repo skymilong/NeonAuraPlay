@@ -71,6 +71,9 @@ public struct MusicUiState: Codable, Equatable, Sendable {
     public var playbackSpeed: Double
     public var testStatus: String?
     public var isTesting: Bool
+    public var connectionStatus: HomeConnectionStatus
+    public var lastSyncAtMs: Int64
+    public var isOfflineFallback: Bool
 
     public init(
         searchQuery: String = "",
@@ -112,7 +115,10 @@ public struct MusicUiState: Codable, Equatable, Sendable {
         sleepTimerPresetMinutes: Int = 0,
         playbackSpeed: Double = 1.0,
         testStatus: String? = nil,
-        isTesting: Bool = false
+        isTesting: Bool = false,
+        connectionStatus: HomeConnectionStatus = .IDLE,
+        lastSyncAtMs: Int64 = 0,
+        isOfflineFallback: Bool = false
     ) {
         self.searchQuery = searchQuery
         self.libraries = libraries
@@ -154,6 +160,9 @@ public struct MusicUiState: Codable, Equatable, Sendable {
         self.playbackSpeed = playbackSpeed
         self.testStatus = testStatus
         self.isTesting = isTesting
+        self.connectionStatus = connectionStatus
+        self.lastSyncAtMs = lastSyncAtMs
+        self.isOfflineFallback = isOfflineFallback
     }
 }
 
@@ -226,6 +235,11 @@ public struct MediaSearchUiState: Equatable, Sendable {
     public var openListVideoResults: [RemoteMediaItem]
     public var localVideoResults: [LocalVideoEntity]
     public var error: String?
+    public var externalTracks: [MusicChartTrack]
+    public var isSearchingExternal: Bool
+    public var externalSearchAttempted: Bool
+    public var externalSearchError: String?
+    public var externalSearchUnsupported: Bool
 
     public init(
         isOpen: Bool = false,
@@ -248,7 +262,12 @@ public struct MediaSearchUiState: Equatable, Sendable {
         jellyfinVideoResults: [JellyfinVideoItem] = [],
         openListVideoResults: [RemoteMediaItem] = [],
         localVideoResults: [LocalVideoEntity] = [],
-        error: String? = nil
+        error: String? = nil,
+        externalTracks: [MusicChartTrack] = [],
+        isSearchingExternal: Bool = false,
+        externalSearchAttempted: Bool = false,
+        externalSearchError: String? = nil,
+        externalSearchUnsupported: Bool = false
     ) {
         self.isOpen = isOpen
         self.query = query
@@ -271,6 +290,11 @@ public struct MediaSearchUiState: Equatable, Sendable {
         self.openListVideoResults = openListVideoResults
         self.localVideoResults = localVideoResults
         self.error = error
+        self.externalTracks = externalTracks
+        self.isSearchingExternal = isSearchingExternal
+        self.externalSearchAttempted = externalSearchAttempted
+        self.externalSearchError = externalSearchError
+        self.externalSearchUnsupported = externalSearchUnsupported
     }
 }
 

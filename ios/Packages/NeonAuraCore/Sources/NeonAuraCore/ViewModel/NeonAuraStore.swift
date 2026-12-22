@@ -16,6 +16,8 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     @Published public internal(set) var discover = DiscoverUiState()
     @Published public internal(set) var music = MusicUiState()
     @Published public internal(set) var chartHub = ChartHubUiState()
+    @Published public internal(set) var subscriptionHub = SubscriptionHubUiState()
+    @Published public internal(set) var musicCache = MusicCacheUiState()
     @Published public internal(set) var audiobookDetail = AudiobookDetailState()
     @Published public var mediaSearch = MediaSearchUiState()
     @Published public private(set) var playerState = PlayerUiState()
@@ -60,6 +62,8 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public let jellyfin: JellyfinApiClient
     public let openList: OpenListWebDavClient
     public let cacheManager: OfflineCacheManager
+    public let offlineCatalogStore: OfflineMusicCatalogStore
+    public let audioStreamCache: AudioStreamCacheManager
     public let lanServer = LanWebKtvServer()
     public let capabilityRegistry = AppCapabilityRegistry()
     private let aiClient: CustomAiServiceClient
@@ -71,11 +75,17 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     private var searchTask: Task<Void, Never>?
     internal var suggestionSearchTask: Task<Void, Never>?
     internal var catalogSearchTask: Task<Void, Never>?
+    internal var externalSearchTask: Task<Void, Never>?
+    internal var subscriptionLoadTask: Task<Void, Never>?
     internal var audiobookSearchTask: Task<Void, Never>?
     internal var detailSearchTask: Task<Void, Never>?
     internal var sessionPersistTask: Task<Void, Never>?
     internal var startupUpdateTask: Task<Void, Never>?
     internal var chartImportPollTasks: [String: Task<Void, Never>] = [:]
+    internal var inFlightImportSubmitKeys: Set<String> = []
+    internal var favoriteMutationSeq: Int = 0
+    internal var lastForegroundSubSyncMs: Int64 = 0
+    internal var hasHydratedOfflineCatalog = false
     internal var chartAutoLoadKey: String?
     internal var libraryQueueStore = PerLibraryQueueIsolationStore()
     internal var pendingRestoredLibraryTrackId: String?
@@ -138,7 +148,14 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         chartBridge = ChartBridgeClient(transport: transport)
         jellyfin = JellyfinApiClient(transport: transport); openList = OpenListWebDavClient(transport: transport)
         cacheManager = OfflineCacheManager(database: database, client: openList, root: rootDirectory.appendingPathComponent("Cache"))
+        offlineCatalogStore = OfflineMusicCatalogStore(rootDirectory: rootDirectory)
+        audioStreamCache = AudioStreamCacheManager(rootDirectory: rootDirectory)
         subtitleSearch = SubtitleSearchService(openListClient: openList, transport: transport); aiClient = CustomAiServiceClient(transport: transport)
+        audioStreamCache.onCacheStatusChanged = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.refreshMusicCacheStats()
+            }
+        }
         playerEngine.statePublisher.sink { [weak self] next in
             guard let self else { return }
             let paused = self.playerState.isPlaying && !next.isPlaying && next.loadedStreamUrl == self.playerState.loadedStreamUrl
@@ -164,9 +181,12 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         isReady = true
         await cacheManager.setUpdateHandler { [weak self] in await self?.refreshDatabase() }
         if settings.lanAutoStart { startLAN() }
+        _ = audioStreamCache.updateMaxBytes(Int64(max(256, settings.audioCacheMaxMb)) * 1024 * 1024)
+        refreshMusicCacheStats()
         for song in cachedSongs.filter({ ["QUEUED", "DOWNLOADING"].contains($0.downloadStatus) }) { if let server = servers.first(where: { $0.id == song.serverId }) { try? await cacheManager.enqueue(song, server: server) } }
         if settings.jellyfinConfig.isConfigured {
             if appMode == .MUSIC {
+                hydrateOfflineCatalogIfNeeded()
                 loadMusicHub()
             } else {
                 loadVideoHub()
@@ -174,13 +194,16 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         }
         ticker = Task { [weak self] in while !Task.isCancelled { try? await Task.sleep(nanoseconds: 1_000_000_000); guard !Task.isCancelled else { break }; await self?.tick() } }
         bootstrapChartBridge()
+        if settings.chartBridgeConfig.isConfigured && settings.jellyfinConfig.isConfigured {
+            loadSubscriptionsAndUpdates(force: false, silent: true)
+        }
         runStartupWhatsNewAndUpdateCheck()
         log("启动完成")
     }
     public func shutdown() {
         onAppBackgrounded()
         cancelAllChartImportPolls()
-        ticker?.cancel(); searchTask?.cancel(); suggestionSearchTask?.cancel(); catalogSearchTask?.cancel(); audiobookSearchTask?.cancel(); detailSearchTask?.cancel(); startupUpdateTask?.cancel()
+        ticker?.cancel(); searchTask?.cancel(); suggestionSearchTask?.cancel(); catalogSearchTask?.cancel(); externalSearchTask?.cancel(); subscriptionLoadTask?.cancel(); audiobookSearchTask?.cancel(); detailSearchTask?.cancel(); startupUpdateTask?.cancel()
         voiceEngine?.stopListening(); lanServer.stop(); playerEngine.stop()
     }
     public func refreshDatabase() async {
@@ -564,35 +587,50 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public func adjustSubtitleOffset(_ deltaMs: Int64) { subtitleOffsetMs += deltaMs; if let id = activeCachedSong?.id { perform { try await self.database.transaction { state in if let i = state.cachedSongs.firstIndex(where: { $0.id == id }) { state.cachedSongs[i].subtitleOffsetMs = self.subtitleOffsetMs } } } } }
     public func loadMusicHub() {
         guard settings.jellyfinConfig.isConfigured else { return }
+        hydrateOfflineCatalogIfNeeded()
         music.isLoading = true
-        perform {
+        music.connectionStatus = .SYNCING
+        Task {
             defer { self.music.isLoading = false }
             let c = self.settings.jellyfinConfig
             await self.hydrateLocalFavorites(config: c)
-            let libs = try await self.jellyfin.fetchMediaLibraries(c)
-            self.music.libraries = libs
-            if let sel = self.music.selectedLibraryId, !libs.contains(where: { $0.id == sel }) {
-                self.music.selectedLibraryId = nil
-            }
-            let libId = self.music.selectedLibraryId
-            let includeFolders = self.isCurrentLibraryAudiobookLike
-            async let dailyTask = self.jellyfin.fetchDailyRecommendations(c, parentId: libId)
-            async let recentTask = try? self.jellyfin.fetchResumeAndRecent(c, parentId: libId)
-            async let latestTask = try? self.jellyfin.fetchLatestAdditions(c, parentId: libId)
-            async let playlistTask = try? self.jellyfin.fetchPlaylists(c)
-            async let albumPageTask = try? self.jellyfin.fetchAlbumsPaged(c, parentId: libId, includeFolders: includeFolders, startIndex: 0, limit: 60)
+            do {
+                let libs = try await self.jellyfin.fetchMediaLibraries(c)
+                self.music.libraries = libs
+                if let sel = self.music.selectedLibraryId, !libs.contains(where: { $0.id == sel }) {
+                    self.music.selectedLibraryId = nil
+                }
+                let libId = self.music.selectedLibraryId
+                let includeFolders = self.isCurrentLibraryAudiobookLike
+                async let dailyTask = self.jellyfin.fetchDailyRecommendations(c, parentId: libId)
+                async let recentTask = try? self.jellyfin.fetchResumeAndRecent(c, parentId: libId)
+                async let latestTask = try? self.jellyfin.fetchLatestAdditions(c, parentId: libId)
+                async let playlistTask = try? self.jellyfin.fetchPlaylists(c)
+                async let albumPageTask = try? self.jellyfin.fetchAlbumsPaged(c, parentId: libId, includeFolders: includeFolders, startIndex: 0, limit: 60)
 
-            self.music.dailyPicks = (try? await dailyTask) ?? []
-            self.music.recentTracks = (await recentTask) ?? []
-            self.music.latestAlbums = (await latestTask) ?? []
-            self.music.playlists = (await playlistTask) ?? []
-            if let albumPage = await albumPageTask {
-                self.music.albums = albumPage.items
-                self.music.albumsTotalCount = albumPage.totalCount
-                self.music.hasMoreAlbums = albumPage.hasMore
+                self.music.dailyPicks = (try? await dailyTask) ?? self.music.dailyPicks
+                self.music.recentTracks = (await recentTask) ?? self.music.recentTracks
+                self.music.latestAlbums = (await latestTask) ?? self.music.latestAlbums
+                self.music.playlists = (await playlistTask) ?? self.music.playlists
+                if let albumPage = await albumPageTask {
+                    self.music.albums = albumPage.items
+                    self.music.albumsTotalCount = albumPage.totalCount
+                    self.music.hasMoreAlbums = albumPage.hasMore
+                }
+                await self.syncAndMergeFavorites(config: c)
+                self.music.error = nil
+                self.music.connectionStatus = .ONLINE
+                self.music.isOfflineFallback = false
+                self.music.lastSyncAtMs = Date.nowMilliseconds
+                self.persistOfflineCatalogSnapshot()
+                self.refreshMusicCacheStats()
+            } catch {
+                if !self.fallbackToOfflineCatalogIfAvailable(error: error) {
+                    self.music.connectionStatus = .OFFLINE
+                    self.music.error = error.localizedDescription
+                    self.report(error)
+                }
             }
-            await self.syncAndMergeFavorites(config: c)
-            self.music.error = nil
         }
     }
     public func selectMusicLibrary(id: String?) {
@@ -731,13 +769,44 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         pendingRestoredPositionMs = 0
         music.currentLyrics = []
         let startPos = max(0, startPositionOverrideMs ?? track.playbackPositionMs)
+        let localCachedURL = track.isChartPreview ? nil : audioStreamCache.localFileURL(forTrackId: track.id)
+
+        if !track.isChartPreview, let key = currentOfflineServerKey() {
+            offlineCatalogStore.recordPlayedTrack(serverKey: key, track: track)
+        }
+        if localCachedURL == nil && music.isOfflineFallback && !track.isChartPreview {
+            toastMessage = "离线缓存模式：该曲目尚未缓存到本地，请播放带「已缓存」标记的歌曲"
+            return
+        }
+
         perform {
-            guard let url = URL(string: track.streamUrl) else { throw NeonError.invalid("歌曲地址无效") }
-            try await self.playerEngine.load(MediaPlaybackRequest(url: url, headers: track.authHeader.map { ["Authorization": $0] } ?? [:], title: track.title, artist: track.artist, artworkURL: track.imageUrl.flatMap(URL.init(string:)), audioOnly: true, startPositionMs: startPos))
+            let playURL: URL
+            let playHeaders: [String: String]
+            if let cachedURL = localCachedURL {
+                playURL = cachedURL
+                playHeaders = [:]
+            } else {
+                guard let remoteURL = URL(string: track.streamUrl) else { throw NeonError.invalid("歌曲地址无效") }
+                playURL = remoteURL
+                playHeaders = track.authHeader.map { ["Authorization": $0] } ?? [:]
+                if !track.isChartPreview {
+                    self.audioStreamCache.cacheTrackInBackground(trackId: track.id, streamURL: remoteURL, headers: playHeaders)
+                }
+            }
+            try await self.playerEngine.load(MediaPlaybackRequest(url: playURL, headers: playHeaders, title: track.title, artist: track.artist, artworkURL: track.imageUrl.flatMap(URL.init(string:)), audioOnly: true, startPositionMs: startPos))
             self.playerEngine.setSpeed(self.music.playbackSpeed)
             if !track.isChartPreview {
-                self.music.currentLyrics = (try? await self.jellyfin.fetchTrackLyrics(self.settings.jellyfinConfig, itemId: track.id)) ?? []
-                try? await self.jellyfin.reportPlaybackProgress(self.settings.jellyfinConfig, itemId: track.id, positionMs: startPos, paused: false, event: "Start")
+                let cachedLyrics = self.offlineCatalogStore.loadLyrics(trackId: track.id)
+                if !cachedLyrics.isEmpty {
+                    self.music.currentLyrics = cachedLyrics
+                }
+                if !self.music.isOfflineFallback {
+                    if let remoteLyrics = try? await self.jellyfin.fetchTrackLyrics(self.settings.jellyfinConfig, itemId: track.id), !remoteLyrics.isEmpty {
+                        self.music.currentLyrics = remoteLyrics
+                        self.offlineCatalogStore.saveLyrics(trackId: track.id, cues: remoteLyrics)
+                    }
+                    try? await self.jellyfin.reportPlaybackProgress(self.settings.jellyfinConfig, itemId: track.id, positionMs: startPos, paused: false, event: "Start")
+                }
             }
         }
     }
