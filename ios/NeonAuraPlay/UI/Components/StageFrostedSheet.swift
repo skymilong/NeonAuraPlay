@@ -12,6 +12,7 @@ enum StageOverlaySheet: Equatable {
     case queue
     case timerAndSpeed(MusicTimerTab)
     case addToPlaylist(JellyfinTrack)
+    case selectArtist([String])
 }
 
 struct MusicOverlayPalette {

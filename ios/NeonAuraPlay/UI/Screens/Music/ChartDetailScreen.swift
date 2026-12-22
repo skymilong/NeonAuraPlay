@@ -14,171 +14,173 @@ struct ChartDetailScreen: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            topBar
-
+        Group {
             if let detail {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        heroCard(detail)
+                    VStack(alignment: .leading, spacing: 0) {
+                        immersiveChartHero(detail)
 
-                        if let err = hub.detailError, !err.isEmpty {
-                            HStack(spacing: 8) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundStyle(theme.error)
-                                Text(err)
-                                    .font(theme.captionFont(12.5))
-                                    .foregroundStyle(theme.error)
+                        VStack(alignment: .leading, spacing: 12) {
+                            if let err = hub.detailError, !err.isEmpty {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(theme.error)
+                                    Text(err)
+                                        .font(theme.captionFont(12.5))
+                                        .foregroundStyle(theme.error)
+                                }
+                                .neonCard(padding: 12)
                             }
-                            .neonCard(padding: 12)
-                        }
 
-                        if hub.isLoadingDetail && detail.tracks.isEmpty {
-                            ProgressView("正在拉取榜单曲目与曲库匹配结果...")
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 48)
-                        } else if displayedTracks.isEmpty {
-                            NeonEmptyStateView(
-                                icon: hub.onlyMatchedFilter ? "line.3.horizontal.decrease.circle" : "music.note.list",
-                                title: hub.onlyMatchedFilter ? "当前榜单暂无已入库曲目" : "榜单暂无曲目数据",
-                                message: hub.onlyMatchedFilter ? "关闭「仅看已入库」可查看全部上榜歌曲并一键补全入库。" : "点击右上角刷新重试。"
-                            )
-                        } else {
-                            LazyVStack(spacing: 8) {
-                                ForEach(displayedTracks) { track in
-                                    chartTrackRow(track)
+                            if hub.isLoadingDetail && detail.tracks.isEmpty {
+                                ProgressView("正在拉取榜单曲目与曲库匹配结果...")
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 48)
+                            } else if displayedTracks.isEmpty {
+                                NeonEmptyStateView(
+                                    icon: hub.onlyMatchedFilter ? "line.3.horizontal.decrease.circle" : "music.note.list",
+                                    title: hub.onlyMatchedFilter ? "当前榜单暂无已入库曲目" : "榜单暂无曲目数据",
+                                    message: hub.onlyMatchedFilter ? "关闭「仅看已入库」可查看全部上榜歌曲并一键补全入库。" : "点击右上角刷新重试。"
+                                )
+                            } else {
+                                LazyVStack(spacing: 6) {
+                                    ForEach(displayedTracks) { track in
+                                        chartTrackRow(track)
+                                    }
                                 }
                             }
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 10)
+                        .padding(.bottom, 120)
                     }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 10)
-                    .padding(.bottom, 120)
                 }
             }
         }
         .neonAppBackground()
     }
 
-    private var topBar: some View {
-        HStack(spacing: 8) {
-            Button {
-                store.closeMusicChart()
-            } label: {
-                Label("返回", systemImage: "chevron.left")
-            }
-            .buttonStyle(NeonSecondaryButtonStyle(compact: true))
-
-            Spacer()
-
-            Button {
-                store.openChartImportTasksScreen()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.down.circle.fill")
-                    Text(hub.activeImportCount > 0 ? "补全进度 (\(hub.activeImportCount))" : "补全进度")
-                }
-            }
-            .buttonStyle(
-                NeonSecondaryButtonStyle(
-                    compact: true,
-                    tint: hub.activeImportCount > 0 ? theme.accent : theme.textSecondary
-                )
-            )
-
-            Button {
-                store.refreshSelectedChart()
-            } label: {
-                if hub.isLoadingDetail {
-                    ProgressView().scaleEffect(0.75)
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                }
-            }
-            .buttonStyle(NeonSecondaryButtonStyle(compact: true))
-            .disabled(hub.isLoadingDetail)
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .background(theme.surface.opacity(0.92))
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(theme.border.opacity(0.5)).frame(height: 0.6)
-        }
-    }
-
-    private func heroCard(_ detail: MusicChartDetail) -> some View {
+    private func immersiveChartHero(_ detail: MusicChartDetail) -> some View {
         let total = max(1, detail.effectiveTrackCount)
         let matched = detail.effectiveMatchedCount
         let ratio = min(1.0, max(0.0, Double(matched) / Double(total)))
 
-        return VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .top, spacing: 14) {
-                AsyncArtworkImage(
-                    urlString: detail.coverUrl,
-                    cornerRadius: 14,
-                    placeholderIcon: "chart.bar.fill"
-                )
-                .frame(width: 86, height: 86)
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(detail.name)
-                        .font(theme.headlineFont(19, weight: .bold))
-                        .foregroundStyle(theme.textPrimary)
-                        .lineLimit(2)
-
-                    HStack(spacing: 6) {
-                        if !detail.source.isEmpty {
-                            NeonStatusBadge(text: detail.source, color: theme.accent)
-                        }
-                        if !detail.updatedAt.isEmpty {
-                            Text("更新于 \(detail.updatedAt)")
-                                .font(theme.captionFont(11.5))
-                                .foregroundStyle(theme.textSecondary)
-                        }
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("曲库已收录 \(matched) / \(detail.effectiveTrackCount) 首")
-                            .font(theme.captionFont(12, weight: .semibold))
-                            .foregroundStyle(theme.success)
-                        ProgressView(value: ratio)
-                            .tint(theme.success)
-                    }
-                }
+        let pillActions: [HeroFloatingPillAction] = [
+            HeroFloatingPillAction(
+                id: "play_all",
+                icon: "play.fill",
+                label: "播放全部",
+                highlighted: true,
+                isEnabled: !displayedTracks.isEmpty
+            ) {
+                store.playAllChartTracks()
+            },
+            HeroFloatingPillAction(
+                id: "only_matched",
+                icon: hub.onlyMatchedFilter ? "checkmark.circle.fill" : "line.3.horizontal.decrease.circle",
+                label: hub.onlyMatchedFilter ? "已入库(\(matched))" : "仅看已入库",
+                highlighted: hub.onlyMatchedFilter,
+                accentTint: theme.success
+            ) {
+                store.toggleChartOnlyMatchedFilter()
+            },
+            HeroFloatingPillAction(
+                id: "sync_playlist",
+                icon: "music.note.list",
+                label: "存歌单",
+                isLoading: hub.isSyncingPlaylist,
+                isEnabled: matched > 0,
+                accentTint: theme.secondary
+            ) {
+                store.syncChartMatchedToJellyfinPlaylist()
             }
+        ]
 
-            ScrollView(.horizontal, showsIndicators: false) {
+        return ImmersiveBlurredCoverHero(
+            coverUrl: detail.coverUrl,
+            placeholderIcon: "chart.bar.fill",
+            title: detail.name,
+            onBack: { store.closeMusicChart() },
+            topTrailing: {
                 HStack(spacing: 8) {
                     Button {
-                        store.playAllChartTracks()
+                        store.openChartImportTasksScreen()
                     } label: {
-                        Label("全部播放", systemImage: "play.fill")
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.down.circle.fill")
+                                .font(.system(size: 12.5, weight: .bold))
+                            Text(hub.activeImportCount > 0 ? "补全 (\(hub.activeImportCount))" : "补全进度")
+                                .font(theme.captionFont(12, weight: .semibold))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 7)
+                        .background(
+                            Capsule().fill(hub.activeImportCount > 0 ? theme.accent.opacity(0.85) : Color.black.opacity(0.36))
+                        )
+                        .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 0.7))
                     }
-                    .buttonStyle(NeonPrimaryButtonStyle(compact: true))
-
-                    NeonPillChip(
-                        title: "仅看已入库",
-                        badge: matched > 0 ? "\(matched)" : nil,
-                        isSelected: hub.onlyMatchedFilter
-                    ) {
-                        store.toggleChartOnlyMatchedFilter()
-                    }
+                    .buttonStyle(.plain)
 
                     Button {
-                        store.syncChartMatchedToJellyfinPlaylist()
+                        store.refreshSelectedChart()
                     } label: {
-                        if hub.isSyncingPlaylist {
-                            ProgressView().scaleEffect(0.75)
-                        } else {
-                            Label("同步为私有歌单", systemImage: "music.note.list")
+                        Group {
+                            if hub.isLoadingDetail {
+                                ProgressView().tint(.white).scaleEffect(0.72)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 14, weight: .bold))
+                                    .foregroundStyle(.white)
+                            }
+                        }
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(Color.black.opacity(0.36)))
+                        .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.7))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(hub.isLoadingDetail)
+                    .accessibilityLabel("刷新榜单")
+                }
+            },
+            metaContent: {
+                HStack(spacing: 6) {
+                    if !detail.source.isEmpty {
+                        Text(detail.source)
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(theme.accent.opacity(0.85)))
+                    }
+                    if !detail.updatedAt.isEmpty {
+                        Text("更新于 \(detail.updatedAt)")
+                            .font(theme.captionFont(11.5))
+                            .foregroundStyle(.white.opacity(0.76))
+                            .lineLimit(1)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("曲库已收录 \(matched) / \(detail.effectiveTrackCount) 首")
+                        .font(theme.captionFont(12, weight: .semibold))
+                        .foregroundStyle(Color(hex: "#6EF2B2"))
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.white.opacity(0.18))
+                            Capsule()
+                                .fill(Color(hex: "#6EF2B2"))
+                                .frame(width: geo.size.width * ratio)
                         }
                     }
-                    .buttonStyle(NeonSecondaryButtonStyle(compact: true, tint: theme.secondary))
-                    .disabled(hub.isSyncingPlaylist || matched == 0)
+                    .frame(height: 5)
                 }
-            }
-        }
-        .neonCard(padding: 14)
+                .padding(.top, 4)
+            },
+            pillActions: pillActions
+        )
     }
 
     private func chartTrackRow(_ track: MusicChartTrack) -> some View {

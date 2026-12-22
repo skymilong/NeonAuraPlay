@@ -310,12 +310,22 @@ extension NeonAuraStore {
             toastMessage = "请先配置 Jellyfin 服务"
             return
         }
-        let imageUrl = JellyfinApiClient.buildPrimaryImageUrl(
-            config: jfCfg,
-            itemId: item.itemId,
-            imageTag: item.primaryImageTag,
-            maxWidth: 480
-        ) ?? JellyfinApiClient.buildPrimaryImageUrl(config: jfCfg, itemId: item.albumId, maxWidth: 480)
+        let existingAlbumCover = (music.albums + music.latestAlbums)
+            .first(where: { $0.id == item.albumId })?
+            .imageUrl?
+            .nilIfEmpty
+        let imageUrl: String?
+        if !jfCfg.apiKey.trimmed.isEmpty {
+            imageUrl = JellyfinApiClient.buildPrimaryImageUrl(
+                config: jfCfg,
+                itemId: item.itemId,
+                imageTag: item.primaryImageTag,
+                maxWidth: 480
+            ) ?? existingAlbumCover
+                ?? JellyfinApiClient.buildPrimaryImageUrl(config: jfCfg, itemId: item.albumId, maxWidth: 480)
+        } else {
+            imageUrl = existingAlbumCover
+        }
         let favIds = Set(music.favoriteTracks.map(\.id))
 
         Task { [weak self] in

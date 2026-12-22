@@ -666,12 +666,15 @@ extension VideoSourceTab {
 }
 
 extension AppTab {
-    func displayTitle(appMode: AppMode, videoSubMode: VideoSubMode) -> String {
+    func displayTitle(appMode: AppMode, videoSubMode: VideoSubMode, isAudiobookLib: Bool = false) -> String {
         switch self {
         case .DISCOVER:
-            if appMode == .MUSIC { return "发现" }
+            if appMode == .MUSIC { return isAudiobookLib ? "首页" : "发现" }
             return videoSubMode == .KTV ? "点歌台" : "影视库"
-        case .MUSIC_LIBRARY: return "音乐库"
+        case .PODCASTS:
+            return "播客"
+        case .MUSIC_LIBRARY:
+            return isAudiobookLib ? "有声书" : "音乐库"
         case .QUEUE:
             if appMode == .MUSIC { return "播放队列" }
             return videoSubMode == .KTV ? "已点" : "片单"
@@ -682,12 +685,15 @@ extension AppTab {
         }
     }
 
-    func systemIcon(appMode: AppMode, videoSubMode: VideoSubMode) -> String {
+    func systemIcon(appMode: AppMode, videoSubMode: VideoSubMode, isAudiobookLib: Bool = false) -> String {
         switch self {
         case .DISCOVER:
-            if appMode == .MUSIC { return "sparkles" }
+            if appMode == .MUSIC { return isAudiobookLib ? "house.fill" : "sparkles" }
             return videoSubMode == .KTV ? "music.mic" : "film.stack"
-        case .MUSIC_LIBRARY: return "square.stack.fill"
+        case .PODCASTS:
+            return "dot.radiowaves.left.and.right"
+        case .MUSIC_LIBRARY:
+            return isAudiobookLib ? "books.vertical.fill" : "square.stack.fill"
         case .QUEUE: return "list.bullet.rectangle"
         case .SINGERS: return "person.2.wave.2.fill"
         case .CACHE: return "arrow.down.circle.fill"

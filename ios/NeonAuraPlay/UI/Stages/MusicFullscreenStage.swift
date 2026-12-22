@@ -24,8 +24,37 @@ struct MusicFullscreenStage: View {
     @State private var showingSubtitleMount = false
     @State private var isScrubbing = false
     @State private var scrubPositionMs: Double = 0
+    @State private var lyricPreviewIndex: Int? = nil
+    @State private var lyricIdleDismissTask: Task<Void, Never>? = nil
 
     private var track: JellyfinTrack? { store.music.currentTrack }
+
+    private func handleOpenArtistFromStage() {
+        guard let rawArtist = track?.artist.trimmed, !rawArtist.isEmpty else { return }
+        let candidates = JellyfinMetadataParser.extractArtistCandidates(
+            rawArtist: rawArtist,
+            knownArtistNames: store.music.artists.map(\.name)
+        )
+        guard !candidates.isEmpty else { return }
+        if candidates.count == 1 {
+            store.openArtistByNameFromPlayer(candidates[0])
+        } else {
+            activeOverlaySheet = .selectArtist(candidates)
+        }
+    }
+
+    private func scheduleLyricPreviewAutoDismiss() {
+        lyricIdleDismissTask?.cancel()
+        lyricIdleDismissTask = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    lyricPreviewIndex = nil
+                }
+            }
+        }
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -255,10 +284,26 @@ struct MusicFullscreenStage: View {
                         .font(theme.headlineFont(21, weight: .bold))
                         .foregroundStyle(.white)
                         .lineLimit(1)
-                    Text(track?.artist ?? "Jellyfin 音乐")
-                        .font(theme.bodyFont(14.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.78))
-                        .lineLimit(1)
+                    if let artistText = track?.artist, !artistText.trimmed.isEmpty, track?.isAudiobook != true {
+                        Button(action: handleOpenArtistFromStage) {
+                            HStack(spacing: 3) {
+                                Text(artistText)
+                                    .font(theme.bodyFont(14.5, weight: .medium))
+                                    .foregroundStyle(.white.opacity(0.84))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundStyle(.white.opacity(0.55))
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("查看歌手 \(artistText)")
+                    } else {
+                        Text(track?.artist ?? "Jellyfin 音乐")
+                            .font(theme.bodyFont(14.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.78))
+                            .lineLimit(1)
+                    }
                 }
                 Spacer()
                 if let track {
@@ -345,35 +390,103 @@ struct MusicFullscreenStage: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollViewReader { reader in
-                    ScrollView(showsIndicators: false) {
-                        LazyVStack(alignment: .leading, spacing: 14) {
-                            Spacer().frame(height: 36)
-                            ForEach(Array(store.music.currentLyrics.enumerated()), id: \.offset) { idx, cue in
-                                let isActive = idx == store.activeSubtitleIndex
-                                Text(cue.text)
-                                    .font(theme.headlineFont(isActive ? 21 : 16, weight: isActive ? .bold : .medium))
-                                    .foregroundStyle(isActive ? .white : .white.opacity(0.44))
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.vertical, 2)
-                                    .scaleEffect(isActive ? 1.02 : 1.0, anchor: .leading)
-                                    .animation(.easeInOut(duration: 0.22), value: isActive)
-                                    .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        store.seek(toMs: cue.startMs)
+                // v1.0.16 Anti-Misclick Synced Lyrics:
+                // - Tapping anywhere on the lyrics area returns to Cover in portrait (never accidental seek).
+                // - Dragging/long-pressing or stepping reveals a center seek guide with explicit "▶ MM:SS" button.
+                let cues = store.music.currentLyrics
+                ZStack {
+                    ScrollViewReader { reader in
+                        ScrollView(showsIndicators: false) {
+                            LazyVStack(alignment: .leading, spacing: 14) {
+                                Spacer().frame(height: 36)
+                                ForEach(Array(cues.enumerated()), id: \.offset) { idx, cue in
+                                    let isActive = idx == store.activeSubtitleIndex
+                                    let isPreview = idx == lyricPreviewIndex
+                                    Text(cue.text)
+                                        .font(theme.headlineFont(isActive ? 21 : (isPreview ? 18 : 16), weight: (isActive || isPreview) ? .bold : .medium))
+                                        .foregroundStyle(isActive ? .white : (isPreview ? .white.opacity(0.88) : .white.opacity(0.44)))
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .padding(.vertical, 2)
+                                        .scaleEffect(isActive ? 1.02 : 1.0, anchor: .leading)
+                                        .animation(.easeInOut(duration: 0.22), value: isActive)
+                                        .contentShape(Rectangle())
+                                        .onTapGesture {
+                                            if lyricPreviewIndex != nil {
+                                                withAnimation(.easeOut(duration: 0.18)) {
+                                                    lyricPreviewIndex = nil
+                                                }
+                                                lyricIdleDismissTask?.cancel()
+                                            } else if compactPane == .lyrics {
+                                                withAnimation(.easeInOut(duration: 0.22)) {
+                                                    compactPane = .cover
+                                                }
+                                            }
+                                        }
+                                        .onLongPressGesture(minimumDuration: 0.22) {
+                                            withAnimation(.easeInOut(duration: 0.18)) {
+                                                lyricPreviewIndex = idx
+                                                reader.scrollTo(idx, anchor: .center)
+                                            }
+                                            scheduleLyricPreviewAutoDismiss()
+                                        }
+                                        .id(idx)
+                                }
+                                Spacer().frame(height: 80)
+                            }
+                            .padding(.horizontal, 6)
+                        }
+                        .simultaneousGesture(
+                            DragGesture(minimumDistance: 12)
+                                .onChanged { value in
+                                    let base = lyricPreviewIndex ?? max(0, store.activeSubtitleIndex)
+                                    let deltaLines = Int((-value.translation.height) / 38.0)
+                                    let candidate = min(max(0, base + deltaLines), max(0, cues.count - 1))
+                                    if lyricPreviewIndex != candidate {
+                                        lyricPreviewIndex = candidate
                                     }
-                                    .id(idx)
+                                    scheduleLyricPreviewAutoDismiss()
+                                }
+                        )
+                        .onChange(of: store.activeSubtitleIndex) { newIdx in
+                            if lyricPreviewIndex == nil, cues.indices.contains(newIdx) {
+                                withAnimation(.easeInOut(duration: 0.35)) {
+                                    reader.scrollTo(newIdx, anchor: .center)
+                                }
                             }
-                            Spacer().frame(height: 80)
                         }
-                        .padding(.horizontal, 6)
                     }
-                    .onChange(of: store.activeSubtitleIndex) { newIdx in
-                        if store.music.currentLyrics.indices.contains(newIdx) {
-                            withAnimation(.easeInOut(duration: 0.35)) {
-                                reader.scrollTo(newIdx, anchor: .center)
+
+                    // Center horizontal guide line + explicit "▶ MM:SS" seek pill while browsing lyrics
+                    if let previewIdx = lyricPreviewIndex, cues.indices.contains(previewIdx) {
+                        let targetCue = cues[previewIdx]
+                        HStack(spacing: 10) {
+                            Rectangle()
+                                .fill(Color.white.opacity(0.28))
+                                .frame(height: 1)
+
+                            Button {
+                                store.seek(toMs: targetCue.startMs)
+                                lyricIdleDismissTask?.cancel()
+                                withAnimation(.easeOut(duration: 0.18)) {
+                                    lyricPreviewIndex = nil
+                                }
+                            } label: {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 10, weight: .bold))
+                                    Text(MediaFileParser.formatDurationMs(targetCue.startMs))
+                                        .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                }
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .background(Capsule().fill(theme.accent.opacity(0.92)))
+                                .shadow(color: Color.black.opacity(0.35), radius: 8, y: 3)
                             }
+                            .buttonStyle(.plain)
                         }
+                        .padding(.horizontal, 4)
+                        .transition(.opacity)
                     }
                 }
             }
@@ -548,6 +661,13 @@ struct MusicFullscreenStage: View {
                 palette: palette,
                 onClose: { activeOverlaySheet = nil }
             )
+        case .selectArtist(let candidates):
+            StageSheetTitleHeader(
+                title: "查看歌手主页",
+                subtitle: "共 \(candidates.count) 位合作歌手",
+                palette: palette,
+                onClose: { activeOverlaySheet = nil }
+            )
         case .none:
             EmptyView()
         }
@@ -598,6 +718,33 @@ struct MusicFullscreenStage: View {
                             }
                             .buttonStyle(.plain)
                         }
+                    }
+                }
+            }
+        case .selectArtist(let candidates):
+            ScrollView {
+                LazyVStack(spacing: 8) {
+                    ForEach(candidates, id: \.self) { artistName in
+                        Button {
+                            activeOverlaySheet = nil
+                            store.openArtistByNameFromPlayer(artistName)
+                        } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "person.circle.fill")
+                                    .font(.system(size: 22))
+                                    .foregroundStyle(palette.accent)
+                                Text(artistName)
+                                    .font(theme.bodyFont(15, weight: .semibold))
+                                    .foregroundStyle(palette.textPrimary)
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(palette.textSecondary)
+                            }
+                            .padding(14)
+                            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(palette.cardBg))
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }

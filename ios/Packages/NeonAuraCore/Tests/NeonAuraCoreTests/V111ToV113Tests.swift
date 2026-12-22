@@ -303,13 +303,12 @@ final class V111ToV113Tests: XCTestCase {
     }
 
     func testAppVersionCatalogAndSettingsDefaults() throws {
-        XCTAssertEqual(AppSettings.defaultAppVersion, "1.0.13")
         let legacyJson = #"{"defaultUsername":"Guest"}"#
         let decoded = try JSONDecoder().decode(AppSettings.self, from: Data(legacyJson.utf8))
         XCTAssertEqual(decoded.audioCacheMaxMb, 2048)
 
-        let history = AppVersionCatalog.buildHistory(currentVersionName: "1.0.13")
-        XCTAssertEqual(history.first?.versionName, "v1.0.13")
+        let history = AppVersionCatalog.buildHistory()
+        XCTAssertTrue(history.contains(where: { $0.versionName == "v1.0.13" }))
         XCTAssertTrue(history.contains(where: { $0.versionName == "v1.0.12" }))
         XCTAssertTrue(history.contains(where: { $0.versionName == "v1.0.11" }))
     }

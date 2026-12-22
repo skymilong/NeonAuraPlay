@@ -108,7 +108,16 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     public var activeSubtitleIndex: Int { SubtitleParser.findActiveCueIndex(appMode == .MUSIC ? music.currentLyrics : subtitleCues, positionMs: playerState.positionMs, offsetMs: subtitleOffsetMs) }
     public var activeSubtitleText: String { let cues = appMode == .MUSIC ? music.currentLyrics : subtitleCues; return cues.indices.contains(activeSubtitleIndex) ? cues[activeSubtitleIndex].text : "" }
     public var availableStylePacks: [KtvStylePack] { StylePackManager.allAvailablePacks(customStylePacks) }
-    public var availableTabs: [AppTab] { appMode == .MUSIC ? [.DISCOVER, .MUSIC_LIBRARY, .SETTINGS] : videoSubMode == .KTV ? [.DISCOVER, .QUEUE, .SINGERS, .CACHE, .AI_AGENT, .SETTINGS] : [.DISCOVER, .CACHE, .AI_AGENT, .SETTINGS] }
+    public var availableTabs: [AppTab] {
+        if appMode == .MUSIC {
+            return isSelectedLibrarySpecificallyAudiobook
+                ? [.DISCOVER, .PODCASTS, .MUSIC_LIBRARY, .SETTINGS]
+                : [.DISCOVER, .MUSIC_LIBRARY, .SETTINGS]
+        }
+        return videoSubMode == .KTV
+            ? [.DISCOVER, .QUEUE, .SINGERS, .CACHE, .AI_AGENT, .SETTINGS]
+            : [.DISCOVER, .CACHE, .AI_AGENT, .SETTINGS]
+    }
     public var visualTuning: StyleVisualTuning { StyleVisualTuning.fromJson(settings.styleVisualTuningJson) }
     public var searchHistory: [String] { SearchHistoryCodec.decode(settings.searchHistoryJson) }
     public var appVersionName: String {
@@ -602,11 +611,22 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
                 }
                 let libId = self.music.selectedLibraryId
                 let includeFolders = self.isCurrentLibraryAudiobookLike
+                let isActiveAudiobook = self.isSelectedLibrarySpecificallyAudiobook
                 async let dailyTask = self.jellyfin.fetchDailyRecommendations(c, parentId: libId)
                 async let recentTask = try? self.jellyfin.fetchResumeAndRecent(c, parentId: libId)
                 async let latestTask = try? self.jellyfin.fetchLatestAdditions(c, parentId: libId)
                 async let playlistTask = try? self.jellyfin.fetchPlaylists(c)
                 async let albumPageTask = try? self.jellyfin.fetchAlbumsPaged(c, parentId: libId, includeFolders: includeFolders, startIndex: 0, limit: 60)
+                async let latestEpisodesTask: JellyfinPage<JellyfinTrack>? = isActiveAudiobook
+                    ? (try? await self.jellyfin.fetchTracksPaged(
+                        c,
+                        parentId: libId,
+                        startIndex: 0,
+                        limit: 24,
+                        sortOrder: "Descending",
+                        sortBy: "DateCreated,SortName"
+                    ))
+                    : nil
 
                 self.music.dailyPicks = (try? await dailyTask) ?? self.music.dailyPicks
                 self.music.recentTracks = (await recentTask) ?? self.music.recentTracks
@@ -616,6 +636,11 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
                     self.music.albums = albumPage.items
                     self.music.albumsTotalCount = albumPage.totalCount
                     self.music.hasMoreAlbums = albumPage.hasMore
+                }
+                if let episodesPage = await latestEpisodesTask {
+                    self.music.tracks = episodesPage.items
+                    self.music.tracksTotalCount = episodesPage.totalCount
+                    self.music.hasMoreTracks = episodesPage.hasMore
                 }
                 await self.syncAndMergeFavorites(config: c)
                 self.music.error = nil

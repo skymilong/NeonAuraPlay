@@ -288,6 +288,48 @@ public struct CreatePlaylistRequest: Equatable, Sendable {
     }
 }
 
+public enum JellyfinMetadataParser {
+    public static func splitMetadataValues(_ raw: [String]) -> [String] {
+        var seen: Set<String> = []
+        var result: [String] = []
+        let separators = CharacterSet(charactersIn: ";；,，/")
+        for entry in raw {
+            for part in entry.components(separatedBy: separators) {
+                let clean = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty, seen.insert(clean.lowercased()).inserted {
+                    result.append(clean)
+                }
+            }
+        }
+        return result
+    }
+
+    public static func extractArtistCandidates(rawArtist: String, knownArtistNames: [String] = []) -> [String] {
+        let cleanRaw = rawArtist.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanRaw.isEmpty else { return [] }
+        if knownArtistNames.contains(where: { $0.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(cleanRaw) == .orderedSame }) {
+            return [cleanRaw]
+        }
+        let featNormalized: String
+        if let regex = try? NSRegularExpression(pattern: "\\s+(?:feat\\.?|ft\\.?|featuring)\\s+", options: [.caseInsensitive]) {
+            let range = NSRange(cleanRaw.startIndex..<cleanRaw.endIndex, in: cleanRaw)
+            featNormalized = regex.stringByReplacingMatches(in: cleanRaw, options: [], range: range, withTemplate: "/")
+        } else {
+            featNormalized = cleanRaw
+        }
+        let separators = CharacterSet(charactersIn: "/、;；,，")
+        var seen: Set<String> = []
+        var result: [String] = []
+        for token in featNormalized.components(separatedBy: separators) {
+            let name = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty, seen.insert(name.lowercased()).inserted {
+                result.append(name)
+            }
+        }
+        return result.isEmpty ? [cleanRaw] : result
+    }
+}
+
 public struct JellyfinAlbum: Codable, Equatable, Sendable, Identifiable {
     public var id: String
     public var name: String
@@ -297,7 +339,28 @@ public struct JellyfinAlbum: Codable, Equatable, Sendable, Identifiable {
     public var songCount: Int
     public var itemType: String
     public var overview: String
-    public init(id: String = "", name: String = "", artist: String = "", year: Int? = nil, imageUrl: String? = nil, songCount: Int = 0, itemType: String = "MusicAlbum", overview: String = "") {
+    public var genres: [String]
+    public var tags: [String]
+
+    public var isPodcast: Bool {
+        let tagTokens = JellyfinMetadataParser.splitMetadataValues(tags)
+        let genreTokens = JellyfinMetadataParser.splitMetadataValues(genres)
+        return tagTokens.contains(where: { $0.caseInsensitiveCompare("podcast") == .orderedSame || $0.caseInsensitiveCompare("podcasts") == .orderedSame })
+            || genreTokens.contains(where: {
+                $0.caseInsensitiveCompare("podcast") == .orderedSame
+                    || $0.caseInsensitiveCompare("podcasts") == .orderedSame
+                    || $0.contains("播客")
+            })
+    }
+
+    public var podcastSubGenres: [String] {
+        JellyfinMetadataParser.splitMetadataValues(genres).filter {
+            $0.caseInsensitiveCompare("podcast") != .orderedSame
+                && $0.caseInsensitiveCompare("podcasts") != .orderedSame
+        }
+    }
+
+    public init(id: String = "", name: String = "", artist: String = "", year: Int? = nil, imageUrl: String? = nil, songCount: Int = 0, itemType: String = "MusicAlbum", overview: String = "", genres: [String] = [], tags: [String] = []) {
         self.id = id
         self.name = name
         self.artist = artist
@@ -306,8 +369,10 @@ public struct JellyfinAlbum: Codable, Equatable, Sendable, Identifiable {
         self.songCount = songCount
         self.itemType = itemType
         self.overview = overview
+        self.genres = genres
+        self.tags = tags
     }
-    enum CodingKeys: String, CodingKey { case id, name, artist, year, imageUrl, songCount, itemType, overview }
+    enum CodingKeys: String, CodingKey { case id, name, artist, year, imageUrl, songCount, itemType, overview, genres, tags }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
@@ -318,6 +383,8 @@ public struct JellyfinAlbum: Codable, Equatable, Sendable, Identifiable {
         songCount = try c.decodeIfPresent(Int.self, forKey: .songCount) ?? 0
         itemType = try c.decodeIfPresent(String.self, forKey: .itemType) ?? "MusicAlbum"
         overview = try c.decodeIfPresent(String.self, forKey: .overview) ?? ""
+        genres = try c.decodeIfPresent([String].self, forKey: .genres) ?? []
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
     }
 }
 
@@ -368,7 +435,21 @@ public struct JellyfinTrack: Codable, Equatable, Sendable, Identifiable {
     public var playlistItemId: String?
     public var indexNumber: Int?
     public var parentIndexNumber: Int?
-    public init(id: String = "", title: String = "", artist: String = "", album: String = "", albumId: String? = nil, durationMs: Int64 = 0, imageUrl: String? = nil, streamUrl: String = "", authHeader: String? = nil, container: String? = nil, hasLyrics: Bool = false, itemType: String = "Audio", isFavorite: Bool = false, playCount: Int = 0, playbackPositionMs: Int64 = 0, overview: String = "", playlistItemId: String? = nil, indexNumber: Int? = nil, parentIndexNumber: Int? = nil) {
+    public var genres: [String]
+    public var tags: [String]
+
+    public var isPodcast: Bool {
+        let tagTokens = JellyfinMetadataParser.splitMetadataValues(tags)
+        let genreTokens = JellyfinMetadataParser.splitMetadataValues(genres)
+        return tagTokens.contains(where: { $0.caseInsensitiveCompare("podcast") == .orderedSame || $0.caseInsensitiveCompare("podcasts") == .orderedSame })
+            || genreTokens.contains(where: {
+                $0.caseInsensitiveCompare("podcast") == .orderedSame
+                    || $0.caseInsensitiveCompare("podcasts") == .orderedSame
+                    || $0.contains("播客")
+            })
+    }
+
+    public init(id: String = "", title: String = "", artist: String = "", album: String = "", albumId: String? = nil, durationMs: Int64 = 0, imageUrl: String? = nil, streamUrl: String = "", authHeader: String? = nil, container: String? = nil, hasLyrics: Bool = false, itemType: String = "Audio", isFavorite: Bool = false, playCount: Int = 0, playbackPositionMs: Int64 = 0, overview: String = "", playlistItemId: String? = nil, indexNumber: Int? = nil, parentIndexNumber: Int? = nil, genres: [String] = [], tags: [String] = []) {
         self.id = id
         self.title = title
         self.artist = artist
@@ -388,8 +469,10 @@ public struct JellyfinTrack: Codable, Equatable, Sendable, Identifiable {
         self.playlistItemId = playlistItemId
         self.indexNumber = indexNumber
         self.parentIndexNumber = parentIndexNumber
+        self.genres = genres
+        self.tags = tags
     }
-    enum CodingKeys: String, CodingKey { case id, title, artist, album, albumId, durationMs, imageUrl, streamUrl, authHeader, container, hasLyrics, itemType, isFavorite, playCount, playbackPositionMs, overview, playlistItemId, indexNumber, parentIndexNumber }
+    enum CodingKeys: String, CodingKey { case id, title, artist, album, albumId, durationMs, imageUrl, streamUrl, authHeader, container, hasLyrics, itemType, isFavorite, playCount, playbackPositionMs, overview, playlistItemId, indexNumber, parentIndexNumber, genres, tags }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
@@ -411,6 +494,8 @@ public struct JellyfinTrack: Codable, Equatable, Sendable, Identifiable {
         playlistItemId = try c.decodeIfPresent(String.self, forKey: .playlistItemId)
         indexNumber = try c.decodeIfPresent(Int.self, forKey: .indexNumber)
         parentIndexNumber = try c.decodeIfPresent(Int.self, forKey: .parentIndexNumber)
+        genres = try c.decodeIfPresent([String].self, forKey: .genres) ?? []
+        tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
     }
 }
 
@@ -479,7 +564,7 @@ public struct AiConfig: Codable, Equatable, Sendable {
 
 public struct AppSettings: Codable, Equatable, Sendable {
     public static let defaultGitHubReleaseRepo = "skymilong/NeonAuraPlay"
-    public static let defaultAppVersion = "1.0.13"
+    public static let defaultAppVersion = "1.0.17"
     public var appMode: AppMode
     public var videoSubMode: VideoSubMode
     public var videoDefaultSpeed: Double

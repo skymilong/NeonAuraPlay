@@ -18,7 +18,7 @@ struct MusicDiscoverScreen: View {
                 // Header & Library Picker
                 HStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("音乐发现")
+                        Text(store.isSelectedLibrarySpecificallyAudiobook ? "有声首页" : "音乐发现")
                             .font(theme.headlineFont(20, weight: .bold))
                             .foregroundStyle(theme.textPrimary)
                         Text(store.music.selectedLibrary?.name ?? "全部 Jellyfin 音乐与有声书库")
@@ -50,11 +50,6 @@ struct MusicDiscoverScreen: View {
                     }
                 }
 
-                if store.settings.jellyfinConfig.isConfigured {
-                    HomeConnectionStatusBar()
-                    AudiobookUpdatesBanner()
-                }
-
                 if !store.settings.jellyfinConfig.isConfigured {
                     NeonEmptyStateView(
                         icon: "music.note.house",
@@ -76,10 +71,15 @@ struct MusicDiscoverScreen: View {
                             .neonCard(padding: 12)
                     }
 
-                    if store.music.selectedLibrary?.isAudiobook == true {
-                        // Audiobook Library: Albums-Only Mode (matching Android v1.0.4)
+                    if store.isSelectedLibrarySpecificallyAudiobook {
+                        // Audiobook & Podcast Home Hub (v1.0.14 / v1.0.15 / v1.0.17)
                         if !store.music.recentTracks.isEmpty {
                             recentAndAudiobooksSection
+                        }
+                        if store.settings.chartBridgeConfig.isConfigured && !store.subscriptionHub.updates.isEmpty {
+                            audiobookSubscriptionUpdatesCard
+                        } else if !store.music.tracks.isEmpty {
+                            audiobookLatestEpisodesSection
                         }
                         audiobookLibraryShowcaseSection
                     } else {
@@ -429,59 +429,208 @@ struct MusicDiscoverScreen: View {
         }
     }
 
-    // MARK: - Audiobook Library Albums-Only Showcase (v1.0.4)
+    // MARK: - Audiobook & Podcast Home Sections (v1.0.14 / v1.0.15)
 
-    private var audiobookLibraryShowcaseSection: some View {
-        let books = store.music.albums.isEmpty ? store.music.latestAlbums : store.music.albums
-        return VStack(alignment: .leading, spacing: 12) {
+    private var audiobookSubscriptionUpdatesCard: some View {
+        let updates = store.subscriptionHub.updates
+        return VStack(alignment: .leading, spacing: 10) {
             NeonSectionHeader(
-                title: "有声书书架",
-                subtitle: "共 \(store.music.albumsTotalCount > 0 ? store.music.albumsTotalCount : books.count) 部有声书 · 点击进入章节选集",
-                icon: "books.vertical.fill"
-            )
+                title: "订阅更新",
+                subtitle: store.subscriptionHub.unreadCount > 0 ? "\(store.subscriptionHub.unreadCount) 集未读" : "最近 7 天更新",
+                icon: "bell.badge.fill"
+            ) {
+                HStack(spacing: 6) {
+                    if store.subscriptionHub.unreadCount > 0 {
+                        Button("全部已读") {
+                            store.markAllSubscriptionUpdatesRead()
+                        }
+                        .buttonStyle(NeonSecondaryButtonStyle(compact: true))
+                    }
+                    Button("查看全部") {
+                        store.openSubscriptionUpdatesSheet()
+                    }
+                    .buttonStyle(NeonSecondaryButtonStyle(compact: true, tint: theme.accent))
+                }
+            }
 
-            if books.isEmpty {
-                NeonEmptyStateView(icon: "book.closed", title: "暂无有声书", message: "请确认该 Jellyfin 库已完成扫描或切换其他媒体库。")
-            } else {
-                let minW: CGFloat = isRegular ? 168 : 144
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: minW), spacing: 12)], spacing: 14) {
-                    ForEach(books) { book in
-                        Button {
-                            store.openAudiobookDetail(book)
-                        } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                AsyncArtworkImage(
-                                    urlString: book.imageUrl,
-                                    cornerRadius: theme.cardCorner - 2,
-                                    placeholderIcon: "book.closed.fill"
-                                )
-                                .aspectRatio(1, contentMode: .fit)
-                                Text(book.name)
+            LazyVStack(spacing: 8) {
+                ForEach(Array(updates.prefix(4))) { item in
+                    Button {
+                        store.playSubscriptionUpdateItem(item)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "play.circle.fill")
+                                .font(.system(size: 26))
+                                .foregroundStyle(theme.accent)
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title)
                                     .font(theme.bodyFont(13.5, weight: .semibold))
                                     .foregroundStyle(theme.textPrimary)
                                     .lineLimit(1)
-                                Text(book.artist.isEmpty ? (book.songCount > 0 ? "\(book.songCount) 集" : "有声书") : book.artist)
+                                HStack(spacing: 6) {
+                                    Text(item.albumName)
+                                        .lineLimit(1)
+                                    if item.durationSec > 0 {
+                                        Text("· \(MediaFileParser.formatDurationMs(item.durationMs))")
+                                    }
+                                }
+                                .font(theme.captionFont(11.5))
+                                .foregroundStyle(theme.textSecondary)
+                            }
+                            Spacer(minLength: 4)
+                        }
+                        .neonCard(padding: 10)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var audiobookLatestEpisodesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            NeonSectionHeader(
+                title: "最新更新剧集",
+                subtitle: "点击立即收听",
+                icon: "sparkles"
+            )
+            LazyVStack(spacing: 8) {
+                ForEach(store.music.tracks.prefix(6)) { ep in
+                    Button {
+                        store.playMusic(ep, queue: store.music.tracks)
+                    } label: {
+                        HStack(spacing: 11) {
+                            AsyncArtworkImage(
+                                urlString: ep.imageUrl,
+                                authHeader: ep.authHeader,
+                                cornerRadius: 9,
+                                placeholderIcon: ep.isPodcast ? "dot.radiowaves.left.and.right" : "book.closed.fill"
+                            )
+                            .frame(width: 46, height: 46)
+
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(ep.title)
+                                        .font(theme.bodyFont(13.5, weight: .semibold))
+                                        .foregroundStyle(theme.textPrimary)
+                                        .lineLimit(1)
+                                    if ep.hasLyrics {
+                                        NeonStatusBadge(text: "台词", color: theme.secondary)
+                                    }
+                                }
+                                Text(ep.album.isEmpty ? ep.artist : ep.album)
                                     .font(theme.captionFont(11.5))
                                     .foregroundStyle(theme.textSecondary)
                                     .lineLimit(1)
                             }
+                            Spacer(minLength: 4)
+                            Image(systemName: "play.fill")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(theme.accent)
                         }
-                        .buttonStyle(.plain)
+                        .neonCard(padding: 9)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var audiobookLibraryShowcaseSection: some View {
+        let allItems = store.music.albums.isEmpty ? store.music.latestAlbums : store.music.albums
+        let podcasts = allItems.filter(\.isPodcast)
+        let books = allItems.filter { !$0.isPodcast }
+
+        return VStack(alignment: .leading, spacing: 18) {
+            if !podcasts.isEmpty {
+                VStack(alignment: .leading, spacing: 10) {
+                    NeonSectionHeader(
+                        title: "精选播客",
+                        subtitle: "共 \(podcasts.count) 档播客",
+                        icon: "dot.radiowaves.left.and.right"
+                    ) {
+                        Button("全部") {
+                            store.selectedTab = .PODCASTS
+                        }
+                        .buttonStyle(NeonSecondaryButtonStyle(compact: true, tint: theme.accent))
+                    }
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 12) {
+                            ForEach(podcasts.prefix(12)) { pod in
+                                let width: CGFloat = isRegular ? 160 : 138
+                                Button {
+                                    store.openAudiobookDetail(pod)
+                                } label: {
+                                    VStack(alignment: .leading, spacing: 6) {
+                                        AsyncArtworkImage(
+                                            urlString: pod.imageUrl,
+                                            cornerRadius: theme.cardCorner - 2,
+                                            placeholderIcon: "dot.radiowaves.left.and.right"
+                                        )
+                                        .frame(width: width, height: width)
+                                        Text(pod.name)
+                                            .font(theme.bodyFont(13.5, weight: .semibold))
+                                            .foregroundStyle(theme.textPrimary)
+                                            .lineLimit(1)
+                                        Text(pod.podcastSubGenres.first ?? (pod.songCount > 0 ? "\(pod.songCount) 集" : "播客"))
+                                            .font(theme.captionFont(11.5))
+                                            .foregroundStyle(theme.textSecondary)
+                                            .lineLimit(1)
+                                    }
+                                    .frame(width: width)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 10) {
+                NeonSectionHeader(
+                    title: "有声书架",
+                    subtitle: "共 \(books.count) 部有声书 · 点击进入章节选集",
+                    icon: "books.vertical.fill"
+                ) {
+                    if !books.isEmpty {
+                        Button("全部") {
+                            store.selectedTab = .MUSIC_LIBRARY
+                        }
+                        .buttonStyle(NeonSecondaryButtonStyle(compact: true, tint: theme.accent))
                     }
                 }
 
-                if store.music.hasMoreAlbums {
-                    Button {
-                        store.loadMoreAlbums()
-                    } label: {
-                        HStack(spacing: 8) {
-                            if store.music.isLoadingMoreAlbums { ProgressView() }
-                            Text(store.music.isLoadingMoreAlbums ? "正在加载更多..." : "加载更多有声书")
+                if books.isEmpty && podcasts.isEmpty {
+                    NeonEmptyStateView(icon: "book.closed", title: "暂无有声内容", message: "请确认该 Jellyfin 库已完成扫描或切换其他媒体库。")
+                } else if !books.isEmpty {
+                    let minW: CGFloat = isRegular ? 168 : 144
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: minW), spacing: 12)], spacing: 14) {
+                        ForEach(books.prefix(12)) { book in
+                            Button {
+                                store.openAudiobookDetail(book)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    AsyncArtworkImage(
+                                        urlString: book.imageUrl,
+                                        cornerRadius: theme.cardCorner - 2,
+                                        placeholderIcon: "book.closed.fill"
+                                    )
+                                    .aspectRatio(1, contentMode: .fit)
+                                    Text(book.name)
+                                        .font(theme.bodyFont(13.5, weight: .semibold))
+                                        .foregroundStyle(theme.textPrimary)
+                                        .lineLimit(1)
+                                    Text(book.songCount > 0 ? "\(book.songCount) 集" : (book.artist.isEmpty ? "有声书" : book.artist))
+                                        .font(theme.captionFont(11.5))
+                                        .foregroundStyle(theme.textSecondary)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .frame(maxWidth: .infinity)
                     }
-                    .buttonStyle(NeonSecondaryButtonStyle())
-                    .disabled(store.music.isLoadingMoreAlbums)
                 }
             }
         }

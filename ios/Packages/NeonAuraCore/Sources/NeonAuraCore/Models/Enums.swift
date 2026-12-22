@@ -53,7 +53,7 @@ public enum MusicPlayMode: String, Codable, CaseIterable, Sendable, Identifiable
 }
 
 public enum AppTab: String, Codable, CaseIterable, Sendable, Identifiable {
-    case DISCOVER, MUSIC_LIBRARY, QUEUE, SINGERS, CACHE, AI_AGENT, SETTINGS
+    case DISCOVER, PODCASTS, MUSIC_LIBRARY, QUEUE, SINGERS, CACHE, AI_AGENT, SETTINGS
     public var id: String { rawValue }
     public static func fromStorage(_ raw: String?) -> Self {
         let value = (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()

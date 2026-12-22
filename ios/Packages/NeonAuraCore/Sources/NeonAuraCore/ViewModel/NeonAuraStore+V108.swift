@@ -27,6 +27,9 @@ extension NeonAuraStore {
         detailSearchTask?.cancel()
         audiobookDetail = AudiobookDetailState()
         mediaSearch = MediaSearchUiState()
+        if !isTargetAudiobook && selectedTab == .PODCASTS {
+            selectedTab = .DISCOVER
+        }
 
         if previousLibId != libraryId {
             let outgoingTrack = music.currentTrack

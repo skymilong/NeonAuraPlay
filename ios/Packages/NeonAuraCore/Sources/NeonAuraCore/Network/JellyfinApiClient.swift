@@ -237,6 +237,8 @@ public final class JellyfinApiClient {
                 : ((!rawParentId.isEmpty && rawParentId.lowercased() != "null") ? rawParentId : nil)
             let rawIndex = (item["IndexNumber"] as? NSNumber)?.intValue
             let rawParentIndex = (item["ParentIndexNumber"] as? NSNumber)?.intValue
+            let genres = parseStringArrayField(item, key: "Genres")
+            let tags = parseStringArrayField(item, key: "Tags")
             return JellyfinTrack(
                 id: item.string("Id"),
                 title: item.string("Name"),
@@ -256,9 +258,16 @@ public final class JellyfinApiClient {
                 overview: item.string("Overview"),
                 playlistItemId: item["PlaylistItemId"] as? String,
                 indexNumber: rawIndex.flatMap { $0 > 0 ? $0 : nil },
-                parentIndexNumber: rawParentIndex.flatMap { $0 > 0 ? $0 : nil }
+                parentIndexNumber: rawParentIndex.flatMap { $0 > 0 ? $0 : nil },
+                genres: genres,
+                tags: tags
             )
         }
+    }
+
+    private func parseStringArrayField(_ item: [String: Any], key: String) -> [String] {
+        guard let raw = item[key] as? [String] else { return [] }
+        return JellyfinMetadataParser.splitMetadataValues(raw)
     }
 
     private func parseAlbums(_ data: Data, config: JellyfinConfig) throws -> [JellyfinAlbum] {
@@ -271,7 +280,9 @@ public final class JellyfinApiClient {
                 imageUrl: try imageURL(config: config, itemId: item.string("Id")).absoluteString,
                 songCount: item.int("ChildCount"),
                 itemType: item.string("Type", "MusicAlbum"),
-                overview: item.string("Overview")
+                overview: item.string("Overview"),
+                genres: parseStringArrayField(item, key: "Genres"),
+                tags: parseStringArrayField(item, key: "Tags")
             )
         }
     }
@@ -312,7 +323,7 @@ public final class JellyfinApiClient {
         return item
     }
 
-    private let trackFields = "RunTimeTicks,AlbumId,ParentId,Artists,Container,HasLyrics,UserData,Overview,MediaSources,Genres"
+    private let trackFields = "RunTimeTicks,AlbumId,ParentId,Artists,Container,HasLyrics,UserData,Overview,MediaSources,Genres,Tags"
 
     public func fetchTracks(_ config: JellyfinConfig, parentId: String? = nil, searchTerm: String? = nil, artistId: String? = nil, limit: Int = 200) async throws -> [JellyfinTrack] {
         try await fetchTracksPaged(config, parentId: parentId, artistId: artistId, searchTerm: searchTerm, startIndex: 0, limit: limit).items
@@ -326,17 +337,19 @@ public final class JellyfinApiClient {
         searchTerm: String? = nil,
         startIndex: Int = 0,
         limit: Int = 150,
-        sortOrder: String = "Ascending"
+        sortOrder: String = "Ascending",
+        sortBy: String? = nil
     ) async throws -> JellyfinPage<JellyfinTrack> {
         let safeStart = max(0, startIndex)
         let safeLimit = max(1, limit)
         let effectiveParent = albumId?.trimmed.nonEmpty ?? parentId?.trimmed.nonEmpty
+        let effectiveSortBy = sortBy?.trimmed.nonEmpty ?? (albumId?.trimmed.nonEmpty != nil ? "ParentIndexNumber,IndexNumber,SortName" : "SortName")
         var query: [String: String] = [
             "IncludeItemTypes": "Audio,AudioBook",
             "Recursive": "true",
             "EnableUserData": "true",
             "Fields": trackFields,
-            "SortBy": "ParentIndexNumber,IndexNumber,SortName",
+            "SortBy": effectiveSortBy,
             "SortOrder": sortOrder,
             "StartIndex": String(safeStart),
             "Limit": String(safeLimit)
@@ -741,7 +754,7 @@ public final class JellyfinApiClient {
         var query: [String: String] = [
             "IncludeItemTypes": types,
             "Recursive": "true",
-            "Fields": "PrimaryImageAspectRatio,ChildCount,Overview",
+            "Fields": "PrimaryImageAspectRatio,ChildCount,Overview,Genres,Tags",
             "SortBy": "SortName",
             "SortOrder": "Ascending",
             "StartIndex": String(safeStart),
@@ -858,7 +871,7 @@ public final class JellyfinApiClient {
     }
 
     public func fetchLatestAdditions(_ config: JellyfinConfig, parentId: String? = nil, limit: Int = 20) async throws -> [JellyfinAlbum] {
-        var query = ["IncludeItemTypes": "MusicAlbum,AudioBook", "Fields": "Overview,ChildCount", "Limit": String(limit)]; query["ParentId"] = parentId
+        var query = ["IncludeItemTypes": "MusicAlbum,AudioBook", "Fields": "Overview,ChildCount,Genres,Tags", "Limit": String(limit)]; query["ParentId"] = parentId
         return try parseAlbums(await send(config, path: "/Users/\(config.userId)/Items/Latest", query: query).data, config: config)
     }
 

@@ -15,9 +15,8 @@ struct AudiobookDetailScreen: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            topNavBar
-
             if detail.isSearchOpen {
+                topNavBar
                 inBookSearchBar
             }
 
@@ -214,158 +213,218 @@ struct AudiobookDetailScreen: View {
         }
     }
 
-    // MARK: - Main Minimalist Chapter View
+    // MARK: - Main Immersive Chapter View (v1.0.14 / v1.0.16)
 
     private var mainChapterView: some View {
         GeometryReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 0) {
                     if let album = detail.album {
-                        bookHeroCard(album)
+                        immersiveBookHero(album)
                     }
 
-                    if let err = detail.error, !err.isEmpty {
-                        Text(err)
-                            .font(theme.captionFont(12.5))
-                            .foregroundStyle(theme.error)
+                    VStack(alignment: .leading, spacing: 14) {
+                        if let album = detail.album, !album.overview.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(album.overview)
+                                    .font(theme.captionFont(12.5))
+                                    .foregroundStyle(theme.textSecondary)
+                                    .lineLimit(overviewExpanded ? nil : 3)
+                                Button(overviewExpanded ? "收起简介" : "展开简介") {
+                                    withAnimation(.easeInOut(duration: 0.18)) { overviewExpanded.toggle() }
+                                }
+                                .font(theme.captionFont(11.5, weight: .semibold))
+                                .foregroundStyle(theme.accent)
+                                .buttonStyle(.plain)
+                            }
                             .neonCard(padding: 12)
-                    }
+                        }
 
-                    if detail.segments.count > 1 {
-                        segmentPickerSection(width: proxy.size.width)
-                    }
+                        if let err = detail.error, !err.isEmpty {
+                            Text(err)
+                                .font(theme.captionFont(12.5))
+                                .foregroundStyle(theme.error)
+                                .neonCard(padding: 12)
+                        }
 
-                    let activeSeg = detail.activeSegment
-                    NeonSectionHeader(
-                        title: activeSeg.map { "选集 · 第 \($0.label) 集" } ?? "全部章节",
-                        subtitle: detail.sortAscending ? "正序连播" : "倒序浏览（播放自动按正序续播）",
-                        icon: "list.number"
-                    )
+                        if detail.segments.count > 1 {
+                            segmentPickerSection(width: proxy.size.width)
+                        }
 
-                    if detail.isLoadingSegment {
-                        ProgressView("正在加载章节...")
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 36)
-                    } else if detail.segmentTracks.isEmpty {
-                        NeonEmptyStateView(
-                            icon: "book.closed",
-                            title: "该分段暂无章节",
-                            message: "点击上方其他分段或刷新重试。"
+                        let activeSeg = detail.activeSegment
+                        let isPodcast = detail.album?.isPodcast == true
+                        NeonSectionHeader(
+                            title: activeSeg.map { "选集 · 第 \($0.label) 集" } ?? (isPodcast ? "节目剧集" : "全部章节"),
+                            subtitle: isPodcast
+                                ? (detail.sortAscending ? "最早优先" : "最新优先")
+                                : (detail.sortAscending ? "正序连播" : "倒序浏览（播放自动按正序续播）"),
+                            icon: "list.number"
                         )
-                    } else {
-                        let startOffset = activeSeg?.startOffset ?? 0
-                        LazyVStack(spacing: 8) {
-                            ForEach(Array(detail.segmentTracks.enumerated()), id: \.element.id) { idx, track in
-                                let displayNum = AudiobookPagination.displayEpisodeNumber(
-                                    segmentStartOffset: startOffset,
-                                    indexInSegment: idx,
-                                    totalEpisodes: max(detail.totalEpisodes, detail.segmentTracks.count),
-                                    sortAscending: detail.sortAscending
-                                )
-                                let ascIdx = AudiobookPagination.ascendingIndexForSegmentItem(
-                                    segmentStartOffset: startOffset,
-                                    indexInSegment: idx,
-                                    totalEpisodes: max(detail.totalEpisodes, detail.segmentTracks.count),
-                                    sortAscending: detail.sortAscending
-                                )
-                                episodeRow(track, displayNum: displayNum, knownAscIndex: ascIdx)
+
+                        if detail.isLoadingSegment {
+                            ProgressView("正在加载剧集...")
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 36)
+                        } else if detail.segmentTracks.isEmpty {
+                            NeonEmptyStateView(
+                                icon: "book.closed",
+                                title: "该分段暂无剧集",
+                                message: "点击上方其他分段或刷新重试。"
+                            )
+                        } else {
+                            let startOffset = activeSeg?.startOffset ?? 0
+                            LazyVStack(spacing: 8) {
+                                ForEach(Array(detail.segmentTracks.enumerated()), id: \.element.id) { idx, track in
+                                    let displayNum = AudiobookPagination.displayEpisodeNumber(
+                                        segmentStartOffset: startOffset,
+                                        indexInSegment: idx,
+                                        totalEpisodes: max(detail.totalEpisodes, detail.segmentTracks.count),
+                                        sortAscending: detail.sortAscending
+                                    )
+                                    let ascIdx = AudiobookPagination.ascendingIndexForSegmentItem(
+                                        segmentStartOffset: startOffset,
+                                        indexInSegment: idx,
+                                        totalEpisodes: max(detail.totalEpisodes, detail.segmentTracks.count),
+                                        sortAscending: detail.sortAscending
+                                    )
+                                    episodeRow(track, displayNum: displayNum, knownAscIndex: ascIdx)
+                                }
                             }
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .padding(.bottom, 100)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .padding(.bottom, 100)
             }
         }
     }
 
-    private func bookHeroCard(_ album: JellyfinAlbum) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 14) {
-                AsyncArtworkImage(
-                    urlString: album.imageUrl,
-                    cornerRadius: theme.cardCorner,
-                    placeholderIcon: "book.closed.fill"
-                )
-                .frame(width: 96, height: 96)
+    private func immersiveBookHero(_ album: JellyfinAlbum) -> some View {
+        let isPodcast = album.isPodcast
+        let resumeIdx = detail.segmentTracks.firstIndex(where: { $0.playbackPositionMs > 5_000 })
+        let targetTrack = resumeIdx.map { detail.segmentTracks[$0] } ?? detail.segmentTracks.first
+        let startOffset = detail.activeSegment?.startOffset ?? 0
+        let knownAsc = AudiobookPagination.ascendingIndexForSegmentItem(
+            segmentStartOffset: startOffset,
+            indexInSegment: resumeIdx ?? 0,
+            totalEpisodes: max(detail.totalEpisodes, detail.segmentTracks.count),
+            sortAscending: detail.sortAscending
+        )
 
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(album.name)
-                        .font(theme.headlineFont(19, weight: .bold))
-                        .foregroundStyle(theme.textPrimary)
-                        .lineLimit(2)
-
-                    Text(album.artist.isEmpty ? "有声读物" : album.artist)
-                        .font(theme.bodyFont(13.5, weight: .medium))
-                        .foregroundStyle(theme.secondary)
-                        .lineLimit(1)
-
-                    HStack(spacing: 6) {
-                        if detail.totalEpisodes > 0 {
-                            NeonStatusBadge(text: "\(detail.totalEpisodes) 集", color: theme.accent)
-                        }
-                        if let year = album.year {
-                            NeonStatusBadge(text: "\(year)", color: theme.textSecondary)
-                        }
-                    }
-
-                    HStack(spacing: 8) {
-                        if let first = detail.segmentTracks.first {
-                            let resumeIdx = detail.segmentTracks.firstIndex(where: { $0.playbackPositionMs > 5_000 })
-                            let targetTrack = resumeIdx.map { detail.segmentTracks[$0] } ?? first
-                            let startOffset = detail.activeSegment?.startOffset ?? 0
-                            let knownAsc = AudiobookPagination.ascendingIndexForSegmentItem(
-                                segmentStartOffset: startOffset,
-                                indexInSegment: resumeIdx ?? 0,
-                                totalEpisodes: max(detail.totalEpisodes, detail.segmentTracks.count),
-                                sortAscending: detail.sortAscending
-                            )
-                            Button {
-                                store.playAudiobookEpisode(targetTrack, knownAscendingIndex: knownAsc)
-                            } label: {
-                                Label(resumeIdx != nil ? "继续上次进度" : "开始收听", systemImage: "play.fill")
-                            }
-                            .buttonStyle(NeonPrimaryButtonStyle(compact: true))
-                        }
-
-                        if store.settings.chartBridgeConfig.isConfigured {
-                            let isSub = store.isAlbumSubscribed(album.id)
-                            let isBusy = store.subscriptionHub.togglingAlbumIds.contains(album.id)
-                            Button {
-                                store.toggleAlbumSubscription(album)
-                            } label: {
-                                if isBusy {
-                                    ProgressView().scaleEffect(0.72)
-                                } else {
-                                    Label(isSub ? "已订阅" : "订阅更新", systemImage: isSub ? "bell.fill" : "bell")
-                                }
-                            }
-                            .buttonStyle(NeonSecondaryButtonStyle(compact: true, tint: isSub ? theme.accent : theme.textSecondary))
-                            .disabled(isBusy)
-                        }
-                    }
-                    .padding(.top, 2)
+        var pillActions: [HeroFloatingPillAction] = [
+            HeroFloatingPillAction(
+                id: "play",
+                icon: "play.fill",
+                label: resumeIdx != nil ? "继续收听" : "开始收听",
+                highlighted: true,
+                isEnabled: targetTrack != nil
+            ) {
+                if let targetTrack {
+                    store.playAudiobookEpisode(targetTrack, knownAscendingIndex: knownAsc)
                 }
-                Spacer(minLength: 0)
+            },
+            HeroFloatingPillAction(
+                id: "sort",
+                icon: detail.sortAscending ? "arrow.up.circle" : "arrow.down.circle",
+                label: isPodcast ? (detail.sortAscending ? "最早优先" : "最新优先") : (detail.sortAscending ? "正序" : "倒序")
+            ) {
+                store.toggleAudiobookSortOrder()
             }
+        ]
 
-            if !album.overview.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(album.overview)
-                        .font(theme.captionFont(12.5))
-                        .foregroundStyle(theme.textSecondary)
-                        .lineLimit(overviewExpanded ? nil : 3)
-                    Button(overviewExpanded ? "收起简介" : "展开简介") {
-                        withAnimation(.easeInOut(duration: 0.18)) { overviewExpanded.toggle() }
-                    }
-                    .font(theme.captionFont(11.5, weight: .semibold))
-                    .foregroundStyle(theme.accent)
-                    .buttonStyle(.plain)
+        if store.settings.chartBridgeConfig.isConfigured {
+            let isSub = store.isAlbumSubscribed(album.id)
+            let isBusy = store.subscriptionHub.togglingAlbumIds.contains(album.id)
+            pillActions.append(
+                HeroFloatingPillAction(
+                    id: "subscribe",
+                    icon: isSub ? "bell.fill" : "bell",
+                    label: isSub ? "已订阅" : "订阅更新",
+                    highlighted: isSub,
+                    isLoading: isBusy
+                ) {
+                    store.toggleAlbumSubscription(album)
                 }
-            }
+            )
+        } else {
+            pillActions.append(
+                HeroFloatingPillAction(
+                    id: "search",
+                    icon: "magnifyingglass",
+                    label: "搜剧集"
+                ) {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        store.setAudiobookSearchOpen(true)
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { searchFocused = true }
+                }
+            )
         }
-        .neonCard()
+
+        return ImmersiveBlurredCoverHero(
+            coverUrl: album.imageUrl,
+            placeholderIcon: isPodcast ? "dot.radiowaves.left.and.right" : "book.closed.fill",
+            title: album.name,
+            onBack: { store.closeAudiobookDetail() },
+            topTrailing: {
+                Button {
+                    let nextOpen = !detail.isSearchOpen
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        store.setAudiobookSearchOpen(nextOpen)
+                    }
+                    if nextOpen {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { searchFocused = true }
+                    } else {
+                        searchDraft = ""
+                    }
+                } label: {
+                    Image(systemName: detail.isSearchOpen ? "xmark" : "magnifyingglass")
+                        .font(.system(size: 14.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(Color.black.opacity(0.34)))
+                        .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 0.7))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("书内搜索")
+            },
+            metaContent: {
+                Text(album.artist.isEmpty ? (isPodcast ? "播客频道" : "有声读物") : album.artist)
+                    .font(theme.bodyFont(13.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.84))
+                    .lineLimit(1)
+
+                HStack(spacing: 6) {
+                    if detail.totalEpisodes > 0 {
+                        Text("\(detail.totalEpisodes) 集")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(theme.accent.opacity(0.85)))
+                    }
+                    if isPodcast {
+                        ForEach(album.podcastSubGenres.prefix(2), id: \.self) { g in
+                            Text(g)
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.92))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .background(Capsule().fill(Color.white.opacity(0.18)))
+                        }
+                    } else if let year = album.year {
+                        Text("\(year)")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(Color.white.opacity(0.16)))
+                    }
+                }
+            },
+            pillActions: pillActions
+        )
     }
 
     private func segmentPickerSection(width: CGFloat) -> some View {
@@ -427,6 +486,9 @@ struct AudiobookDetailScreen: View {
                         .font(theme.bodyFont(14, weight: isPlaying ? .bold : .semibold))
                         .foregroundStyle(isPlaying ? theme.accent : theme.textPrimary)
                         .lineLimit(1)
+                    if track.hasLyrics {
+                        NeonStatusBadge(text: "台词", color: theme.secondary)
+                    }
                 }
 
                 HStack(spacing: 6) {

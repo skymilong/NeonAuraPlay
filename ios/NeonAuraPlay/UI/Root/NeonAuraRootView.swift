@@ -37,11 +37,18 @@ struct NeonAuraRootView: View {
         store.cachedSongs.filter { ["QUEUED", "DOWNLOADING"].contains($0.downloadStatus) }.count
     }
 
+    private var isMusicCollectionDetailOpen: Bool {
+        store.appMode == .MUSIC
+            && activeTab == .MUSIC_LIBRARY
+            && (store.music.selectedArtist != nil || store.music.selectedAlbum != nil || store.music.selectedPlaylist != nil)
+    }
+
     private var isImmersiveSubscreenOpen: Bool {
         store.mediaSearch.isOpen
             || store.audiobookDetail.album != nil
             || store.chartHub.showImportTasksScreen
             || store.chartHub.selectedChart != nil
+            || isMusicCollectionDetailOpen
     }
 
     var body: some View {
@@ -246,7 +253,9 @@ struct NeonAuraRootView: View {
                     .transition(.move(edge: .trailing))
             } else {
                 VStack(spacing: 0) {
-                    compactTopBar
+                    if !isMusicCollectionDetailOpen {
+                        compactTopBar
+                    }
                     activeScreenView
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -288,6 +297,9 @@ struct NeonAuraRootView: View {
             Spacer(minLength: 4)
 
             if store.settings.jellyfinConfig.isConfigured {
+                if store.appMode == .MUSIC {
+                    TopBarStatusRefreshButton()
+                }
                 topBarIconButton(icon: "books.vertical.fill", label: "切换媒体库") {
                     showingLibraryPicker = true
                 }
@@ -346,31 +358,33 @@ struct NeonAuraRootView: View {
     }
 
     private var compactBottomTabBar: some View {
-        HStack(spacing: 2) {
+        let isAudiobookLib = store.isSelectedLibrarySpecificallyAudiobook
+        return HStack(spacing: 2) {
             ForEach(store.availableTabs) { tab in
                 let selected = activeTab == tab
                 let badge = badgeCount(for: tab)
                 Button {
+                    store.closeAudiobookDetail()
                     store.selectedTab = tab
                 } label: {
                     VStack(spacing: 3) {
                         ZStack(alignment: .topTrailing) {
-                            Image(systemName: tab.systemIcon(appMode: store.appMode, videoSubMode: store.videoSubMode))
+                            Image(systemName: tab.systemIcon(appMode: store.appMode, videoSubMode: store.videoSubMode, isAudiobookLib: isAudiobookLib))
                                 .font(.system(size: 17, weight: selected ? .bold : .medium))
                                 .foregroundStyle(selected ? theme.accent : theme.textSecondary)
                                 .frame(height: 22)
 
                             if badge > 0 {
-                                Text("\(min(badge, 99))")
+                                Text(badge > 99 ? "99+" : "\(badge)")
                                     .font(.system(size: 9, weight: .bold))
-                                    .foregroundStyle(theme.onAccent)
+                                    .foregroundStyle(.white)
                                     .padding(.horizontal, 4)
                                     .padding(.vertical, 1)
-                                    .background(Capsule().fill(theme.accent))
+                                    .background(Capsule().fill(tab == .PODCASTS ? theme.error : theme.accent))
                                     .offset(x: 9, y: -4)
                             }
                         }
-                        Text(tab.displayTitle(appMode: store.appMode, videoSubMode: store.videoSubMode))
+                        Text(tab.displayTitle(appMode: store.appMode, videoSubMode: store.videoSubMode, isAudiobookLib: isAudiobookLib))
                             .font(theme.captionFont(10.5, weight: selected ? .bold : .medium))
                             .foregroundStyle(selected ? theme.accent : theme.textSecondary)
                             .lineLimit(1)
@@ -423,7 +437,9 @@ struct NeonAuraRootView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     VStack(spacing: 0) {
-                        iPadDetailHeader
+                        if !isMusicCollectionDetailOpen {
+                            iPadDetailHeader
+                        }
                         activeScreenView
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
@@ -523,6 +539,7 @@ struct NeonAuraRootView: View {
                         .padding(.horizontal, 14)
                         .padding(.bottom, 2)
 
+                    let isAudiobookLib = store.isSelectedLibrarySpecificallyAudiobook
                     ForEach(store.availableTabs) { tab in
                         let selected = activeTab == tab && !isImmersiveSubscreenOpen
                         let badge = badgeCount(for: tab)
@@ -532,21 +549,21 @@ struct NeonAuraRootView: View {
                             store.selectedTab = tab
                         } label: {
                             HStack(spacing: 10) {
-                                Image(systemName: tab.systemIcon(appMode: store.appMode, videoSubMode: store.videoSubMode))
+                                Image(systemName: tab.systemIcon(appMode: store.appMode, videoSubMode: store.videoSubMode, isAudiobookLib: isAudiobookLib))
                                     .font(.system(size: 15, weight: selected ? .bold : .medium))
                                     .foregroundStyle(selected ? theme.onAccent : theme.textSecondary)
                                     .frame(width: 22)
-                                Text(tab.displayTitle(appMode: store.appMode, videoSubMode: store.videoSubMode))
+                                Text(tab.displayTitle(appMode: store.appMode, videoSubMode: store.videoSubMode, isAudiobookLib: isAudiobookLib))
                                     .font(theme.bodyFont(14, weight: selected ? .bold : .medium))
                                     .foregroundStyle(selected ? theme.onAccent : theme.textPrimary)
                                 Spacer()
                                 if badge > 0 {
-                                    Text("\(badge)")
+                                    Text(badge > 99 ? "99+" : "\(badge)")
                                         .font(theme.captionFont(11, weight: .bold))
-                                        .foregroundStyle(selected ? theme.accent : theme.onAccent)
+                                        .foregroundStyle(selected ? theme.accent : .white)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
-                                        .background(Capsule().fill(selected ? theme.onAccent : theme.accent))
+                                        .background(Capsule().fill(selected ? theme.onAccent : (tab == .PODCASTS ? theme.error : theme.accent)))
                                 }
                             }
                             .padding(.horizontal, 12)
@@ -673,6 +690,7 @@ struct NeonAuraRootView: View {
             Divider().background(theme.border.opacity(0.5)).padding(.horizontal, 14)
 
             ScrollView(showsIndicators: false) {
+                let isAudiobookLib = store.isSelectedLibrarySpecificallyAudiobook
                 VStack(spacing: 8) {
                     ForEach(store.availableTabs) { tab in
                         let selected = activeTab == tab && !isImmersiveSubscreenOpen
@@ -683,7 +701,7 @@ struct NeonAuraRootView: View {
                             store.selectedTab = tab
                         } label: {
                             ZStack(alignment: .topTrailing) {
-                                Image(systemName: tab.systemIcon(appMode: store.appMode, videoSubMode: store.videoSubMode))
+                                Image(systemName: tab.systemIcon(appMode: store.appMode, videoSubMode: store.videoSubMode, isAudiobookLib: isAudiobookLib))
                                     .font(.system(size: 17, weight: selected ? .bold : .medium))
                                     .foregroundStyle(selected ? theme.onAccent : theme.textSecondary)
                                     .frame(width: 44, height: 44)
@@ -692,18 +710,18 @@ struct NeonAuraRootView: View {
                                             .fill(selected ? theme.accent : Color.clear)
                                     )
                                 if badge > 0 {
-                                    Text("\(min(badge, 99))")
+                                    Text(badge > 99 ? "99+" : "\(badge)")
                                         .font(.system(size: 9, weight: .bold))
-                                        .foregroundStyle(theme.onAccent)
+                                        .foregroundStyle(.white)
                                         .padding(.horizontal, 4)
                                         .padding(.vertical, 1)
-                                        .background(Capsule().fill(theme.secondary))
+                                        .background(Capsule().fill(tab == .PODCASTS ? theme.error : theme.secondary))
                                         .offset(x: 4, y: -2)
                                 }
                             }
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel(tab.displayTitle(appMode: store.appMode, videoSubMode: store.videoSubMode))
+                        .accessibilityLabel(tab.displayTitle(appMode: store.appMode, videoSubMode: store.videoSubMode, isAudiobookLib: isAudiobookLib))
                     }
                 }
             }
@@ -760,11 +778,15 @@ struct NeonAuraRootView: View {
                 Spacer().frame(width: 38)
             }
 
-            Text(activeTab.displayTitle(appMode: store.appMode, videoSubMode: store.videoSubMode))
+            Text(activeTab.displayTitle(appMode: store.appMode, videoSubMode: store.videoSubMode, isAudiobookLib: store.isSelectedLibrarySpecificallyAudiobook))
                 .font(theme.headlineFont(19, weight: .bold))
                 .foregroundStyle(theme.textPrimary)
 
             Spacer()
+
+            if store.appMode == .MUSIC && store.settings.jellyfinConfig.isConfigured {
+                TopBarStatusRefreshButton()
+            }
 
             AirPlayButton(tint: theme.isDark ? .white : .darkGray)
                 .frame(width: 34, height: 34)
@@ -815,8 +837,17 @@ struct NeonAuraRootView: View {
             } else {
                 VideoHubScreen(onOpenHistory: { showingCinemaHistory = true })
             }
+        case .PODCASTS:
+            PodcastCatalogScreen()
         case .MUSIC_LIBRARY:
-            JellyfinMusicScreen()
+            if store.isSelectedLibrarySpecificallyAudiobook
+                && store.music.selectedArtist == nil
+                && store.music.selectedAlbum == nil
+                && store.music.selectedPlaylist == nil {
+                AudiobookShelfScreen()
+            } else {
+                JellyfinMusicScreen()
+            }
         case .QUEUE:
             QueueScreen()
         case .SINGERS:
@@ -872,6 +903,8 @@ struct NeonAuraRootView: View {
 
     private func badgeCount(for tab: AppTab) -> Int {
         switch tab {
+        case .PODCASTS:
+            return store.settings.chartBridgeConfig.isConfigured ? store.subscriptionHub.unreadCount : 0
         case .QUEUE:
             return store.queueItems.count
         case .CACHE:

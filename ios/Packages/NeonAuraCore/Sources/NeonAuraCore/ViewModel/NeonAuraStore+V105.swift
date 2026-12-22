@@ -55,6 +55,7 @@ extension NeonAuraStore {
 
     public func isAudiobookAlbum(_ album: JellyfinAlbum) -> Bool {
         isSelectedLibrarySpecificallyAudiobook
+            || album.isPodcast
             || album.itemType.lowercased() == "book"
             || album.itemType.lowercased() == "folder"
             || album.songCount > 80
@@ -288,11 +289,19 @@ extension NeonAuraStore {
     // MARK: - Audiobook Detail & Forward-Ordered Paginated Queue
 
     public func openAudiobookDetail(_ album: JellyfinAlbum, initialTotal: Int? = nil) {
+        let validTabs: Set<AppTab> = [.DISCOVER, .PODCASTS, .MUSIC_LIBRARY]
+        if !validTabs.contains(selectedTab) {
+            selectedTab = album.isPodcast ? .PODCASTS : .MUSIC_LIBRARY
+        }
+        music.selectedArtist = nil
+        music.selectedAlbum = nil
+        music.selectedPlaylist = nil
         let initialCount = max(album.songCount, initialTotal ?? 0)
+        let defaultAscending = !album.isPodcast
         audiobookDetail = AudiobookDetailState(
             album: album,
             totalEpisodes: initialCount,
-            sortAscending: true,
+            sortAscending: defaultAscending,
             selectedSegmentIndex: 0,
             segments: AudiobookPagination.buildSegments(totalEpisodes: initialCount),
             segmentTracks: [],
@@ -313,6 +322,7 @@ extension NeonAuraStore {
         let expectedSize = AudiobookPagination.segmentSizeForTotal(priorTotal)
         let startOffset = safeIndex * expectedSize
         let sortOrder = audiobookDetail.sortAscending ? "Ascending" : "Descending"
+        let effectiveSortBy: String? = album.isPodcast ? "SortName" : nil
 
         audiobookDetail.selectedSegmentIndex = safeIndex
         audiobookDetail.isLoadingSegment = true
@@ -326,7 +336,8 @@ extension NeonAuraStore {
                 albumId: album.id,
                 startIndex: startOffset,
                 limit: expectedSize,
-                sortOrder: sortOrder
+                sortOrder: sortOrder,
+                sortBy: effectiveSortBy
             )
             let realTotal = max(page.totalCount, page.items.count + startOffset)
             let realSize = AudiobookPagination.segmentSizeForTotal(realTotal)
@@ -336,7 +347,8 @@ extension NeonAuraStore {
                     albumId: album.id,
                     startIndex: 0,
                     limit: realSize,
-                    sortOrder: sortOrder
+                    sortOrder: sortOrder,
+                    sortBy: effectiveSortBy
                 )
             }
             guard self.audiobookDetail.album?.id == album.id else { return }
@@ -345,6 +357,70 @@ extension NeonAuraStore {
             self.audiobookDetail.segmentTracks = page.items
             self.reconcileFavoriteFlags()
         }
+    }
+
+    // MARK: - Direct Artist Navigation from Fullscreen Player & Album Detail (v1.0.16)
+
+    public func openArtistByNameFromPlayer(_ artistName: String) {
+        let cleanName = artistName.trimmed
+        guard !cleanName.isEmpty else { return }
+        let cfg = settings.jellyfinConfig
+        guard cfg.isConfigured else {
+            toastMessage = "请先配置 Jellyfin 媒体服务器"
+            return
+        }
+
+        if let loadedExact = music.artists.first(where: { $0.name.trimmed.caseInsensitiveCompare(cleanName) == .orderedSame }) {
+            navigateToResolvedArtist(loadedExact)
+            return
+        }
+
+        Task { [weak self] in
+            guard let self else { return }
+            let currentLibId = self.music.selectedLibraryId
+            let primaryItems = (try? await self.jellyfin.fetchArtistsPaged(
+                cfg,
+                parentId: currentLibId,
+                searchTerm: cleanName,
+                startIndex: 0,
+                limit: 20
+            ))?.items ?? []
+
+            let searchItems: [JellyfinArtist]
+            if !primaryItems.isEmpty || currentLibId == nil {
+                searchItems = primaryItems
+            } else {
+                searchItems = (try? await self.jellyfin.fetchArtistsPaged(
+                    cfg,
+                    parentId: nil,
+                    searchTerm: cleanName,
+                    startIndex: 0,
+                    limit: 20
+                ))?.items ?? []
+            }
+
+            let resolved = searchItems.first(where: { $0.name.trimmed.caseInsensitiveCompare(cleanName) == .orderedSame })
+                ?? searchItems.first(where: { $0.name.trimmed.localizedCaseInsensitiveContains(cleanName) })
+                ?? searchItems.first
+
+            if let resolved {
+                self.navigateToResolvedArtist(resolved)
+            } else {
+                self.toastMessage = "未在 Jellyfin 曲库中找到歌手「\(cleanName)」"
+            }
+        }
+    }
+
+    private func navigateToResolvedArtist(_ artist: JellyfinArtist) {
+        closeAudiobookDetail()
+        isFullscreen = false
+        if appMode != .MUSIC {
+            editSettings { $0.appMode = .MUSIC }
+        }
+        if selectedTab != .MUSIC_LIBRARY {
+            selectedTab = .MUSIC_LIBRARY
+        }
+        openArtist(artist)
     }
 
     public func toggleAudiobookSortOrder() {
@@ -426,8 +502,35 @@ extension NeonAuraStore {
         }
 
         let hintTotal = max(audiobookDetail.totalEpisodes, audiobookDetail.album?.songCount ?? 0)
+        let isPodcastContext = (audiobookDetail.album?.id == albumId && audiobookDetail.album?.isPodcast == true) || track.isPodcast
+        let podcastSortAscending = (audiobookDetail.album?.id == albumId) ? audiobookDetail.sortAscending : false
         perform {
             let config = self.settings.jellyfinConfig
+            if isPodcastContext {
+                let page = try await self.jellyfin.fetchTracksPaged(
+                    config,
+                    albumId: albumId,
+                    startIndex: 0,
+                    limit: 150,
+                    sortOrder: podcastSortAscending ? "Ascending" : "Descending",
+                    sortBy: "SortName"
+                )
+                guard self.music.currentTrack?.id == track.id else { return }
+                var queueItems = page.items
+                let idx: Int
+                if let existing = queueItems.firstIndex(where: { $0.id == track.id }) {
+                    idx = existing
+                } else {
+                    queueItems.insert(track, at: 0)
+                    idx = 0
+                }
+                self.music.queue = queueItems
+                self.music.currentIndex = idx
+                self.music.audiobookQueueWindow = nil
+                self.reconcileFavoriteFlags()
+                self.schedulePersistSession()
+                return
+            }
             var total = hintTotal
             if total <= 0 {
                 let probe = try await self.jellyfin.fetchTracksPaged(config, albumId: albumId, startIndex: 0, limit: 1, sortOrder: "Ascending")
