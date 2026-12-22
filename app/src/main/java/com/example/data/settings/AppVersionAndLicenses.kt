@@ -137,6 +137,15 @@ object AppVersionCatalog {
     fun buildHistory(currentVersionName: String = BuildConfig.VERSION_NAME): List<AppReleaseEntry> = listOf(
         AppReleaseEntry(
             versionName = "v$currentVersionName",
+            title = "有声书与播客三栏架构、播客倒序与台词徽章及顶栏极简刷新按钮",
+            highlights = listOf(
+                "【新特性】有声书库自动切换为「首页 / 播客 / 有声书」三栏布局（普通音乐库保持「发现 / 媒体库」不变）：首页聚合继续收听、最新更新与精选预览，播客栏按 Jellyfin Genres/Tags=podcast 自动聚合与子分类筛选，有声书栏专注长篇听书",
+                "【新特性】播客专辑详情默认按最新一期倒序排列（「最新优先」），顶部展示子分类标签，带同步歌词的 AI 播客单集自动显示「台词」徽章，支持从三栏任意页面进入详情后原路返回",
+                "【优化】移除首页顶部原有的状态卡片与订阅更新横幅，改为最上方标题栏一枚带在线/离线状态圆点的极简刷新按钮，点击即可一键刷新全库与订阅状态，首屏更清爽"
+            )
+        ),
+        AppReleaseEntry(
+            versionName = "v1.0.13",
             title = "轻量化本地缓存与离线播放、首页状态与总体刷新栏、设置缓存管理及有声书订阅提醒",
             highlights = listOf(
                 "【新特性】支持轻量化元数据与歌词本地缓存 + Media3 边听边存音频缓存：连不上 Jellyfin 时自动进入离线缓存模式，已完整缓存的曲目与歌词可直接本地离线播放",
