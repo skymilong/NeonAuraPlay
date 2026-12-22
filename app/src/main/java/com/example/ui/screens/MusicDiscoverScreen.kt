@@ -73,7 +73,12 @@ import com.example.data.model.JellyfinLibraryView
 import com.example.data.model.JellyfinPlaylist
 import com.example.data.model.JellyfinTrack
 import com.example.data.model.MediaFileParser
+import com.example.data.model.MusicCacheUiState
 import com.example.data.model.MusicChartSummary
+import com.example.data.model.SubscriptionHubUiState
+import com.example.ui.components.AudiobookSubscriptionUpdatesBanner
+import com.example.ui.components.MusicHomeStatusRefreshBar
+import com.example.ui.components.OfflineCachedTracksSection
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldReady
 import com.example.ui.theme.KtvTheme
@@ -96,11 +101,18 @@ fun MusicDiscoverScreen(
     jellyfinConfig: JellyfinConfig,
     chartBridgeConfig: ChartBridgeConfig = ChartBridgeConfig(),
     chartHubState: ChartHubUiState = ChartHubUiState(),
+    subscriptionState: SubscriptionHubUiState = SubscriptionHubUiState(),
+    musicCacheState: MusicCacheUiState = MusicCacheUiState(),
+    onOpenSubscriptionUpdates: () -> Unit = {},
+    onMarkAllSubscriptionsRead: () -> Unit = {},
     onOpenChart: (MusicChartSummary) -> Unit = {},
     onRefreshCharts: () -> Unit = {},
     onOpenImportTasks: () -> Unit = {},
     onSelectLibrary: (String?) -> Unit,
     onRefreshLibrary: () -> Unit,
+    onRefreshAllHome: () -> Unit = onRefreshLibrary,
+    onPlayOfflineCachedTrack: (JellyfinTrack) -> Unit = {},
+    onPlayAllOfflineCached: () -> Unit = {},
     onRefreshDaily: () -> Unit,
     onPlayTrack: (JellyfinTrack, List<JellyfinTrack>) -> Unit,
     onToggleFavorite: (JellyfinTrack) -> Unit,
@@ -171,8 +183,11 @@ fun MusicDiscoverScreen(
         return
     }
 
-    // Audiobook Library Home: show ONLY Audiobook Albums (no daily picks / playlists / roam clutter)
+    // Audiobook Library Home: show ONLY Audiobook Albums (plus top status/refresh bar, offline section, and subscription update banner when music-bridge is configured)
     if (isAudiobookLib) {
+        val showSubBanner = chartBridgeConfig.isConfigured &&
+            (subscriptionState.unreadCount > 0 || subscriptionState.updates.isNotEmpty())
+        val isHomeRefreshing = musicState.isLoading || subscriptionState.isLoading
         Box(
             modifier = modifier
                 .fillMaxSize()
@@ -189,11 +204,43 @@ fun MusicDiscoverScreen(
                 searchQuery = "",
                 layout = musicState.libraryDisplayLayout,
                 onToggleLayout = onToggleDisplayLayout,
-                onSelectAlbum = onOpenAlbum
+                onSelectAlbum = onOpenAlbum,
+                subscribedAlbumIds = if (chartBridgeConfig.isConfigured) subscriptionState.subscribedAlbumIds else emptySet(),
+                unreadCountByAlbumId = if (chartBridgeConfig.isConfigured) subscriptionState.unreadCountByAlbumId else emptyMap(),
+                topHeader = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        MusicHomeStatusRefreshBar(
+                            connectionStatus = musicState.connectionStatus,
+                            serverName = jellyfinConfig.serverName,
+                            lastSyncAtMs = musicState.lastSyncAtMs,
+                            musicCacheState = musicCacheState,
+                            isRefreshing = isHomeRefreshing,
+                            onRefreshAll = onRefreshAllHome
+                        )
+                        if (musicState.isOfflineFallback) {
+                            OfflineCachedTracksSection(
+                                musicCacheState = musicCacheState,
+                                currentTrackId = musicState.currentTrack?.id,
+                                onPlayTrack = onPlayOfflineCachedTrack,
+                                onPlayAll = onPlayAllOfflineCached
+                            )
+                        }
+                        if (showSubBanner) {
+                            AudiobookSubscriptionUpdatesBanner(
+                                subscriptionState = subscriptionState,
+                                onOpenUpdates = onOpenSubscriptionUpdates,
+                                onMarkAllRead = onMarkAllSubscriptionsRead
+                            )
+                        }
+                    }
+                }
             )
         }
         return
     }
+
+    val isHomeRefreshing = musicState.isLoading ||
+        (chartBridgeConfig.isConfigured && (chartHubState.isLoadingCharts || subscriptionState.isLoading))
 
     LazyColumn(
         modifier = modifier
@@ -202,6 +249,30 @@ fun MusicDiscoverScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
+        // 0. Overall Home Status Indicator + Global Refresh Button
+        item(key = "home_status_refresh_bar") {
+            MusicHomeStatusRefreshBar(
+                connectionStatus = musicState.connectionStatus,
+                serverName = jellyfinConfig.serverName,
+                lastSyncAtMs = musicState.lastSyncAtMs,
+                musicCacheState = musicCacheState,
+                isRefreshing = isHomeRefreshing,
+                onRefreshAll = onRefreshAllHome
+            )
+        }
+
+        // 0.5 Offline Mode: dedicated playable cached tracks card
+        if (musicState.isOfflineFallback) {
+            item(key = "offline_cached_tracks") {
+                OfflineCachedTracksSection(
+                    musicCacheState = musicCacheState,
+                    currentTrackId = musicState.currentTrack?.id,
+                    onPlayTrack = onPlayOfflineCachedTrack,
+                    onPlayAll = onPlayAllOfflineCached
+                )
+            }
+        }
+
         // 1. NetEase-Style Quick Feature Cards: 每日推荐 + 私人漫游 + 我喜欢
         item(key = "hero_cards") {
             Row(

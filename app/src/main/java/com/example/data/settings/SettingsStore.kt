@@ -87,6 +87,7 @@ class SettingsStore(private val context: Context) {
         val LAST_SEEN_WHATS_NEW_VERSION = stringPreferencesKey("last_seen_whats_new_version")
         val DISMISSED_UPDATE_TAG = stringPreferencesKey("dismissed_update_tag")
         val CHART_IMPORT_TASKS_JSON = stringPreferencesKey("chart_import_tasks_json")
+        val AUDIO_CACHE_MAX_MB = intPreferencesKey("audio_cache_max_mb")
     }
 
     val settingsFlow: Flow<AppSettings> = context.ktvDataStore.data.map { prefs ->
@@ -159,7 +160,8 @@ class SettingsStore(private val context: Context) {
             videoGridLayout = prefs[Keys.VIDEO_GRID_LAYOUT] ?: true,
             searchHistoryJson = prefs[Keys.SEARCH_HISTORY_JSON] ?: "[]",
             dynamicIslandEnabled = prefs[Keys.DYNAMIC_ISLAND_ENABLED] ?: true,
-            statusBarLyricEnabled = prefs[Keys.STATUS_BAR_LYRIC_ENABLED] ?: true
+            statusBarLyricEnabled = prefs[Keys.STATUS_BAR_LYRIC_ENABLED] ?: true,
+            audioCacheMaxMb = (prefs[Keys.AUDIO_CACHE_MAX_MB] ?: 2048).coerceIn(256, 16384)
         )
     }
 
@@ -179,6 +181,10 @@ class SettingsStore(private val context: Context) {
 
     suspend fun updateVideoAutoResume(enabled: Boolean) {
         context.ktvDataStore.edit { it[Keys.VIDEO_AUTO_RESUME] = enabled }
+    }
+
+    suspend fun updateAudioCacheMaxMb(maxMb: Int) {
+        context.ktvDataStore.edit { it[Keys.AUDIO_CACHE_MAX_MB] = maxMb.coerceIn(256, 16384) }
     }
 
     suspend fun updateJellyfinConfig(config: JellyfinConfig) {

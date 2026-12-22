@@ -130,6 +130,8 @@ fun JellyfinMusicScreen(
     onLoadMoreAlbums: () -> Unit = {},
     onLoadMoreArtists: () -> Unit = {},
     onDrillDownSearchChange: (String) -> Unit = {},
+    subscribedAlbumIds: Set<String> = emptySet(),
+    unreadCountByAlbumId: Map<String, Int> = emptyMap(),
     onGoToSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -321,6 +323,8 @@ fun JellyfinMusicScreen(
                     layout = musicState.libraryDisplayLayout,
                     onToggleLayout = onToggleDisplayLayout,
                     onSelectAlbum = onSelectAlbum,
+                    subscribedAlbumIds = subscribedAlbumIds,
+                    unreadCountByAlbumId = unreadCountByAlbumId,
                     topHeader = topHeaderBlock
                 )
             }

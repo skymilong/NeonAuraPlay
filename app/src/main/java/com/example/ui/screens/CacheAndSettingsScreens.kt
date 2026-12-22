@@ -56,6 +56,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,14 +81,17 @@ import com.example.data.model.ChartBridgeConfig
 import com.example.data.model.ChartHubUiState
 import com.example.data.model.DownloadStatus
 import com.example.data.model.JellyfinConfig
+import com.example.data.model.JellyfinTrack
 import com.example.data.model.LanServerStatus
 import com.example.data.model.LibraryIndexStatus
 import com.example.data.model.MediaFileParser
+import com.example.data.model.MusicCacheUiState
 import com.example.data.model.ProtocolMode
 import com.example.data.model.VideoSubMode
 import com.example.data.network.ServerConnectionResult
 import com.example.data.network.UpdateCheckUiState
 import com.example.ui.components.ChartBridgeConfigDialog
+import com.example.ui.components.MusicCacheSettingsCard
 import com.example.viewmodel.formatVideoSpeedLabel
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldReady
@@ -289,10 +293,19 @@ fun SettingsScreen(
     onSetDynamicIslandEnabled: (Boolean) -> Unit = {},
     onSetStatusBarLyricEnabled: (Boolean) -> Unit = {},
     canPostPromotedLiveUpdates: Boolean = false,
+    musicCacheState: MusicCacheUiState = MusicCacheUiState(),
+    onRefreshAudioCacheStats: () -> Unit = {},
+    onUpdateAudioCacheMaxMb: (Int) -> Unit = {},
+    onPlayCachedTrack: (JellyfinTrack) -> Unit = {},
+    onRemoveCachedTrack: (String) -> Unit = {},
+    onClearAllMusicCache: () -> Unit = {},
     onShowNotice: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        onRefreshAudioCacheStats()
+    }
     val romInfo = remember { com.example.player.DynamicIslandBridge.detectRomInfo() }
     // Modal dialog visibility state for OpenList, Jellyfin, ChartBridge, and AI configs
     var showOpenListDialog by remember { mutableStateOf(false) }
@@ -719,6 +732,17 @@ fun SettingsScreen(
                 }
             }
         } // end ChartBridge section
+
+        // Section 1.8: Local Stream-and-Cache Audio & Metadata Storage Management
+        MusicCacheSettingsCard(
+            musicCacheState = musicCacheState,
+            configuredMaxMb = settings.audioCacheMaxMb,
+            onRefreshStats = onRefreshAudioCacheStats,
+            onUpdateMaxMb = onUpdateAudioCacheMaxMb,
+            onPlayCachedTrack = onPlayCachedTrack,
+            onRemoveCachedTrack = onRemoveCachedTrack,
+            onClearAllCache = onClearAllMusicCache
+        )
 
         // Section 2: Custom Dual-Protocol AI Service (Compact Summary + Edit Dialog)
         run {

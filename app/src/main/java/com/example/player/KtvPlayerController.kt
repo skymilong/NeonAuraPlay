@@ -113,6 +113,7 @@ class KtvPlayerController(context: Context) {
     var onSystemSkipPrevious: (() -> Unit)? = null
     var canSystemSkipNext: () -> Boolean = { false }
     var canSystemSkipPrevious: () -> Boolean = { false }
+    var onCacheStatusMayHaveChanged: (() -> Unit)? = null
     internal var onSessionCommandsInvalidated: (() -> Unit)? = null
 
     fun notifyQueueCapabilitiesChanged() {
@@ -180,6 +181,17 @@ class KtvPlayerController(context: Context) {
             )
             if (playbackState == Player.STATE_ENDED && !_state.value.isRepeatOne) {
                 _songEndedEvents.tryEmit(Unit)
+            }
+            if ((playbackState == Player.STATE_READY || playbackState == Player.STATE_ENDED) &&
+                _state.value.isAudioOnlyStream
+            ) {
+                onCacheStatusMayHaveChanged?.invoke()
+            }
+        }
+
+        override fun onIsLoadingChanged(isLoading: Boolean) {
+            if (!isLoading && _state.value.isAudioOnlyStream) {
+                onCacheStatusMayHaveChanged?.invoke()
             }
         }
 
@@ -730,7 +742,8 @@ class KtvPlayerController(context: Context) {
         title: String? = null,
         artist: String? = null,
         album: String? = null,
-        artworkUrl: String? = null
+        artworkUrl: String? = null,
+        cacheKey: String? = null
     ) {
         if (streamUrl.isBlank()) return
         if (!forceReload &&
@@ -787,6 +800,12 @@ class KtvPlayerController(context: Context) {
             .apply {
                 if (headers.isNotEmpty()) setDefaultRequestProperties(headers)
             }
+        val cleanCacheKey = cacheKey?.trim()?.takeIf { it.isNotEmpty() }
+        val dataSourceFactory = if (cleanCacheKey != null) {
+            AudioStreamCacheManager.getInstance(appContext).createCacheDataSourceFactory(httpFactory)
+        } else {
+            httpFactory
+        }
         val metadataBuilder = MediaMetadata.Builder()
             .setTitle(lastStreamTitle)
             .setArtist(lastStreamArtist.ifBlank { "未知歌手" })
@@ -795,16 +814,18 @@ class KtvPlayerController(context: Context) {
         lastStreamArtworkUrl?.let { art ->
             runCatching { metadataBuilder.setArtworkUri(Uri.parse(art)) }
         }
-        val mediaItem = MediaItem.Builder()
+        val mediaItemBuilder = MediaItem.Builder()
             .setUri(Uri.parse(streamUrl))
             .setMediaMetadata(metadataBuilder.build())
-            .build()
-        val mediaSource = ProgressiveMediaSource.Factory(httpFactory)
-            .createMediaSource(mediaItem)
+        if (cleanCacheKey != null) {
+            mediaItemBuilder.setCustomCacheKey(cleanCacheKey)
+        }
+        val mediaSource = ProgressiveMediaSource.Factory(dataSourceFactory)
+            .createMediaSource(mediaItemBuilder.build())
 
         KtvDiagnosticsLog.info(
             DiagCategory.PLAYER,
-            "在线直连播放 Jellyfin 音频: $displayTitle (sysVol=${getSystemMusicVolumePercent()}%, 输出=${describeActiveOutputs()})"
+            "播放 Jellyfin 音频${if (cleanCacheKey != null) "(边听边存)" else ""}: $displayTitle (sysVol=${getSystemMusicVolumePercent()}%, 输出=${describeActiveOutputs()})"
         )
         exoPlayer.setMediaSource(mediaSource, resumePositionMs.coerceAtLeast(0L))
         exoPlayer.prepare()

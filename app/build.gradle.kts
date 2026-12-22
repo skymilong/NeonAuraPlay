@@ -15,8 +15,8 @@ val appVersionProps = Properties().apply {
     propsFile.inputStream().use { load(it) }
   }
 }
-val resolvedVersionName = appVersionProps.getProperty("VERSION_NAME")?.trim().orEmpty().ifEmpty { "1.0.12" }
-val resolvedVersionCode = appVersionProps.getProperty("VERSION_CODE")?.trim()?.toIntOrNull() ?: 19
+val resolvedVersionName = appVersionProps.getProperty("VERSION_NAME")?.trim().orEmpty().ifEmpty { "1.0.13" }
+val resolvedVersionCode = appVersionProps.getProperty("VERSION_CODE")?.trim()?.toIntOrNull() ?: 20
 val resolvedGithubRepo = System.getenv("GITHUB_REPOSITORY")?.trim().orEmpty()
   .ifEmpty { appVersionProps.getProperty("GITHUB_REPO")?.trim().orEmpty() }
   .ifEmpty { "skymilong/NeonAuraPlay" }

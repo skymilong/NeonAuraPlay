@@ -402,6 +402,65 @@ data class ChartHubUiState(
 }
 
 /**
+ * Single episode/item update returned by `GET /api/v1/subscriptions/updates`.
+ */
+data class SubscriptionUpdateItem(
+    val itemId: String,
+    val albumId: String,
+    val albumName: String,
+    val title: String,
+    val artist: String = "",
+    val durationSec: Int = 0,
+    val hasLyrics: Boolean = false,
+    val primaryImageTag: String? = null,
+    val dateCreated: String = "",
+    val formattedDate: String = "",
+    val isUnread: Boolean = false
+) {
+    val durationMs: Long
+        get() = durationSec.coerceAtLeast(0) * 1000L
+}
+
+/**
+ * Response payload for `GET /api/v1/subscriptions/updates`.
+ */
+data class SubscriptionUpdatesResponse(
+    val user: String = "",
+    val subscribedCount: Int = 0,
+    val unreadCount: Int = 0,
+    val ackAt: String = "",
+    val updates: List<SubscriptionUpdateItem> = emptyList()
+)
+
+/**
+ * UI state for music-bridge Audiobook Album Subscriptions & Foreground Update Notifications.
+ * Completely inactive & hidden when `chartBridgeConfig.isConfigured` is false.
+ */
+data class SubscriptionHubUiState(
+    val subscribedAlbumIds: Set<String> = emptySet(),
+    val subscribedCount: Int = 0,
+    val unreadCount: Int = 0,
+    val ackAt: String = "",
+    val updates: List<SubscriptionUpdateItem> = emptyList(),
+    val isLoading: Boolean = false,
+    val isSyncingAck: Boolean = false,
+    val togglingAlbumIds: Set<String> = emptySet(),
+    val error: String? = null,
+    val lastSyncedAtMs: Long = 0L
+) {
+    val unreadCountByAlbumId: Map<String, Int>
+        get() = updates.asSequence()
+            .filter { it.isUnread && it.albumId.isNotBlank() }
+            .groupingBy { it.albumId }
+            .eachCount()
+
+    fun isAlbumSubscribed(albumId: String): Boolean {
+        val clean = albumId.trim()
+        return clean.isNotEmpty() && clean in subscribedAlbumIds
+    }
+}
+
+/**
  * Single active scheduled playback task for Music Mode (at most one global schedule).
  * Whenever the player app is running, auto-starts continuous queue playback at start time
  * and auto-pauses at stop time.
@@ -787,7 +846,8 @@ data class AppSettings(
     val videoGridLayout: Boolean = true,
     val searchHistoryJson: String = "[]",
     val dynamicIslandEnabled: Boolean = true,
-    val statusBarLyricEnabled: Boolean = true
+    val statusBarLyricEnabled: Boolean = true,
+    val audioCacheMaxMb: Int = 2048
 ) {
     companion object {
         val DEFAULT_GITHUB_RELEASE_REPO: String
@@ -981,4 +1041,40 @@ object MediaFileParser {
             else -> picked.uppercase().take(6)
         }
     }
+}
+
+/**
+ * Live connectivity / sync indicator shown alongside the Home overall refresh button.
+ */
+enum class HomeConnectionStatus(val shortLabel: String) {
+    IDLE("等待连接"),
+    SYNCING("同步中"),
+    ONLINE("已连接"),
+    OFFLINE("离线缓存")
+}
+
+/**
+ * Snapshot of local stream-and-cache audio storage + lightweight metadata/lyrics cache.
+ */
+data class MusicCacheUiState(
+    val audioUsedBytes: Long = 0L,
+    val metadataUsedBytes: Long = 0L,
+    val maxBytes: Long = 2048L * 1024L * 1024L,
+    val fullyCachedTrackIds: Set<String> = emptySet(),
+    val partialCachedCount: Int = 0,
+    val cachedTracks: List<JellyfinTrack> = emptyList(),
+    val perTrackBytes: Map<String, Long> = emptyMap(),
+    val isRefreshing: Boolean = false,
+    val isClearing: Boolean = false
+) {
+    val totalUsedBytes: Long
+        get() = (audioUsedBytes + metadataUsedBytes).coerceAtLeast(0L)
+
+    val usageRatio: Float
+        get() = if (maxBytes <= 0L) 0f else (audioUsedBytes.toFloat() / maxBytes.toFloat()).coerceIn(0f, 1f)
+
+    val playableCount: Int
+        get() = fullyCachedTrackIds.size
+
+    fun isTrackPlayableOffline(trackId: String): Boolean = trackId in fullyCachedTrackIds
 }

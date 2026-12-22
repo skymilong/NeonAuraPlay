@@ -11,6 +11,8 @@ import com.example.data.model.ChartPreviewTrack
 import com.example.data.model.MusicChartDetail
 import com.example.data.model.MusicChartSummary
 import com.example.data.model.MusicChartTrack
+import com.example.data.model.SubscriptionUpdateItem
+import com.example.data.model.SubscriptionUpdatesResponse
 import com.example.diagnostics.DiagCategory
 import com.example.diagnostics.KtvDiagnosticsLog
 import kotlinx.coroutines.Dispatchers
@@ -370,6 +372,153 @@ class ChartBridgeClient {
         }
     }
 
+    /**
+     * Subscribes to an audiobook/music album (`POST /api/v1/subscriptions/{albumId}?user={user}`).
+     */
+    suspend fun subscribeAlbum(
+        config: ChartBridgeConfig,
+        albumId: String,
+        user: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBaseUrl(config.baseUrl)
+            val cleanAlbumId = albumId.trim()
+            val cleanUser = user.trim()
+            require(cleanAlbumId.isNotEmpty()) { "缺少专辑 ID" }
+            require(cleanUser.isNotEmpty()) { "缺少 Jellyfin 用户名或用户 ID" }
+            val encodedAlbum = URLEncoder.encode(cleanAlbumId, "UTF-8").replace("+", "%20")
+            val encodedUser = URLEncoder.encode(cleanUser, "UTF-8").replace("+", "%20")
+            executePostWithFallbacks(
+                urls = listOf(
+                    "$base/api/v1/subscriptions/$encodedAlbum?user=$encodedUser",
+                    "$base/subscriptions/$encodedAlbum?user=$encodedUser"
+                ),
+                token = config.token,
+                jsonBody = "{}",
+                actionLabel = "订阅专辑"
+            )
+            Unit
+        }
+    }
+
+    /**
+     * Unsubscribes from an album (`DELETE /api/v1/subscriptions/{albumId}?user={user}`).
+     */
+    suspend fun unsubscribeAlbum(
+        config: ChartBridgeConfig,
+        albumId: String,
+        user: String
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBaseUrl(config.baseUrl)
+            val cleanAlbumId = albumId.trim()
+            val cleanUser = user.trim()
+            require(cleanAlbumId.isNotEmpty()) { "缺少专辑 ID" }
+            require(cleanUser.isNotEmpty()) { "缺少 Jellyfin 用户名或用户 ID" }
+            val encodedAlbum = URLEncoder.encode(cleanAlbumId, "UTF-8").replace("+", "%20")
+            val encodedUser = URLEncoder.encode(cleanUser, "UTF-8").replace("+", "%20")
+            executeDeleteWithFallbacks(
+                urls = listOf(
+                    "$base/api/v1/subscriptions/$encodedAlbum?user=$encodedUser",
+                    "$base/subscriptions/$encodedAlbum?user=$encodedUser"
+                ),
+                token = config.token,
+                actionLabel = "取消订阅专辑"
+            )
+            Unit
+        }
+    }
+
+    /**
+     * Fetches the user's subscribed album IDs (`GET /api/v1/subscriptions?user={user}`).
+     */
+    suspend fun fetchSubscribedAlbumIds(
+        config: ChartBridgeConfig,
+        user: String
+    ): Result<Set<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBaseUrl(config.baseUrl)
+            val cleanUser = user.trim()
+            require(cleanUser.isNotEmpty()) { "缺少 Jellyfin 用户名或用户 ID" }
+            val encodedUser = URLEncoder.encode(cleanUser, "UTF-8").replace("+", "%20")
+            val body = executeGetWithFallbacks(
+                urls = listOf(
+                    "$base/api/v1/subscriptions?user=$encodedUser",
+                    "$base/subscriptions?user=$encodedUser"
+                ),
+                token = config.token,
+                actionLabel = "获取已订阅专辑"
+            )
+            parseSubscribedAlbumIdsJson(body)
+        }
+    }
+
+    /**
+     * Fetches recent episode updates & unread count for subscribed albums
+     * (`GET /api/v1/subscriptions/updates?user={user}&days=7&limit=30`).
+     */
+    suspend fun fetchSubscriptionUpdates(
+        config: ChartBridgeConfig,
+        user: String,
+        days: Int = 7,
+        limit: Int = 30
+    ): Result<SubscriptionUpdatesResponse> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBaseUrl(config.baseUrl)
+            val cleanUser = user.trim()
+            require(cleanUser.isNotEmpty()) { "缺少 Jellyfin 用户名或用户 ID" }
+            val encodedUser = URLEncoder.encode(cleanUser, "UTF-8").replace("+", "%20")
+            val safeDays = days.coerceIn(1, 90)
+            val safeLimit = limit.coerceIn(1, 100)
+            val body = executeGetWithFallbacks(
+                urls = listOf(
+                    "$base/api/v1/subscriptions/updates?user=$encodedUser&days=$safeDays&limit=$safeLimit",
+                    "$base/subscriptions/updates?user=$encodedUser&days=$safeDays&limit=$safeLimit"
+                ),
+                token = config.token,
+                actionLabel = "获取订阅更新提醒"
+            )
+            parseSubscriptionUpdatesJson(body)
+        }
+    }
+
+    /**
+     * Marks specific episode(s) or all updates as read across devices
+     * (`POST /api/v1/subscriptions/ack`).
+     */
+    suspend fun ackSubscriptionUpdates(
+        config: ChartBridgeConfig,
+        user: String,
+        itemIds: List<String> = emptyList(),
+        all: Boolean = false
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val base = normalizeBaseUrl(config.baseUrl)
+            val cleanUser = user.trim()
+            require(cleanUser.isNotEmpty()) { "缺少 Jellyfin 用户名或用户 ID" }
+            val payload = JSONObject().apply {
+                put("user", cleanUser)
+                if (all) {
+                    put("all", true)
+                } else {
+                    val arr = JSONArray()
+                    itemIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().forEach { arr.put(it) }
+                    put("item_ids", arr)
+                }
+            }.toString()
+            executePostWithFallbacks(
+                urls = listOf(
+                    "$base/api/v1/subscriptions/ack",
+                    "$base/subscriptions/ack"
+                ),
+                token = config.token,
+                jsonBody = payload,
+                actionLabel = "同步已读状态"
+            )
+            Unit
+        }
+    }
+
     private fun Request.Builder.applyBearerAuth(token: String): Request.Builder {
         header("Accept", "application/json")
         val cleanToken = token.trim()
@@ -377,6 +526,33 @@ class ChartBridgeClient {
             header("Authorization", buildBearerAuthHeader(cleanToken))
         }
         return this
+    }
+
+    private fun executeDeleteWithFallbacks(
+        urls: List<String>,
+        token: String,
+        actionLabel: String
+    ): String {
+        val candidates = urls.distinct()
+        var lastCode = 0
+        var lastBody = ""
+        var lastUrl = candidates.firstOrNull().orEmpty()
+        for ((idx, url) in candidates.withIndex()) {
+            lastUrl = url
+            val req = Request.Builder().url(url).applyBearerAuth(token).delete().build()
+            client.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (resp.isSuccessful) return body
+                lastCode = resp.code
+                lastBody = body
+                if (resp.code != 404 || idx == candidates.lastIndex) {
+                    logHttpError(actionLabel, url, resp.code, body)
+                    error(buildHttpErrorMessage(actionLabel, resp.code, body))
+                }
+            }
+        }
+        logHttpError(actionLabel, lastUrl, lastCode, lastBody)
+        error(buildHttpErrorMessage(actionLabel, lastCode, lastBody))
     }
 
     private fun executeGetWithFallbacks(
@@ -879,6 +1055,117 @@ class ChartBridgeClient {
                 existingLibraryPath = existingLibraryPath,
                 meta = meta,
                 suggestion = suggestion
+            )
+        }
+
+        /**
+         * Parses `GET /api/v1/subscriptions?user=...` flexibly across array or wrapped object payloads.
+         */
+        fun parseSubscribedAlbumIdsJson(body: String): Set<String> {
+            val trimmed = body.trim()
+            if (trimmed.isEmpty()) return emptySet()
+            val arr: JSONArray? = if (trimmed.startsWith("[")) {
+                JSONArray(trimmed)
+            } else {
+                val raw = JSONObject(trimmed)
+                val root = raw.optJSONObject("data") ?: raw
+                root.optJSONArray("subscriptions")
+                    ?: root.optJSONArray("albums")
+                    ?: root.optJSONArray("items")
+                    ?: root.optJSONArray("album_ids")
+                    ?: root.optJSONArray("albumIds")
+            }
+            if (arr == null) return emptySet()
+            val out = LinkedHashSet<String>()
+            for (i in 0 until arr.length()) {
+                val elem = arr.opt(i) ?: continue
+                when (elem) {
+                    is String -> elem.trim().takeIf { it.isNotEmpty() }?.let { out.add(it) }
+                    is JSONObject -> {
+                        val id = elem.optString("album_id")
+                            .ifBlank { elem.optString("albumId") }
+                            .ifBlank { elem.optString("id") }
+                            .ifBlank { elem.optString("Id") }
+                            .trim()
+                        if (id.isNotEmpty() && !id.equals("null", ignoreCase = true)) {
+                            out.add(id)
+                        }
+                    }
+                }
+            }
+            return out
+        }
+
+        /**
+         * Parses `GET /api/v1/subscriptions/updates?user=...&days=7&limit=30`.
+         */
+        fun parseSubscriptionUpdatesJson(body: String): SubscriptionUpdatesResponse {
+            val trimmed = body.trim()
+            if (trimmed.isEmpty()) return SubscriptionUpdatesResponse()
+            val rawObj = JSONObject(trimmed)
+            val root = rawObj.optJSONObject("data") ?: rawObj
+            val updatesArr = root.optJSONArray("updates")
+                ?: root.optJSONArray("items")
+                ?: JSONArray()
+            val updates = buildList {
+                for (i in 0 until updatesArr.length()) {
+                    val obj = updatesArr.optJSONObject(i) ?: continue
+                    val itemId = obj.optString("item_id")
+                        .ifBlank { obj.optString("itemId") }
+                        .ifBlank { obj.optString("id") }
+                        .trim()
+                    val title = obj.optString("title")
+                        .ifBlank { obj.optString("name") }
+                        .trim()
+                    if (itemId.isEmpty() || title.isEmpty()) continue
+                    val albumId = obj.optString("album_id")
+                        .ifBlank { obj.optString("albumId") }
+                        .trim()
+                    val albumName = obj.optString("album_name")
+                        .ifBlank { obj.optString("albumName") }
+                        .ifBlank { obj.optString("album") }
+                        .trim()
+                    val artist = obj.optString("artist").trim()
+                    val durationSec = obj.optInt("duration_sec", obj.optInt("durationSec", 0)).coerceAtLeast(0)
+                    val hasLyrics = obj.optBoolean("has_lyrics", obj.optBoolean("hasLyrics", false))
+                    val imageTag = obj.optString("primary_image_tag")
+                        .ifBlank { obj.optString("primaryImageTag") }
+                        .trim()
+                        .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                    val rawDate = obj.optString("date_created")
+                        .ifBlank { obj.optString("dateCreated") }
+                        .trim()
+                    val isUnread = obj.optBoolean("is_unread", obj.optBoolean("isUnread", false))
+                    add(
+                        SubscriptionUpdateItem(
+                            itemId = itemId,
+                            albumId = albumId,
+                            albumName = albumName,
+                            title = title,
+                            artist = artist,
+                            durationSec = durationSec,
+                            hasLyrics = hasLyrics,
+                            primaryImageTag = imageTag,
+                            dateCreated = rawDate,
+                            formattedDate = formatUpdatedAt(rawDate),
+                            isUnread = isUnread
+                        )
+                    )
+                }
+            }
+            val parsedUnread = if (root.has("unread_count") || root.has("unreadCount")) {
+                root.optInt("unread_count", root.optInt("unreadCount", updates.count { it.isUnread }))
+                    .coerceAtLeast(0)
+            } else {
+                updates.count { it.isUnread }
+            }
+            return SubscriptionUpdatesResponse(
+                user = root.optString("user").trim(),
+                subscribedCount = root.optInt("subscribed_count", root.optInt("subscribedCount", 0))
+                    .coerceAtLeast(0),
+                unreadCount = parsedUnread,
+                ackAt = root.optString("ack_at").ifBlank { root.optString("ackAt") }.trim(),
+                updates = updates
             )
         }
     }

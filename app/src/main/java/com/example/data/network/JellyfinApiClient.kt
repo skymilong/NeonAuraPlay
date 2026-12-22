@@ -172,7 +172,10 @@ class JellyfinApiClient {
         album: String = "",
         durationMs: Long = 0L,
         fallbackImageUrl: String? = null,
-        isFavorite: Boolean = false
+        isFavorite: Boolean = false,
+        albumId: String? = null,
+        hasLyrics: Boolean = false,
+        itemType: String = "Audio"
     ): JellyfinTrack? {
         val cleanId = itemId.trim()
         val token = config.apiKey.trim()
@@ -185,12 +188,14 @@ class JellyfinApiClient {
             title = title.trim().ifEmpty { "未知曲目" },
             artist = artist.trim().ifEmpty { "未知歌手" },
             album = album.trim(),
+            albumId = albumId?.trim()?.takeIf { it.isNotEmpty() },
             durationMs = durationMs.coerceAtLeast(0L),
             imageUrl = primaryImage,
             streamUrl = buildStreamUrl(base, cleanId, token),
             authHeader = buildEmbyAuthHeader(token),
-            itemType = "Audio",
-            isFavorite = isFavorite
+            itemType = itemType.trim().ifEmpty { "Audio" },
+            isFavorite = isFavorite,
+            hasLyrics = hasLyrics
         )
     }
 
@@ -206,7 +211,10 @@ class JellyfinApiClient {
         album: String = "",
         durationMs: Long = 0L,
         fallbackImageUrl: String? = null,
-        isFavorite: Boolean = false
+        isFavorite: Boolean = false,
+        albumId: String? = null,
+        hasLyrics: Boolean = false,
+        itemType: String = "Audio"
     ): JellyfinTrack? = withContext(Dispatchers.IO) {
         buildDirectTrack(
             config = config,
@@ -216,7 +224,10 @@ class JellyfinApiClient {
             album = album,
             durationMs = durationMs,
             fallbackImageUrl = fallbackImageUrl,
-            isFavorite = isFavorite
+            isFavorite = isFavorite,
+            albumId = albumId,
+            hasLyrics = hasLyrics,
+            itemType = itemType
         ) ?: runCatching {
             val resolved = ensureResolved(config)
             buildDirectTrack(
@@ -227,7 +238,10 @@ class JellyfinApiClient {
                 album = album,
                 durationMs = durationMs,
                 fallbackImageUrl = fallbackImageUrl,
-                isFavorite = isFavorite
+                isFavorite = isFavorite,
+                albumId = albumId,
+                hasLyrics = hasLyrics,
+                itemType = itemType
             )
         }.getOrNull()
     }
@@ -2198,6 +2212,37 @@ class JellyfinApiClient {
     companion object {
         internal fun normalizeUuid(raw: String?): String =
             raw.orEmpty().trim().replace("-", "").lowercase()
+
+        /**
+         * Builds an authenticated Jellyfin Primary image URL for an item or album,
+         * optionally appending `tag` for HTTP cache busting.
+         */
+        fun buildPrimaryImageUrl(
+            config: JellyfinConfig,
+            itemId: String,
+            imageTag: String? = null,
+            maxWidth: Int = 360
+        ): String? {
+            val cleanBase = config.serverUrl.trim().trimEnd('/')
+            val cleanId = itemId.trim()
+            if (cleanBase.isEmpty() || cleanId.isEmpty()) return null
+            if (!cleanBase.startsWith("http://", ignoreCase = true) &&
+                !cleanBase.startsWith("https://", ignoreCase = true)
+            ) {
+                return null
+            }
+            val encodedId = URLEncoder.encode(cleanId, "UTF-8")
+            val token = config.apiKey.trim()
+            val tagPart = imageTag?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                "&tag=${URLEncoder.encode(it, "UTF-8")}"
+            }.orEmpty()
+            val tokenPart = if (token.isNotEmpty()) {
+                "&api_key=${URLEncoder.encode(token, "UTF-8")}"
+            } else {
+                ""
+            }
+            return "$cleanBase/Items/$encodedId/Images/Primary?fillWidth=$maxWidth&fillHeight=$maxWidth&quality=90$tagPart$tokenPart"
+        }
 
         /**
          * Ordered Jellyfin Favorite write endpoints prioritizing the two universal standard routes:

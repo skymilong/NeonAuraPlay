@@ -58,6 +58,8 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -131,6 +133,7 @@ import com.example.ui.components.LibraryPickerDialog
 import com.example.ui.components.MusicFullscreenStage
 import com.example.ui.components.MusicTimerAndSpeedDialog
 import com.example.ui.components.PlaybackQueueBottomSheet
+import com.example.ui.components.SubscriptionUpdatesBottomSheet
 import com.example.ui.components.SubtitleMountDialog
 import com.example.ui.components.VideoFullscreenStage
 import com.example.ui.components.VideoSubModeTogglePill
@@ -152,6 +155,7 @@ import com.example.ui.screens.SingersScreen
 import com.example.ui.screens.VideoHubScreen
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldReady
+import com.example.ui.theme.ErrorCrimson
 import com.example.ui.theme.KtvTheme
 import com.example.ui.theme.NeonKtvTheme
 import com.example.ui.theme.NeonMagenta
@@ -169,10 +173,22 @@ import com.example.ui.theme.ktvAppBackground
 import com.example.viewmodel.KtvViewModel
 import com.example.viewmodel.approveChartImportTask
 import com.example.viewmodel.cancelChartImportTask
+import com.example.viewmodel.clearAllMusicLocalCache
 import com.example.viewmodel.clearChartBridgeConfig
 import com.example.viewmodel.clearChartBridgeTestStatus
 import com.example.viewmodel.clearFinishedChartImportTasks
 import com.example.viewmodel.closeChartImportTasksScreen
+import com.example.viewmodel.markAllSubscriptionUpdatesRead
+import com.example.viewmodel.openSubscriptionUpdateAlbum
+import com.example.viewmodel.playAllOfflineCachedTracks
+import com.example.viewmodel.playOfflineCachedTrack
+import com.example.viewmodel.playSubscriptionUpdate
+import com.example.viewmodel.refreshAudioCacheStats
+import com.example.viewmodel.refreshHomeAll
+import com.example.viewmodel.refreshSubscriptionUpdates
+import com.example.viewmodel.removeCachedMusicTrack
+import com.example.viewmodel.toggleAlbumSubscription
+import com.example.viewmodel.updateAudioCacheMaxMb
 import com.example.viewmodel.closeMusicChart
 import com.example.viewmodel.loadMusicCharts
 import com.example.viewmodel.openChartImportTasksScreen
@@ -335,8 +351,10 @@ fun NeonKtvApp(
         val lifecycleOwner = LocalLifecycleOwner.current
         DisposableEffect(lifecycleOwner, viewModel) {
             val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_STOP) {
-                    viewModel.onAppBackgrounded()
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> viewModel.onAppForegrounded()
+                    Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                    else -> Unit
                 }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
@@ -382,7 +400,9 @@ private fun NeonKtvAppContent(
     val indexStatus by viewModel.indexStatus.collectAsStateWithLifecycle()
     val discoverState by viewModel.discoverState.collectAsStateWithLifecycle()
     val musicState by viewModel.musicState.collectAsStateWithLifecycle()
+    val musicCacheState by viewModel.musicCacheState.collectAsStateWithLifecycle()
     val chartHubState by viewModel.chartHubState.collectAsStateWithLifecycle()
+    val subscriptionHubState by viewModel.subscriptionHubState.collectAsStateWithLifecycle()
     val musicSearchState by viewModel.musicSearchState.collectAsStateWithLifecycle()
     val audiobookDetailState by viewModel.audiobookDetailState.collectAsStateWithLifecycle()
     val videoHubState by viewModel.videoHubState.collectAsStateWithLifecycle()
@@ -406,6 +426,7 @@ private fun NeonKtvAppContent(
     var showLibraryPickerDialog by remember { mutableStateOf(false) }
     var showSearchScreen by remember { mutableStateOf(false) }
     var showPlaybackQueueSheet by remember { mutableStateOf(false) }
+    var showSubscriptionUpdatesSheet by remember { mutableStateOf(false) }
     var lastPrimaryTab by remember { mutableStateOf(AppTab.DISCOVER) }
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val drawerScope = rememberCoroutineScope()
@@ -782,11 +803,23 @@ private fun NeonKtvAppContent(
                                             jellyfinConfig = settings.jellyfinConfig,
                                             chartBridgeConfig = settings.chartBridgeConfig,
                                             chartHubState = chartHubState,
+                                            subscriptionState = subscriptionHubState,
+                                            musicCacheState = musicCacheState,
+                                            onOpenSubscriptionUpdates = {
+                                                showSubscriptionUpdatesSheet = true
+                                                viewModel.refreshSubscriptionUpdates(silent = true)
+                                            },
+                                            onMarkAllSubscriptionsRead = {
+                                                viewModel.markAllSubscriptionUpdatesRead()
+                                            },
                                             onOpenChart = { viewModel.openMusicChart(it) },
                                             onRefreshCharts = { viewModel.loadMusicCharts(force = true) },
                                             onOpenImportTasks = { viewModel.openChartImportTasksScreen() },
                                             onSelectLibrary = { viewModel.selectJellyfinLibrary(it) },
-                                            onRefreshLibrary = { viewModel.loadJellyfinLibrary() },
+                                            onRefreshLibrary = { viewModel.loadJellyfinLibrary(userInitiatedRefresh = true) },
+                                            onRefreshAllHome = { viewModel.refreshHomeAll() },
+                                            onPlayOfflineCachedTrack = { viewModel.playOfflineCachedTrack(it) },
+                                            onPlayAllOfflineCached = { viewModel.playAllOfflineCachedTracks() },
                                             onRefreshDaily = { viewModel.refreshDailyPicks() },
                                             onPlayTrack = { track, list ->
                                                 if (musicState.currentTrack?.id == track.id) {
@@ -821,7 +854,9 @@ private fun NeonKtvAppContent(
                             }
 
                             AppTab.MUSIC_LIBRARY -> {
+                                val bridgeReady = settings.chartBridgeConfig.isConfigured && settings.jellyfinConfig.isConfigured
                                 if (audiobookDetailState.album != null) {
+                                    val detailAlbum = audiobookDetailState.album!!
                                     AudiobookDetailScreen(
                                         state = audiobookDetailState,
                                         currentPlayingTrackId = musicState.currentTrack?.id,
@@ -839,6 +874,10 @@ private fun NeonKtvAppContent(
                                                 openFullscreen = true
                                             )
                                         },
+                                        showSubscriptionAction = bridgeReady,
+                                        isSubscribed = bridgeReady && subscriptionHubState.isAlbumSubscribed(detailAlbum.id),
+                                        isTogglingSubscription = detailAlbum.id in subscriptionHubState.togglingAlbumIds,
+                                        onToggleSubscription = { viewModel.toggleAlbumSubscription(detailAlbum) },
                                         modifier = contentMod
                                     )
                                 } else {
@@ -871,6 +910,8 @@ private fun NeonKtvAppContent(
                                         onLoadMoreAlbums = { viewModel.loadMoreMusicAlbums() },
                                         onLoadMoreArtists = { viewModel.loadMoreMusicArtists() },
                                         onDrillDownSearchChange = { viewModel.updateDrillDownSearchQuery(it) },
+                                        subscribedAlbumIds = if (bridgeReady) subscriptionHubState.subscribedAlbumIds else emptySet(),
+                                        unreadCountByAlbumId = if (bridgeReady) subscriptionHubState.unreadCountByAlbumId else emptyMap(),
                                         onGoToSettings = { viewModel.selectTab(AppTab.SETTINGS) },
                                         modifier = contentMod
                                     )
@@ -1027,6 +1068,12 @@ private fun NeonKtvAppContent(
                                 onSetDynamicIslandEnabled = { viewModel.setDynamicIslandEnabled(it) },
                                 onSetStatusBarLyricEnabled = { viewModel.setStatusBarLyricEnabled(it) },
                                 canPostPromotedLiveUpdates = viewModel.dynamicIslandBridge.canPostPromotedLiveUpdates(),
+                                musicCacheState = musicCacheState,
+                                onRefreshAudioCacheStats = { viewModel.refreshAudioCacheStats() },
+                                onUpdateAudioCacheMaxMb = { viewModel.updateAudioCacheMaxMb(it) },
+                                onPlayCachedTrack = { viewModel.playOfflineCachedTrack(it) },
+                                onRemoveCachedTrack = { viewModel.removeCachedMusicTrack(it) },
+                                onClearAllMusicCache = { viewModel.clearAllMusicLocalCache(includeMetadata = true) },
                                 onShowNotice = { viewModel.showToast(it) },
                                 modifier = contentMod
                             )
@@ -1161,6 +1208,14 @@ private fun NeonKtvAppContent(
                                                 showLibraryPicker = showLibraryPickerAction,
                                                 activeLibraryLabel = activeLibraryLabel,
                                                 hasActiveSearch = activeSearchQuery.isNotBlank(),
+                                                showSubscriptionBell = appMode == AppMode.MUSIC &&
+                                                    settings.chartBridgeConfig.isConfigured &&
+                                                    settings.jellyfinConfig.isConfigured,
+                                                subscriptionUnreadCount = subscriptionHubState.unreadCount,
+                                                onOpenSubscriptionUpdates = {
+                                                    showSubscriptionUpdatesSheet = true
+                                                    viewModel.refreshSubscriptionUpdates(silent = true)
+                                                },
                                                 onSelectTab = { viewModel.selectTab(it) },
                                                 onSwitchVideoSubMode = { viewModel.switchVideoSubMode(it) },
                                                 onCycleSidebarMode = { viewModel.cycleSidebarDisplayMode() },
@@ -1238,6 +1293,14 @@ private fun NeonKtvAppContent(
                                             showLibraryPicker = showLibraryPickerAction,
                                             activeLibraryLabel = activeLibraryLabel,
                                             hasActiveSearch = activeSearchQuery.isNotBlank(),
+                                            showSubscriptionBell = appMode == AppMode.MUSIC &&
+                                                settings.chartBridgeConfig.isConfigured &&
+                                                settings.jellyfinConfig.isConfigured,
+                                            subscriptionUnreadCount = subscriptionHubState.unreadCount,
+                                            onOpenSubscriptionUpdates = {
+                                                showSubscriptionUpdatesSheet = true
+                                                viewModel.refreshSubscriptionUpdates(silent = true)
+                                            },
                                             onOpenDrawer = { drawerScope.launch { drawerState.open() } },
                                             onSwitchVideoSubMode = { viewModel.switchVideoSubMode(it) },
                                             onOpenSearch = { showSearchScreen = true },
@@ -1633,6 +1696,18 @@ private fun NeonKtvAppContent(
                     onClearKtvQueue = { viewModel.clearQueue() }
                 )
             }
+
+            if (showSubscriptionUpdatesSheet && settings.chartBridgeConfig.isConfigured) {
+                SubscriptionUpdatesBottomSheet(
+                    subscriptionState = subscriptionHubState,
+                    jellyfinConfig = settings.jellyfinConfig,
+                    onDismiss = { showSubscriptionUpdatesSheet = false },
+                    onRefresh = { viewModel.refreshSubscriptionUpdates(silent = false) },
+                    onMarkAllRead = { viewModel.markAllSubscriptionUpdatesRead() },
+                    onPlayUpdate = { update -> viewModel.playSubscriptionUpdate(update) },
+                    onOpenAlbum = { update -> viewModel.openSubscriptionUpdateAlbum(update) }
+                )
+            }
         }
     }
 }
@@ -1742,6 +1817,9 @@ private fun PlanBSidebarNav(
     showLibraryPicker: Boolean = false,
     activeLibraryLabel: String = "",
     hasActiveSearch: Boolean = false,
+    showSubscriptionBell: Boolean = false,
+    subscriptionUnreadCount: Int = 0,
+    onOpenSubscriptionUpdates: () -> Unit = {},
     onSelectTab: (AppTab) -> Unit,
     onSwitchVideoSubMode: (VideoSubMode) -> Unit = {},
     onCycleSidebarMode: () -> Unit = {},
@@ -1846,6 +1924,37 @@ private fun PlanBSidebarNav(
                 if (showLibraryPicker) {
                     IconButton(onClick = onOpenLibraryPicker, modifier = Modifier.testTag("header_library_picker_btn")) {
                         Icon(Icons.AutoMirrored.Filled.LibraryBooks, contentDescription = "切换媒体库", tint = modeAccent)
+                    }
+                }
+                if (showSubscriptionBell) {
+                    IconButton(
+                        onClick = onOpenSubscriptionUpdates,
+                        modifier = Modifier.testTag("header_subscription_bell_btn")
+                    ) {
+                        if (subscriptionUnreadCount > 0) {
+                            BadgedBox(
+                                badge = {
+                                    Badge(
+                                        containerColor = ErrorCrimson,
+                                        contentColor = Color.White
+                                    ) {
+                                        Text(if (subscriptionUnreadCount > 99) "99+" else "$subscriptionUnreadCount")
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Notifications,
+                                    contentDescription = "订阅更新提醒",
+                                    tint = modeAccent
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.NotificationsNone,
+                                contentDescription = "订阅更新提醒",
+                                tint = TextSecondary
+                            )
+                        }
                     }
                 }
                 IconButton(onClick = onToggleDayNight, modifier = Modifier.testTag("sidebar_day_night_btn")) {
@@ -2014,6 +2123,39 @@ private fun PlanBSidebarNav(
                         )
                     }
                 }
+                if (showSubscriptionBell) {
+                    IconButton(
+                        onClick = onOpenSubscriptionUpdates,
+                        modifier = Modifier.testTag("header_subscription_bell_btn")
+                    ) {
+                        if (subscriptionUnreadCount > 0) {
+                            BadgedBox(
+                                badge = {
+                                    Badge(
+                                        containerColor = ErrorCrimson,
+                                        contentColor = Color.White
+                                    ) {
+                                        Text(if (subscriptionUnreadCount > 99) "99+" else "$subscriptionUnreadCount")
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Notifications,
+                                    contentDescription = "订阅更新提醒",
+                                    tint = modeAccent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.NotificationsNone,
+                                contentDescription = "订阅更新提醒",
+                                tint = TextSecondary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
                 IconButton(
                     onClick = onToggleDayNight,
                     modifier = Modifier.testTag("sidebar_day_night_btn")
@@ -2124,6 +2266,9 @@ private fun PlanBCompactTopBar(
     showLibraryPicker: Boolean = false,
     activeLibraryLabel: String = "",
     hasActiveSearch: Boolean = false,
+    showSubscriptionBell: Boolean = false,
+    subscriptionUnreadCount: Int = 0,
+    onOpenSubscriptionUpdates: () -> Unit = {},
     onOpenDrawer: () -> Unit,
     onSwitchVideoSubMode: (VideoSubMode) -> Unit = {},
     onOpenSearch: () -> Unit = {},
@@ -2236,6 +2381,37 @@ private fun PlanBCompactTopBar(
                     contentDescription = "搜索",
                     tint = if (hasActiveSearch) modeAccent else TextSecondary
                 )
+            }
+            if (showSubscriptionBell) {
+                IconButton(
+                    onClick = onOpenSubscriptionUpdates,
+                    modifier = Modifier.testTag("header_subscription_bell_btn")
+                ) {
+                    if (subscriptionUnreadCount > 0) {
+                        BadgedBox(
+                            badge = {
+                                Badge(
+                                    containerColor = ErrorCrimson,
+                                    contentColor = Color.White
+                                ) {
+                                    Text(if (subscriptionUnreadCount > 99) "99+" else "$subscriptionUnreadCount")
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Notifications,
+                                contentDescription = "订阅更新提醒",
+                                tint = modeAccent
+                            )
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.NotificationsNone,
+                            contentDescription = "订阅更新提醒",
+                            tint = TextSecondary
+                        )
+                    }
+                }
             }
             if (isVideoKtv) {
                 IconButton(onClick = onOpenQr, modifier = Modifier.testTag("header_qr_btn")) {

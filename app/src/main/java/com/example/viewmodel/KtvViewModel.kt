@@ -17,6 +17,7 @@ import com.example.data.local.CachedSongEntity
 import com.example.data.local.KtvDatabase
 import com.example.data.local.LocalVideoEntity
 import com.example.data.local.MediaServerEntity
+import com.example.data.local.OfflineMusicCatalogStore
 import com.example.data.local.PersonalPlaylistItemEntity
 import com.example.data.local.QueueItemEntity
 import com.example.data.local.SingerSongStatEntity
@@ -27,7 +28,10 @@ import com.example.data.model.AppMode
 import com.example.data.model.AppSettings
 import com.example.data.model.AppTab
 import com.example.data.model.ChartHubUiState
+import com.example.data.model.HomeConnectionStatus
+import com.example.data.model.MusicCacheUiState
 import com.example.data.model.MusicChartTrack
+import com.example.data.model.SubscriptionHubUiState
 import com.example.data.model.UnifiedVideoItem
 import com.example.data.model.VideoSourceTab
 import com.example.data.model.VideoSourceType
@@ -62,6 +66,7 @@ import com.example.data.network.OpenListWebDavClient
 import com.example.data.network.PlaylistPermissionException
 import com.example.data.network.ServerConnectionResult
 import com.example.data.repo.KtvRepository
+import com.example.player.AudioStreamCacheManager
 import com.example.data.settings.AppSessionStateStore
 import com.example.data.settings.LocalFavoritesStore
 import com.example.data.settings.PersistedAppSessionState
@@ -164,7 +169,10 @@ data class MusicUiState(
     val playbackSpeed: Float = 1.0f,
     val testStatus: String? = null,
     val testState: ServiceTestState = ServiceTestState.IDLE,
-    val isTesting: Boolean = false
+    val isTesting: Boolean = false,
+    val connectionStatus: HomeConnectionStatus = HomeConnectionStatus.IDLE,
+    val lastSyncAtMs: Long = 0L,
+    val isOfflineFallback: Boolean = false
 ) {
     val currentTrack: JellyfinTrack?
         get() = queue.getOrNull(currentIndex)
@@ -491,6 +499,18 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     internal val inFlightImportSubmitKeys = mutableSetOf<String>()
     internal var chartAutoLoadKey: String? = null
 
+    internal val _subscriptionHubState = MutableStateFlow(SubscriptionHubUiState())
+    val subscriptionHubState: StateFlow<SubscriptionHubUiState> = _subscriptionHubState.asStateFlow()
+    internal var subscriptionAutoKey: String? = null
+    internal var lastSubscriptionForegroundSyncMs: Long = 0L
+
+    internal val offlineCatalogStore = OfflineMusicCatalogStore(application)
+    internal val audioStreamCache: AudioStreamCacheManager by lazy {
+        AudioStreamCacheManager.getInstance(application, settings.value.audioCacheMaxMb)
+    }
+    internal val _musicCacheState = MutableStateFlow(MusicCacheUiState())
+    val musicCacheState: StateFlow<MusicCacheUiState> = _musicCacheState.asStateFlow()
+
     internal val _musicSearchState = MutableStateFlow(MusicSearchUiState())
     val musicSearchState: StateFlow<MusicSearchUiState> = _musicSearchState.asStateFlow()
     private var globalMusicSearchJob: Job? = null
@@ -576,6 +596,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         observeMusicPlaybackSchedule()
         observeDynamicIslandLiveLyrics()
         observeChartBridgeAutoLoad()
+        observeSubscriptionsAutoLoad()
+        playerController.onCacheStatusMayHaveChanged = { refreshAudioCacheStats() }
+        refreshAudioCacheStats()
         runStartupWhatsNewAndUpdateCheck()
     }
 
@@ -812,6 +835,10 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             persistCurrentVideoProgress(force = true)
         }
         schedulePersistSession(immediate = true)
+    }
+
+    fun onAppForegrounded() {
+        refreshSubscriptionsOnForeground()
     }
 
     private fun bindSystemMediaControls() {
@@ -1480,21 +1507,29 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         return merged
     }
 
-    fun loadJellyfinLibrary(configOverride: JellyfinConfig? = null, libraryIdOverride: String? = _musicState.value.selectedLibraryId) {
+    fun loadJellyfinLibrary(
+        configOverride: JellyfinConfig? = null,
+        libraryIdOverride: String? = _musicState.value.selectedLibraryId,
+        userInitiatedRefresh: Boolean = false
+    ) {
         val cfg = configOverride ?: settings.value.jellyfinConfig
         if (!cfg.isConfigured) {
             _musicState.value = _musicState.value.copy(
                 isLoading = false,
+                connectionStatus = HomeConnectionStatus.IDLE,
+                isOfflineFallback = false,
                 error = "尚未配置 Jellyfin 媒体服务器"
             )
             return
         }
         viewModelScope.launch {
-            // Immediately hydrate durable local favorites so liked tracks appear right away on restart
+            // Immediately hydrate durable local favorites & lightweight cached metadata so UI opens fast
+            hydrateOfflineCatalogSnapshot(cfg, forceReplaceEmptyOnly = true)
             val localHydratedFavs = hydrateLocalFavoritesImmediately(cfg)
             val initialFavs = localHydratedFavs.ifEmpty { _musicState.value.favoriteTracks }
             _musicState.value = _musicState.value.copy(
                 isLoading = true,
+                connectionStatus = HomeConnectionStatus.SYNCING,
                 error = null,
                 favoriteTracks = initialFavs,
                 selectedArtist = null,
@@ -1605,7 +1640,38 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 val artistsPage = artistsRes.getOrNull()
                 val albumsPage = albumsRes.getOrNull()
                 val tracksPage = tracksRes.getOrNull()
+                val coreNetworkFailed = viewsRes.isFailure &&
+                    albumsRes.isFailure &&
+                    (isActiveAudiobook || tracksRes.isFailure) &&
+                    dailyRes.isFailure
                 val loadError = tracksRes.exceptionOrNull()?.message ?: viewsRes.exceptionOrNull()?.message
+
+                if (coreNetworkFailed) {
+                    KtvDiagnosticsLog.warn(DiagCategory.NETWORK, "无法连接 Jellyfin，已切换本地缓存离线模式：$loadError")
+                    hydrateOfflineCatalogSnapshot(cfg, forceReplaceEmptyOnly = false)
+                    val latestAfterHydrate = _musicState.value
+                    _musicState.value = latestAfterHydrate.copy(
+                        isLoading = false,
+                        isLoadingMoreTracks = false,
+                        isLoadingMoreAlbums = false,
+                        isLoadingMoreArtists = false,
+                        favoriteTracks = effectiveFavorites,
+                        queue = reconcileFavoriteFlags(latestAfterHydrate.queue, favIds),
+                        connectionStatus = HomeConnectionStatus.OFFLINE,
+                        isOfflineFallback = true,
+                        error = null
+                    )
+                    refreshAudioCacheStats()
+                    if (userInitiatedRefresh) {
+                        val cachedCount = _musicCacheState.value.playableCount
+                        showToast(
+                            if (cachedCount > 0) "暂无法连接 Jellyfin，已切换离线模式（$cachedCount 首已缓存可播）"
+                            else "暂无法连接 Jellyfin，请检查网络或服务状态"
+                        )
+                    }
+                    return@coroutineScope
+                }
+
                 if (loadError != null) {
                     KtvDiagnosticsLog.error(DiagCategory.NETWORK, "加载 Jellyfin 媒体库异常：$loadError")
                 } else {
@@ -1624,18 +1690,25 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     selectedLibraryId = activeLibId,
                     playlists = playlistsRes.getOrDefault(st.playlists),
                     dailyPicks = reconcileFavoriteFlags(dailyRes.getOrDefault(st.dailyPicks), favIds),
-                    recentTracks = reconcileFavoriteFlags(recentRes.getOrDefault(emptyList()), favIds),
-                    latestAlbums = latestRes.getOrDefault(emptyList()),
+                    recentTracks = reconcileFavoriteFlags(recentRes.getOrDefault(st.recentTracks), favIds),
+                    latestAlbums = latestRes.getOrDefault(st.latestAlbums),
                     favoriteTracks = effectiveFavorites,
-                    artists = artistsPage?.items ?: emptyList(),
-                    artistsTotalCount = artistsPage?.totalCount ?: 0,
-                    albums = albumsPage?.items ?: emptyList(),
-                    albumsTotalCount = albumsPage?.totalCount ?: 0,
-                    tracks = reconcileFavoriteFlags(tracksPage?.items ?: emptyList(), favIds),
-                    tracksTotalCount = tracksPage?.totalCount ?: 0,
+                    artists = artistsPage?.items ?: st.artists,
+                    artistsTotalCount = artistsPage?.totalCount ?: st.artistsTotalCount,
+                    albums = albumsPage?.items ?: st.albums,
+                    albumsTotalCount = albumsPage?.totalCount ?: st.albumsTotalCount,
+                    tracks = reconcileFavoriteFlags(tracksPage?.items ?: st.tracks, favIds),
+                    tracksTotalCount = tracksPage?.totalCount ?: st.tracksTotalCount,
                     queue = reconcileFavoriteFlags(st.queue, favIds),
-                    error = loadError
+                    connectionStatus = if (loadError != null && resolvedViews.isEmpty()) HomeConnectionStatus.OFFLINE else HomeConnectionStatus.ONLINE,
+                    isOfflineFallback = loadError != null && resolvedViews.isEmpty(),
+                    lastSyncAtMs = System.currentTimeMillis(),
+                    error = if (resolvedViews.isEmpty()) loadError else null
                 )
+                persistCurrentMusicCatalogSnapshot(cfg)
+                if (userInitiatedRefresh) {
+                    showToast("已刷新并同步最新媒体库状态")
+                }
                 if (activeLibId != null) {
                     schedulePersistSession(immediate = false)
                 }
@@ -3729,10 +3802,33 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        val cachedIds = _musicCacheState.value.fullyCachedTrackIds
         val nextIdx = when (st.playMode) {
-            MusicPlayMode.SHUFFLE -> if (st.queue.size == 1) 0 else (st.queue.indices.filter { it != st.currentIndex }.random())
+            MusicPlayMode.SHUFFLE -> if (st.queue.size == 1) 0 else {
+                val pool = st.queue.indices.filter { it != st.currentIndex }
+                if (st.isOfflineFallback && cachedIds.isNotEmpty()) {
+                    pool.filter { st.queue[it].id in cachedIds }.ifEmpty { pool }.random()
+                } else {
+                    pool.random()
+                }
+            }
             MusicPlayMode.LOOP_ONE -> st.currentIndex.coerceAtLeast(0)
-            MusicPlayMode.LOOP_ALL -> (st.currentIndex + 1) % st.queue.size
+            MusicPlayMode.LOOP_ALL -> {
+                val defaultNext = (st.currentIndex + 1) % st.queue.size
+                if (st.isOfflineFallback && cachedIds.isNotEmpty()) {
+                    var found = defaultNext
+                    for (step in 1..st.queue.size) {
+                        val candidate = (st.currentIndex + step) % st.queue.size
+                        if (st.queue[candidate].id in cachedIds) {
+                            found = candidate
+                            break
+                        }
+                    }
+                    found
+                } else {
+                    defaultNext
+                }
+            }
         }
         _musicState.value = st.copy(currentIndex = nextIdx)
         startPlayingMusicTrackAt(nextIdx, resumeIfAvailable = false)
@@ -3804,6 +3900,17 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         pendingRestoredLibraryTrackId = null
         pendingRestoredPositionMs = 0L
         val cfg = settings.value.jellyfinConfig
+        val isOfflineMode = _musicState.value.isOfflineFallback
+        val isCachedOffline = !track.isChartPreview && (
+            track.id in _musicCacheState.value.fullyCachedTrackIds ||
+                audioStreamCache.isTrackFullyCached(track.id)
+            )
+        if (isOfflineMode && !isCachedOffline) {
+            showToast("当前离线模式，《${track.title}》尚未缓存到本地")
+            return
+        }
+
+        recordTrackPlayedForOfflineCache(track)
         playerController.setRepeatOne(_musicState.value.playMode == MusicPlayMode.LOOP_ONE)
         playerController.setPlaybackSpeed(_musicState.value.playbackSpeed)
         val desiredResumeMs = when {
@@ -3813,6 +3920,11 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         }
         val canResume = desiredResumeMs > 0L &&
             (track.durationMs <= 0L || desiredResumeMs < track.durationMs - 5_000L)
+        val stableCacheKey = if (!track.isChartPreview && track.id.isNotBlank()) {
+            AudioStreamCacheManager.cacheKeyForTrack(track.id)
+        } else {
+            null
+        }
         playerController.playStreamUrl(
             streamUrl = track.streamUrl,
             displayTitle = "${track.title} - ${track.artist}",
@@ -3822,12 +3934,13 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             artist = track.artist,
             album = track.album,
             artworkUrl = track.imageUrl,
-            resumePositionMs = if (canResume) desiredResumeMs else 0L
+            resumePositionMs = if (canResume) desiredResumeMs else 0L,
+            cacheKey = stableCacheKey
         )
         if (canResume && explicitResumePositionMs == null) {
             showToast("已从 ${MediaFileParser.formatDurationMs(desiredResumeMs)} 继续收听")
         }
-        if (cfg.isConfigured && !track.isChartPreview) {
+        if (cfg.isConfigured && !track.isChartPreview && !isOfflineMode) {
             viewModelScope.launch {
                 jellyfinClient.reportPlaybackProgress(
                     config = cfg,
@@ -3845,6 +3958,15 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     private fun loadMusicTrackLyrics(track: JellyfinTrack) {
         musicLyricsJob?.cancel()
         musicLyricsJob = viewModelScope.launch {
+            val cachedCues = withContext(Dispatchers.IO) {
+                offlineCatalogStore.loadLyrics(track.id)
+            }
+            if (cachedCues.isNotEmpty() && _musicState.value.currentTrack?.id == track.id) {
+                _musicState.value = _musicState.value.copy(currentLyrics = cachedCues)
+            }
+            if (_musicState.value.isOfflineFallback) {
+                return@launch
+            }
             val cfg = settings.value.jellyfinConfig
             var cues = if (cfg.isConfigured && !track.isChartPreview) {
                 jellyfinClient.fetchTrackLyrics(cfg, track.id)
@@ -3862,8 +3984,15 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     cues = SubtitleParser.parse(firstRaw, "lrc")
                 }
             }
-            if (_musicState.value.currentTrack?.id == track.id) {
-                _musicState.value = _musicState.value.copy(currentLyrics = cues)
+            if (cues.isNotEmpty()) {
+                withContext(Dispatchers.IO) {
+                    offlineCatalogStore.saveLyrics(track.id, cues)
+                }
+                if (_musicState.value.currentTrack?.id == track.id) {
+                    _musicState.value = _musicState.value.copy(currentLyrics = cues)
+                }
+            } else if (cachedCues.isEmpty() && _musicState.value.currentTrack?.id == track.id) {
+                _musicState.value = _musicState.value.copy(currentLyrics = emptyList())
             }
         }
     }

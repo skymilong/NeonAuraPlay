@@ -568,4 +568,114 @@ class ChartBridgeClientTest {
 
         assertEquals(ChartImportStatus.CANCELED, decoded[2].status)
     }
+
+    @Test
+    fun parseSubscriptionUpdatesJson_parsesBackendContractAndUnreadCounts() {
+        val json = """
+            {
+              "user": "gudong",
+              "subscribed_count": 4,
+              "unread_count": 2,
+              "ack_at": "2026-12-21T15:29:21Z",
+              "updates": [
+                {
+                  "item_id": "07a385db4c40c37a38674d7cf55913ca",
+                  "album_id": "63f24290dcec276fefd93c94013bdb09",
+                  "album_name": "每日新闻 · 国内早报",
+                  "title": "2026-12-21 国内早报",
+                  "artist": "每日新闻",
+                  "duration_sec": 391,
+                  "has_lyrics": true,
+                  "primary_image_tag": "bf0445db1c0a2a61b186d4a36ec04a5f",
+                  "date_created": "2026-12-21T14:50:22Z",
+                  "is_unread": true
+                },
+                {
+                  "item_id": "item-bbc-2",
+                  "album_id": "album-bbc-1",
+                  "album_name": "每日英语 · BBC 6 Minute English",
+                  "title": "AI in everyday life",
+                  "artist": "BBC",
+                  "duration_sec": 360,
+                  "has_lyrics": false,
+                  "primary_image_tag": "",
+                  "date_created": "2026-12-21T06:00:00Z",
+                  "is_unread": true
+                },
+                {
+                  "item_id": "item-old-3",
+                  "album_id": "63f24290dcec276fefd93c94013bdb09",
+                  "album_name": "每日新闻 · 国内早报",
+                  "title": "2026-12-20 国内早报",
+                  "artist": "每日新闻",
+                  "duration_sec": 380,
+                  "has_lyrics": true,
+                  "date_created": "2026-12-20T06:00:00Z",
+                  "is_unread": false
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = ChartBridgeClient.parseSubscriptionUpdatesJson(json)
+        assertEquals("gudong", parsed.user)
+        assertEquals(4, parsed.subscribedCount)
+        assertEquals(2, parsed.unreadCount)
+        assertEquals("2026-12-21T15:29:21Z", parsed.ackAt)
+        assertEquals(3, parsed.updates.size)
+
+        val first = parsed.updates[0]
+        assertEquals("07a385db4c40c37a38674d7cf55913ca", first.itemId)
+        assertEquals("63f24290dcec276fefd93c94013bdb09", first.albumId)
+        assertEquals("每日新闻 · 国内早报", first.albumName)
+        assertEquals(391_000L, first.durationMs)
+        assertTrue(first.hasLyrics)
+        assertEquals("bf0445db1c0a2a61b186d4a36ec04a5f", first.primaryImageTag)
+        assertTrue(first.isUnread)
+
+        val hubState = com.example.data.model.SubscriptionHubUiState(
+            subscribedAlbumIds = setOf("63f24290dcec276fefd93c94013bdb09", "album-bbc-1"),
+            subscribedCount = parsed.subscribedCount,
+            unreadCount = parsed.unreadCount,
+            updates = parsed.updates
+        )
+        assertTrue(hubState.isAlbumSubscribed("63f24290dcec276fefd93c94013bdb09"))
+        assertFalse(hubState.isAlbumSubscribed("unknown-album"))
+        assertEquals(1, hubState.unreadCountByAlbumId["63f24290dcec276fefd93c94013bdb09"])
+        assertEquals(1, hubState.unreadCountByAlbumId["album-bbc-1"])
+    }
+
+    @Test
+    fun parseSubscribedAlbumIdsJson_handlesArrayAndObjectShapes() {
+        val objJson = """
+            {
+              "user": "gudong",
+              "subscriptions": [
+                { "album_id": "alb-1", "album_name": "国内早报" },
+                { "id": "alb-2", "name": "BBC Global News" }
+              ]
+            }
+        """.trimIndent()
+        assertEquals(setOf("alb-1", "alb-2"), ChartBridgeClient.parseSubscribedAlbumIdsJson(objJson))
+
+        val arrayJson = """["alb-3", "alb-4"]"""
+        assertEquals(setOf("alb-3", "alb-4"), ChartBridgeClient.parseSubscribedAlbumIdsJson(arrayJson))
+
+        val nestedJson = """{"data":{"albums":[{"Id":"alb-5"}]}}"""
+        assertEquals(setOf("alb-5"), ChartBridgeClient.parseSubscribedAlbumIdsJson(nestedJson))
+
+        val imgUrl = com.example.data.network.JellyfinApiClient.buildPrimaryImageUrl(
+            config = com.example.data.model.JellyfinConfig(
+                serverUrl = "http://192.168.1.10:8096/",
+                apiKey = "tok123"
+            ),
+            itemId = "07a385db",
+            imageTag = "bf0445db",
+            maxWidth = 240
+        )
+        assertEquals(
+            "http://192.168.1.10:8096/Items/07a385db/Images/Primary?fillWidth=240&fillHeight=240&quality=90&tag=bf0445db&api_key=tok123",
+            imgUrl
+        )
+    }
 }

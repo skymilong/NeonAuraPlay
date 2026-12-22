@@ -347,6 +347,8 @@ internal fun JellyfinAlbumsBrowser(
     layout: MusicLibraryDisplayLayout,
     onToggleLayout: () -> Unit,
     onSelectAlbum: (JellyfinAlbum) -> Unit,
+    subscribedAlbumIds: Set<String> = emptySet(),
+    unreadCountByAlbumId: Map<String, Int> = emptyMap(),
     topHeader: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
@@ -427,8 +429,11 @@ internal fun JellyfinAlbumsBrowser(
                     LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
                 }
                 items(albums, key = { it.id }) { album ->
+                    val unreadForAlbum = unreadCountByAlbumId[album.id] ?: 0
                     AlbumSquareCard(
                         album = album,
+                        isSubscribed = album.id in subscribedAlbumIds,
+                        unreadCount = unreadForAlbum,
                         onClick = { onSelectAlbum(album) }
                     )
                 }
@@ -471,6 +476,8 @@ internal fun JellyfinAlbumsBrowser(
                     LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
                 }
                 items(albums, key = { it.id }) { album ->
+                    val isSub = album.id in subscribedAlbumIds
+                    val unreadForAlbum = unreadCountByAlbumId[album.id] ?: 0
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -484,13 +491,42 @@ internal fun JellyfinAlbumsBrowser(
                         AlbumArtThumb(imageUrl = album.imageUrl, sizeDp = 56, cornerDp = 10)
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = album.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = tokens.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = album.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = tokens.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (unreadForAlbum > 0) {
+                                    Text(
+                                        text = "$unreadForAlbum 新",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Color(0xFFE53935))
+                                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                                    )
+                                } else if (isSub) {
+                                    Text(
+                                        text = "已订阅",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(tokens.accentSoft)
+                                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
                             Text(
                                 text = listOfNotNull(album.artist.takeIf { it.isNotBlank() }, album.year?.toString())
                                     .joinToString(" · "),
@@ -685,12 +721,19 @@ private fun ArtistListRow(
 @Composable
 private fun AlbumSquareCard(
     album: JellyfinAlbum,
+    isSubscribed: Boolean = false,
+    unreadCount: Int = 0,
     onClick: () -> Unit
 ) {
     val tokens = KtvTheme.tokens
     val badge = when {
         album.songCount > 0 -> "${album.songCount} 首"
         album.year != null -> album.year.toString()
+        else -> null
+    }
+    val topBadgeText = when {
+        unreadCount > 0 -> "$unreadCount 新"
+        isSubscribed -> "已订阅"
         else -> null
     }
 
@@ -708,6 +751,8 @@ private fun AlbumSquareCard(
             imageUrl = album.imageUrl,
             isArtist = false,
             badgeText = badge,
+            topBadgeText = topBadgeText,
+            topBadgeIsAlert = unreadCount > 0,
             cornerDp = 10
         )
         Spacer(Modifier.height(8.dp))
@@ -737,6 +782,8 @@ private fun SquareArtworkTile(
     imageUrl: String?,
     isArtist: Boolean,
     badgeText: String?,
+    topBadgeText: String? = null,
+    topBadgeIsAlert: Boolean = false,
     cornerDp: Int
 ) {
     val tokens = KtvTheme.tokens
@@ -769,6 +816,26 @@ private fun SquareArtworkTile(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+        }
+        if (!topBadgeText.isNullOrBlank()) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        if (topBadgeIsAlert) Color(0xFFE53935) else tokens.accent.copy(alpha = 0.90f)
+                    )
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = topBadgeText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (topBadgeIsAlert) Color.White else tokens.onAccent,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
         }
         if (!badgeText.isNullOrBlank()) {
             Box(
