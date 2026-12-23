@@ -38,6 +38,37 @@ struct MusicFullscreenStage: View {
 
     private var track: JellyfinTrack? { store.music.currentTrack }
 
+    private var canReplaceSource: Bool {
+        guard store.settings.chartBridgeConfig.isConfigured, let track else { return false }
+        return !track.isAudiobook && !track.isChartPreview
+    }
+
+    private var isReplacingCurrentTrack: Bool {
+        store.trackSourceReplace.isReplacingTrack(track?.id)
+    }
+
+    private var sheetHeightFraction: CGFloat {
+        switch activeOverlaySheet {
+        case .replaceSource: return 0.74
+        case .queue: return 0.68
+        default: return 0.62
+        }
+    }
+
+    private func dismissActiveSheet() {
+        if case .replaceSource = activeOverlaySheet {
+            store.closeTrackSourceReplaceSheet()
+        }
+        activeOverlaySheet = nil
+    }
+
+    private func openReplaceSourceSheet(for target: JellyfinTrack) {
+        if store.trackSourceReplace.targetTrack?.id != target.id {
+            store.openTrackSourceReplaceSheet(target)
+        }
+        activeOverlaySheet = .replaceSource(target)
+    }
+
     private func handleOpenArtistFromStage() {
         guard let rawArtist = track?.artist.trimmed, !rawArtist.isEmpty else { return }
         let candidates = JellyfinMetadataParser.extractArtistCandidates(
@@ -91,13 +122,13 @@ struct MusicFullscreenStage: View {
                     }
                 }
 
-                // Exclusive Frosted Sheet Host (Queue / Timer & Speed / Add to Playlist)
+                // Exclusive Frosted Sheet Host (Queue / Timer & Speed / Add to Playlist / Replace Source)
                 StageFrostedSheetHost(
                     isPresented: activeOverlaySheet != nil,
                     isWide: isWideLandscape,
                     ambientPalette: ambientPalette,
-                    fixedHeightFraction: activeOverlaySheet == .queue ? 0.68 : 0.62,
-                    onDismiss: { activeOverlaySheet = nil }
+                    fixedHeightFraction: sheetHeightFraction,
+                    onDismiss: dismissActiveSheet
                 ) { palette in
                     sheetHeader(palette: palette)
                 } bodyContent: { palette in
@@ -111,6 +142,9 @@ struct MusicFullscreenStage: View {
         .onAppear {
             scrubPositionMs = Double(playback.state.positionMs)
         }
+        .onDisappear {
+            store.closeTrackSourceReplaceSheet()
+        }
         .onChange(of: playback.state.positionMs) { newPos in
             if !isScrubbing {
                 scrubPositionMs = Double(newPos)
@@ -121,8 +155,9 @@ struct MusicFullscreenStage: View {
     // MARK: - Top Bar
 
     private var topBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             Button {
+                store.closeTrackSourceReplaceSheet()
                 store.isFullscreen = false
             } label: {
                 Image(systemName: "chevron.down")
@@ -136,9 +171,31 @@ struct MusicFullscreenStage: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(track?.isAudiobook == true ? "有声书播放" : "正在播放")
-                        .font(theme.labelFont(12, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.82))
+                    if isReplacingCurrentTrack, let track {
+                        Button {
+                            openReplaceSourceSheet(for: track)
+                        } label: {
+                            HStack(spacing: 5) {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .tint(.white)
+                                Text("换源中 · \(store.trackSourceReplace.activeStatus.label)")
+                                    .font(theme.labelFont(11.5, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2.5)
+                            .background(Capsule().fill(theme.accentBright.opacity(0.28)))
+                            .overlay(Capsule().stroke(theme.accentBright.opacity(0.60), lineWidth: 0.7))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("查看换源进度")
+                    } else {
+                        Text(track?.isAudiobook == true ? "有声书播放" : "正在播放")
+                            .font(theme.labelFont(12, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.82))
+                    }
                     if let fmt = MediaFileParser.formatShortContainer(track?.container, preferAudio: true) {
                         Text(fmt)
                             .font(.system(size: 10, weight: .bold))
@@ -182,6 +239,29 @@ struct MusicFullscreenStage: View {
             }
 
             Spacer()
+
+            if canReplaceSource, let track {
+                Button {
+                    openReplaceSourceSheet(for: track)
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(isReplacingCurrentTrack ? theme.accentBright.opacity(0.24) : Color.white.opacity(0.12))
+                            .frame(width: 36, height: 36)
+                        if isReplacingCurrentTrack {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .tint(theme.accentBright)
+                        } else {
+                            Image(systemName: "arrow.left.arrow.right")
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("替换音源")
+            }
 
             AirPlayButton(tint: .white)
                 .frame(width: 36, height: 36)
@@ -742,7 +822,16 @@ struct MusicFullscreenStage: View {
                 title: "查看歌手主页",
                 subtitle: "共 \(candidates.count) 位合作歌手",
                 palette: palette,
-                onClose: { activeOverlaySheet = nil }
+                onClose: dismissActiveSheet
+            )
+        case .replaceSource:
+            StageSheetTitleHeader(
+                title: "替换音源",
+                subtitle: store.trackSourceReplace.candidates.isEmpty
+                    ? "检索外部候选音源并独立试听"
+                    : "找到 \(store.trackSourceReplace.candidates.count) 个候选音源",
+                palette: palette,
+                onClose: dismissActiveSheet
             )
         case .none:
             EmptyView()
@@ -802,7 +891,7 @@ struct MusicFullscreenStage: View {
                 LazyVStack(spacing: 8) {
                     ForEach(candidates, id: \.self) { artistName in
                         Button {
-                            activeOverlaySheet = nil
+                            dismissActiveSheet()
                             store.openArtistByNameFromPlayer(artistName)
                         } label: {
                             HStack(spacing: 12) {
@@ -824,6 +913,18 @@ struct MusicFullscreenStage: View {
                     }
                 }
             }
+        case .replaceSource(let target):
+            TrackSourceReplaceSheetBody(
+                targetTrack: target,
+                replaceState: store.trackSourceReplace,
+                palette: palette,
+                onQueryChange: { store.updateReplaceSourceQuery($0) },
+                onSearch: { store.searchReplacementCandidates($0) },
+                onTogglePreview: { store.togglePreviewReplacementCandidate($0) },
+                onConfirmReplace: { targetTrack, candidate in
+                    store.submitTrackSourceReplacement(targetTrack: targetTrack, candidate: candidate)
+                }
+            )
         case .none:
             EmptyView()
         }

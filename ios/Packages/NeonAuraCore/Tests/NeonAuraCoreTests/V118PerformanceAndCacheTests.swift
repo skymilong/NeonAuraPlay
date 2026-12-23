@@ -334,10 +334,14 @@ final class V118PerformanceAndCacheTests: XCTestCase {
     // MARK: - Version Catalog & Codable Compatibility
 
     func testAppVersionCatalogReflectsV1018() {
-        XCTAssertEqual(AppSettings.defaultAppVersion, "1.0.18")
         let history = AppVersionCatalog.buildHistory(currentVersionName: AppSettings.defaultAppVersion)
-        XCTAssertEqual(history.first?.versionName, "v1.0.18")
-        XCTAssertEqual(history.dropFirst().first?.versionName, "v1.0.17")
+        let versions = history.map(\.versionName)
+        guard let idx18 = versions.firstIndex(of: "v1.0.18"),
+              let idx17 = versions.firstIndex(of: "v1.0.17") else {
+            XCTFail("Expected v1.0.18 and v1.0.17 entries in AppVersionCatalog")
+            return
+        }
+        XCTAssertLessThan(idx18, idx17)
     }
 
     func testMusicUiStateLegacyJsonBackwardsCompatibility() throws {

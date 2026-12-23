@@ -325,6 +325,29 @@ public final class JellyfinApiClient {
 
     private let trackFields = "RunTimeTicks,AlbumId,ParentId,Artists,Container,HasLyrics,UserData,Overview,MediaSources,Genres,Tags"
 
+    /// Fetches a single Jellyfin audio track directly by its `itemId`, returning `nil` cleanly on HTTP 404
+    /// (for example while Jellyfin is re-indexing a replaced audio file into a new item ID).
+    public func fetchTrackById(_ config: JellyfinConfig, itemId: String) async throws -> JellyfinTrack? {
+        let cleanId = itemId.trimmed
+        guard config.isConfigured, !cleanId.isEmpty else { return nil }
+        let userId = config.userId.trimmed
+        guard !userId.isEmpty else { return nil }
+        let encodedId = cleanId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? cleanId
+        let response = try await sendRaw(
+            config,
+            path: "/Users/\(userId)/Items/\(encodedId)",
+            query: ["Fields": trackFields]
+        )
+        if response.status == 404 {
+            return nil
+        }
+        try response.requireSuccess()
+        let obj = try response.json()
+        guard !obj.string("Id").isEmpty else { return nil }
+        let wrapped = try JSONSerialization.data(withJSONObject: ["Items": [obj]])
+        return try parseTracks(wrapped, config: config).first
+    }
+
     public func fetchTracks(_ config: JellyfinConfig, parentId: String? = nil, searchTerm: String? = nil, artistId: String? = nil, limit: Int = 200) async throws -> [JellyfinTrack] {
         try await fetchTracksPaged(config, parentId: parentId, artistId: artistId, searchTerm: searchTerm, startIndex: 0, limit: limit).items
     }

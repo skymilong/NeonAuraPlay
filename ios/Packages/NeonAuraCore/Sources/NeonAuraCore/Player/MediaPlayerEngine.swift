@@ -70,3 +70,68 @@ public struct MediaPlaybackRequest: Sendable {
         state.playbackError = nil
     }
 }
+
+// MARK: - Isolated Track Source Preview Engine (v1.0.19)
+
+public struct TrackSourcePreviewState: Equatable, Sendable {
+    public var activeCandidateKey: String?
+    public var isBuffering: Bool
+    public var isPlaying: Bool
+    public var errorMessage: String?
+
+    public init(
+        activeCandidateKey: String? = nil,
+        isBuffering: Bool = false,
+        isPlaying: Bool = false,
+        errorMessage: String? = nil
+    ) {
+        self.activeCandidateKey = activeCandidateKey
+        self.isBuffering = isBuffering
+        self.isPlaying = isPlaying
+        self.errorMessage = errorMessage
+    }
+}
+
+/// Lightweight, isolated audio preview engine used exclusively for auditioning
+/// replacement source candidates without disturbing the main playback queue,
+/// progress, Now Playing metadata, or synced lyrics.
+@MainActor public protocol TrackSourcePreviewEngine: AnyObject {
+    var state: TrackSourcePreviewState { get }
+    var onStateChange: ((TrackSourcePreviewState) -> Void)? { get set }
+    func togglePreview(candidateKey: String, streamUrl: String, authHeader: String?)
+    func stopAndRelease()
+}
+
+@MainActor public final class MockTrackSourcePreviewEngine: TrackSourcePreviewEngine {
+    public private(set) var state = TrackSourcePreviewState() {
+        didSet { onStateChange?(state) }
+    }
+    public var onStateChange: ((TrackSourcePreviewState) -> Void)?
+    public private(set) var lastStreamUrl: String?
+    public private(set) var lastAuthHeader: String?
+    public private(set) var stopCount: Int = 0
+
+    public init() {}
+
+    public func togglePreview(candidateKey: String, streamUrl: String, authHeader: String?) {
+        if state.activeCandidateKey == candidateKey && (state.isPlaying || state.isBuffering) {
+            stopAndRelease()
+            return
+        }
+        lastStreamUrl = streamUrl
+        lastAuthHeader = authHeader
+        state = TrackSourcePreviewState(
+            activeCandidateKey: candidateKey,
+            isBuffering: false,
+            isPlaying: true,
+            errorMessage: nil
+        )
+    }
+
+    public func stopAndRelease() {
+        stopCount += 1
+        if state != TrackSourcePreviewState() {
+            state = TrackSourcePreviewState()
+        }
+    }
+}

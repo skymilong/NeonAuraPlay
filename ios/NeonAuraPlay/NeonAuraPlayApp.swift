@@ -14,6 +14,7 @@ import NeonAuraCore
         do {
             let store = try NeonAuraStore(rootDirectory: root, playerEngine: engine)
             store.voiceEngine = IOSVoiceEngine()
+            store.trackSourcePreviewEngine = IOSTrackSourcePreviewPlayer()
             store.notificationScheduler = IOSNotificationScheduler()
             store.localURLResolver = { importer.resolve($0) }
             _store = StateObject(wrappedValue: store)

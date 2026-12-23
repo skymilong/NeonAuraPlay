@@ -62,6 +62,65 @@ public enum ChartTrackMatchHelper {
             .filter { !$0.isEmpty }
     }
 
+    private static let djRegex = try? NSRegularExpression(pattern: "(?<![a-z])dj(?![a-z])", options: [])
+
+    private static func extractVariantMarkers(_ raw: String) -> Set<String> {
+        let lower = raw.lowercased()
+        var markers = Set<String>()
+        if lower.contains("live") || lower.contains("现场") { markers.insert("live") }
+        let nsRange = NSRange(lower.startIndex..<lower.endIndex, in: lower)
+        let hasDj = djRegex?.firstMatch(in: lower, options: [], range: nsRange) != nil
+        if lower.contains("remix") || hasDj { markers.insert("remix") }
+        if lower.contains("伴奏") || lower.contains("纯音乐") || lower.contains("instrumental") || lower.contains("inst.") {
+            markers.insert("instrumental")
+        }
+        if lower.contains("acoustic") || lower.contains("不插电") { markers.insert("acoustic") }
+        if lower.contains("翻唱") || lower.contains("cover") { markers.insert("cover") }
+        if lower.contains("demo") { markers.insert("demo") }
+        return markers
+    }
+
+    private static func containsCjk(_ text: String) -> Bool {
+        text.unicodeScalars.contains { scalar in
+            let v = scalar.value
+            return (0x4E00...0x9FFF).contains(v)
+                || (0x3400...0x4DBF).contains(v)
+                || (0x3040...0x30FF).contains(v)
+                || (0xAC00...0xD7AF).contains(v)
+        }
+    }
+
+    private static func artistMatchScore(targetArtist: String, candidateArtist: String) -> Int {
+        let targetArtists = extractArtistTokens(targetArtist)
+        let candArtists = extractArtistTokens(candidateArtist)
+        guard !targetArtists.isEmpty, !candArtists.isEmpty else { return 0 }
+        if targetArtists.contains(where: { ta in candArtists.contains(where: { $0 == ta }) }) {
+            return 40
+        }
+        if targetArtists.contains(where: { ta in
+            candArtists.contains(where: { ca in
+                min(ta.count, ca.count) >= 2 && (ca.contains(ta) || ta.contains(ca))
+            })
+        }) {
+            return 30
+        }
+        return 0
+    }
+
+    /// Detects an obvious artist conflict between an external search result and a local Jellyfin track
+    /// when both artist strings share the same script (e.g. both Chinese or both Latin), preventing
+    /// false "已入库·无损" matches for same-title covers or different artists while still allowing
+    /// cross-script aliases (e.g. "周杰伦" vs "Jay Chou").
+    public static func isServerMatchArtistConflict(externalArtist: String, localArtist: String) -> Bool {
+        let extTokens = extractArtistTokens(externalArtist)
+        let locTokens = extractArtistTokens(localArtist)
+        guard !extTokens.isEmpty, !locTokens.isEmpty else { return false }
+        let extCjk = containsCjk(externalArtist)
+        let locCjk = containsCjk(localArtist)
+        guard extCjk == locCjk else { return false }
+        return artistMatchScore(targetArtist: externalArtist, candidateArtist: localArtist) == 0
+    }
+
     public static func findBestJellyfinMatch(
         targetTitle: String,
         targetArtist: String,
@@ -71,6 +130,7 @@ public enum ChartTrackMatchHelper {
         guard !cleanTitle.isEmpty else { return nil }
         let baseTitle = normalizeBaseTitle(targetTitle)
         let targetArtists = extractArtistTokens(targetArtist)
+        let targetVariants = extractVariantMarkers(targetTitle)
 
         var bestTrack: JellyfinTrack?
         var bestScore = 0
@@ -81,12 +141,16 @@ public enum ChartTrackMatchHelper {
             let candBaseTitle = normalizeBaseTitle(candidate.title)
             guard !candTitle.isEmpty else { continue }
 
+            // Isolate Live / Remix / Instrumental / Cover / Demo versions from studio originals.
+            let candVariants = extractVariantMarkers(candidate.title)
+            if targetVariants != candVariants { continue }
+
             let titleScore: Int
             if candTitle == cleanTitle {
                 titleScore = 60
             } else if candBaseTitle == baseTitle && baseTitle.count >= 2 {
                 titleScore = 50
-            } else if candTitle.contains(cleanTitle) || cleanTitle.contains(candTitle) {
+            } else if min(candTitle.count, cleanTitle.count) >= 2 && (candTitle.contains(cleanTitle) || cleanTitle.contains(candTitle)) {
                 titleScore = 35
             } else {
                 titleScore = 0
@@ -95,19 +159,22 @@ public enum ChartTrackMatchHelper {
 
             let candArtists = extractArtistTokens(candidate.artist)
             let artistScore: Int
-            if targetArtists.isEmpty {
-                artistScore = 15
-            } else if candArtists.isEmpty {
-                artistScore = 5
-            } else if targetArtists.contains(where: { ta in candArtists.contains(where: { $0 == ta }) }) {
-                artistScore = 40
-            } else if targetArtists.contains(where: { ta in candArtists.contains(where: { $0.contains(ta) || ta.contains($0) }) }) {
-                artistScore = 30
+            if targetArtists.isEmpty && candArtists.isEmpty {
+                // Only allow artist-less fallback on exact title match
+                guard titleScore >= 60 else { continue }
+                artistScore = 20
+            } else if targetArtists.isEmpty || candArtists.isEmpty {
+                // Never match a track with known artist against an artist-less item (or vice versa)
+                continue
             } else {
-                artistScore = 0
+                let score = artistMatchScore(targetArtist: targetArtist, candidateArtist: candidate.artist)
+                // Reject different artists even when song titles are identical (same-title covers/songs)
+                guard score > 0 else { continue }
+                artistScore = score
             }
 
-            if titleScore < 50 && artistScore < 30 { continue }
+            // Fuzzy substring title match requires exact artist match
+            if titleScore < 50 && artistScore < 40 { continue }
 
             let total = titleScore + artistScore
             if total > bestScore {
@@ -115,7 +182,7 @@ public enum ChartTrackMatchHelper {
                 bestTrack = candidate
             }
         }
-        return bestScore >= 60 ? bestTrack : nil
+        return bestScore >= 75 ? bestTrack : nil
     }
 
     /// Anti-duplicate guard (v1.0.12): locates an existing in-flight, completed, or pending-review
@@ -408,6 +475,12 @@ extension NeonAuraStore {
 
     public func clearChartBridgeConfig() {
         cancelAllChartImportPolls()
+        replaceSourceSearchTask?.cancel()
+        replaceSourceSearchTask = nil
+        stopSourcePreviewIfActive()
+        trackSourceReplace = TrackSourceReplaceUiState()
+        autoResolvedReplaceTaskIds.removeAll()
+        completedReplaceTaskIds.removeAll()
         chartDetailLoadTask?.cancel()
         chartDetailLoadTask = nil
         chartDetailLoadEpoch += 1
@@ -572,8 +645,12 @@ extension NeonAuraStore {
     private func enrichChartWithLocalAndTaskState(_ detail: MusicChartDetail) -> MusicChartDetail {
         let pool = (music.tracks + music.dailyPicks + music.favoriteTracks + music.recentTracks)
             .filter { !$0.isChartPreview && !$0.isAudiobook }
+        var knownJellyfinById: [String: JellyfinTrack] = [:]
         var keyToId: [String: String] = [:]
         for track in pool {
+            if !track.id.trimmed.isEmpty, knownJellyfinById[track.id] == nil {
+                knownJellyfinById[track.id] = track
+            }
             let k = MediaFileParser.normalizeSongKey(title: track.title, artist: track.artist)
             if !k.isEmpty, keyToId[k] == nil { keyToId[k] = track.id }
         }
@@ -586,6 +663,12 @@ extension NeonAuraStore {
         let patchedTracks = detail.tracks.map { ct -> MusicChartTrack in
             let songKey = MediaFileParser.normalizeSongKey(title: ct.title, artist: ct.artist)
             var current = ct
+            if let serverId = current.jellyfinItemId?.trimmed, !serverId.isEmpty,
+               let localTrack = knownJellyfinById[serverId],
+               ChartTrackMatchHelper.isServerMatchArtistConflict(externalArtist: current.artist, localArtist: localTrack.artist) {
+                current.jellyfinItemId = nil
+                if current.importStatus == .DONE { current.importStatus = .NONE }
+            }
             if (current.jellyfinItemId?.trimmed.isEmpty ?? true), let localId = keyToId[songKey] {
                 current.jellyfinItemId = localId
                 current.importStatus = .DONE
@@ -653,7 +736,7 @@ extension NeonAuraStore {
         return nil
     }
 
-    private func resolveTrackFromJellyfinServer(
+    internal func resolveTrackFromJellyfinServer(
         title: String,
         artist: String,
         album: String = "",
@@ -702,7 +785,7 @@ extension NeonAuraStore {
         return nil
     }
 
-    private func backfillResolvedJellyfinId(
+    internal func backfillResolvedJellyfinId(
         trackKey: String,
         title: String,
         artist: String,
@@ -1191,8 +1274,12 @@ extension NeonAuraStore {
     private func enrichExternalTracksWithLocalAndTaskState(_ tracks: [MusicChartTrack]) -> [MusicChartTrack] {
         let pool = (music.tracks + music.dailyPicks + music.favoriteTracks + music.recentTracks + mediaSearch.musicTracks)
             .filter { !$0.isChartPreview && !$0.isAudiobook }
+        var knownJellyfinById: [String: JellyfinTrack] = [:]
         var keyToId: [String: String] = [:]
         for t in pool {
+            if !t.id.trimmed.isEmpty, knownJellyfinById[t.id] == nil {
+                knownJellyfinById[t.id] = t
+            }
             let k = MediaFileParser.normalizeSongKey(title: t.title, artist: t.artist)
             if !k.isEmpty, keyToId[k] == nil { keyToId[k] = t.id }
         }
@@ -1203,9 +1290,26 @@ extension NeonAuraStore {
         }
         return tracks.map { item in
             var copy = item
+            // Guard against server-side title-only false positives: if the server's jellyfinItemId
+            // resolves to a known local track with a conflicting same-script artist, discard it.
+            var discardedServerId = false
+            if let serverId = copy.jellyfinItemId?.trimmed, !serverId.isEmpty,
+               let localTrack = knownJellyfinById[serverId],
+               ChartTrackMatchHelper.isServerMatchArtistConflict(externalArtist: copy.artist, localArtist: localTrack.artist) {
+                copy.jellyfinItemId = nil
+                discardedServerId = true
+            }
+            if discardedServerId && copy.importStatus == .DONE {
+                copy.importStatus = .NONE
+            }
+
             let songKey = MediaFileParser.normalizeSongKey(title: item.title, artist: item.artist)
             if (copy.jellyfinItemId?.trimmed.isEmpty ?? true), let localId = keyToId[songKey] {
                 copy.jellyfinItemId = localId
+                copy.importStatus = .DONE
+            } else if (copy.jellyfinItemId?.trimmed.isEmpty ?? true),
+                      let matched = ChartTrackMatchHelper.findBestJellyfinMatch(targetTitle: item.title, targetArtist: item.artist, candidates: pool) {
+                copy.jellyfinItemId = matched.id
                 copy.importStatus = .DONE
             }
             if let task = tasksByKey[songKey], (copy.jellyfinItemId?.trimmed.isEmpty ?? true) {
@@ -1433,7 +1537,7 @@ extension NeonAuraStore {
         }
     }
 
-    private func upsertChartImportTask(_ item: ChartImportTaskItem, replaceTaskId: String? = nil) {
+    internal func upsertChartImportTask(_ item: ChartImportTaskItem, replaceTaskId: String? = nil) {
         let targetKey = MediaFileParser.normalizeSongKey(title: item.title, artist: item.artist)
         let filtered = chartHub.importTasks.filter { existing in
             existing.taskId != item.taskId
@@ -1470,20 +1574,35 @@ extension NeonAuraStore {
                 guard let poll = try? await self.chartBridge.pollImportTask(config: cfg, taskId: task.taskId) else { continue }
                 updatedCount += 1
                 self.applyPollResultToState(taskId: task.taskId, trackKey: task.trackKey, trackTitle: task.title, trackArtist: task.artist, poll: poll)
+                let latestTask = self.chartHub.importTasks.first(where: { $0.taskId == task.taskId }) ?? task
                 if poll.status == .DONE {
-                    let switched = await self.resolveCompletedImportAndAutoUpgrade(
-                        taskId: task.taskId,
-                        trackKey: task.trackKey,
-                        title: task.title,
-                        artist: task.artist,
-                        album: task.album,
-                        coverUrl: task.coverUrl,
-                        preferredItemId: poll.jellyfinItemId ?? task.jellyfinItemId,
-                        maxAttempts: 2
-                    )
-                    if switched {
-                        self.toastMessage = "《\(task.title)》补全完成，已自动切换为无损音源"
+                    if latestTask.isReplaceSource {
+                        await self.completeTrackSourceReplacement(
+                            config: cfg,
+                            task: latestTask,
+                            initialItemId: poll.jellyfinItemId ?? latestTask.jellyfinItemId
+                        )
+                    } else {
+                        let switched = await self.resolveCompletedImportAndAutoUpgrade(
+                            taskId: latestTask.taskId,
+                            trackKey: latestTask.trackKey,
+                            title: latestTask.title,
+                            artist: latestTask.artist,
+                            album: latestTask.album,
+                            coverUrl: latestTask.coverUrl,
+                            preferredItemId: poll.jellyfinItemId ?? latestTask.jellyfinItemId,
+                            maxAttempts: 2
+                        )
+                        if switched {
+                            self.toastMessage = "《\(latestTask.title)》补全完成，已自动切换为无损音源"
+                        }
                     }
+                } else if poll.status == .NEEDS_REVIEW
+                            && latestTask.isReplaceSource
+                            && (latestTask.effectiveReviewType == .DUPLICATE_CONFLICT
+                                || poll.reviewType == .DUPLICATE_CONFLICT
+                                || !(poll.existingLibraryPath?.trimmed.isEmpty ?? true)) {
+                    self.autoResolveReplaceConflict(config: cfg, task: latestTask)
                 } else if poll.status.isInFlight && self.chartImportPollTasks[task.taskId] == nil {
                     self.startPollingChartImportTask(config: cfg, taskId: task.taskId, trackKey: task.trackKey, trackTitle: task.title)
                 }
@@ -1507,7 +1626,7 @@ extension NeonAuraStore {
         toastMessage = "已清理 \(removed) 条历史记录"
     }
 
-    private func startPollingChartImportTask(
+    internal func startPollingChartImportTask(
         config: ChartBridgeConfig,
         taskId: String,
         trackKey: String,
@@ -1531,16 +1650,25 @@ extension NeonAuraStore {
                     trackArtist: taskRef?.artist ?? "",
                     poll: poll
                 )
+                let latestTask = self.chartHub.importTasks.first(where: { $0.taskId == taskId }) ?? taskRef
                 switch poll.status {
                 case .DONE:
+                    if let replaceTask = latestTask, replaceTask.isReplaceSource {
+                        await self.completeTrackSourceReplacement(
+                            config: config,
+                            task: replaceTask,
+                            initialItemId: poll.jellyfinItemId ?? replaceTask.jellyfinItemId
+                        )
+                        return
+                    }
                     let switched = await self.resolveCompletedImportAndAutoUpgrade(
                         taskId: taskId,
                         trackKey: trackKey,
                         title: effectiveTitle,
-                        artist: taskRef?.artist ?? "",
-                        album: taskRef?.album ?? "",
-                        coverUrl: taskRef?.coverUrl,
-                        preferredItemId: poll.jellyfinItemId ?? taskRef?.jellyfinItemId,
+                        artist: latestTask?.artist ?? "",
+                        album: latestTask?.album ?? "",
+                        coverUrl: latestTask?.coverUrl,
+                        preferredItemId: poll.jellyfinItemId ?? latestTask?.jellyfinItemId,
                         maxAttempts: 3
                     )
                     self.toastMessage = switched
@@ -1548,17 +1676,29 @@ extension NeonAuraStore {
                         : "《\(effectiveTitle)》补全入库完成，已解锁无损播放"
                     return
                 case .NEEDS_REVIEW:
+                    if let replaceTask = latestTask,
+                       replaceTask.isReplaceSource,
+                       replaceTask.effectiveReviewType == .DUPLICATE_CONFLICT
+                        || poll.reviewType == .DUPLICATE_CONFLICT
+                        || !(poll.existingLibraryPath?.trimmed.isEmpty ?? true) {
+                        self.autoResolveReplaceConflict(config: config, task: replaceTask)
+                        return
+                    }
                     let reviewHint = poll.reviewType == .DUPLICATE_CONFLICT
                         ? "《\(effectiveTitle)》存在曲库重名冲突，请前往「补全进度」确认"
                         : "《\(effectiveTitle)》需要审核曲目信息，请前往「补全进度」确认"
                     self.toastMessage = reviewHint
                     return
                 case .CANCELED:
-                    self.toastMessage = "《\(effectiveTitle)》补全任务已取消"
+                    self.toastMessage = latestTask?.isReplaceSource == true
+                        ? "《\(effectiveTitle)》换源任务已取消"
+                        : "《\(effectiveTitle)》补全任务已取消"
                     return
                 case .FAILED:
                     let reason = poll.errorMessage ?? poll.message ?? "未找到可用音源"
-                    self.toastMessage = "《\(effectiveTitle)》补全失败：\(reason)"
+                    self.toastMessage = latestTask?.isReplaceSource == true
+                        ? "《\(effectiveTitle)》换源失败：\(reason)"
+                        : "《\(effectiveTitle)》补全失败：\(reason)"
                     return
                 case .NONE:
                     if let msg = poll.message, !msg.trimmed.isEmpty {
@@ -1572,7 +1712,7 @@ extension NeonAuraStore {
         }
     }
 
-    private func applyPollResultToState(
+    internal func applyPollResultToState(
         taskId: String,
         trackKey: String,
         trackTitle: String,
@@ -1605,6 +1745,19 @@ extension NeonAuraStore {
             if let s = poll.suggestion { copy.reviewSuggestion = s }
             copy.updatedAtMs = now
             return copy
+        }
+        if trackSourceReplace.activeTaskId == taskId {
+            if poll.status != .NONE {
+                trackSourceReplace.activeStatus = poll.status
+            }
+            if let p = poll.progress {
+                trackSourceReplace.activeProgress = p
+            } else if poll.status == .DONE {
+                trackSourceReplace.activeProgress = 100
+            }
+            if let msg = (poll.errorMessage?.trimmed.nilIfEmpty ?? poll.message?.trimmed.nilIfEmpty) {
+                trackSourceReplace.activeMessage = msg
+            }
         }
         updateChartTrackInSelected(trackKey: trackKey, title: trackTitle, artist: trackArtist) { cur in
             var copy = cur

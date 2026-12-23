@@ -16,6 +16,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     @Published public internal(set) var discover = DiscoverUiState()
     @Published public internal(set) var music = MusicUiState()
     @Published public internal(set) var chartHub = ChartHubUiState()
+    @Published public internal(set) var trackSourceReplace = TrackSourceReplaceUiState()
     @Published public internal(set) var subscriptionHub = SubscriptionHubUiState()
     @Published public internal(set) var musicCache = MusicCacheUiState()
     @Published public internal(set) var audiobookDetail = AudiobookDetailState()
@@ -100,6 +101,9 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     internal var startupUpdateTask: Task<Void, Never>?
     internal var chartImportPollTasks: [String: Task<Void, Never>] = [:]
     internal var inFlightImportSubmitKeys: Set<String> = []
+    internal var replaceSourceSearchTask: Task<Void, Never>?
+    internal var autoResolvedReplaceTaskIds: Set<String> = []
+    internal var completedReplaceTaskIds: Set<String> = []
     internal var favoriteMutationSeq: Int = 0
     internal var lastForegroundSubSyncMs: Int64 = 0
     internal var hasHydratedOfflineCatalog = false
@@ -114,6 +118,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     private var lastHistorySecond: Int64 = -1
     private var lastSessionPersistSecond: Int64 = -1
     public var voiceEngine: VoiceEngine? { didSet { configureVoice() } }
+    public var trackSourcePreviewEngine: TrackSourcePreviewEngine? { didSet { configureTrackSourcePreview() } }
     public var notificationScheduler: NotificationScheduling?
     public var localURLResolver: ((String) -> URL?)?
     public var appMode: AppMode { settings.appMode }
@@ -1136,6 +1141,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         schedulePersistSession()
     }
     internal func loadMusicTrack(_ track: JellyfinTrack, startPositionOverrideMs: Int64? = nil) {
+        stopSourcePreviewIfActive()
         pendingRestoredLibraryTrackId = nil
         pendingRestoredPositionMs = 0
         music.currentLyrics = []
@@ -1193,9 +1199,17 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
             perform { try await self.database.saveHistory(history); if let id = video.jellyfinItemId { try? await self.jellyfin.reportPlaybackProgress(self.settings.jellyfinConfig, itemId: id, positionMs: position, paused: true) } }
         }
     }
-    public func togglePlayPause() { playerState.isPlaying ? pause() : resume() }
+    public func togglePlayPause() {
+        if playerState.isPlaying {
+            pause()
+        } else {
+            stopSourcePreviewIfActive()
+            resume()
+        }
+    }
     public func pause() { persistCurrentPlayback(); playerEngine.pause(); schedulePersistSession() }
     public func resume() {
+        stopSourcePreviewIfActive()
         if appMode == .MUSIC, let current = music.currentTrack,
            pendingRestoredLibraryTrackId == current.id || playerState.loadedStreamUrl == nil {
             let resumePos = pendingRestoredLibraryTrackId == current.id ? pendingRestoredPositionMs : current.playbackPositionMs

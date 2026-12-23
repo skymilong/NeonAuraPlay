@@ -69,7 +69,8 @@ public final class ChartBridgeClient: @unchecked Sendable {
         title: String,
         artist: String,
         album: String? = nil,
-        sourceRef: String? = nil
+        sourceRef: String? = nil,
+        force: Bool = false
     ) async throws -> ChartImportTaskResult {
         let base = try Self.normalizeBaseUrl(config.baseUrl)
         var payload: [String: Any] = ["title": title.trimmed]
@@ -82,6 +83,9 @@ public final class ChartBridgeClient: @unchecked Sendable {
         }
         if let cleanRef = sourceRef?.trimmed, !cleanRef.isEmpty {
             payload["sourceRef"] = cleanRef
+        }
+        if force {
+            payload["force"] = true
         }
         let data = try await executePostWithFallbacks(
             urls: [

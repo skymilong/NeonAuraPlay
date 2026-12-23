@@ -85,11 +85,14 @@ final class ChartBridgeAndV110Tests: XCTestCase {
     func testChartTrackMatchHelperAndQueueOperations() {
         let candidates = [
             JellyfinTrack(id: "preview1", title: "晴天", artist: "周杰伦", itemType: "ChartPreview"),
-            JellyfinTrack(id: "jf-real", title: "晴天 (Live版)", artist: "周杰伦", itemType: "Audio"),
+            JellyfinTrack(id: "jf-live", title: "晴天 (Live版)", artist: "周杰伦", itemType: "Audio"),
+            JellyfinTrack(id: "jf-studio", title: "晴天", artist: "周杰伦", itemType: "Audio"),
             JellyfinTrack(id: "jf-other", title: "晴天", artist: "别人", itemType: "Audio")
         ]
         let matched = ChartTrackMatchHelper.findBestJellyfinMatch(targetTitle: "晴天", targetArtist: "周杰伦", candidates: candidates)
-        XCTAssertEqual(matched?.id, "jf-real")
+        XCTAssertEqual(matched?.id, "jf-studio")
+        let matchedLive = ChartTrackMatchHelper.findBestJellyfinMatch(targetTitle: "晴天 (Live)", targetArtist: "周杰伦", candidates: candidates)
+        XCTAssertEqual(matchedLive?.id, "jf-live")
 
         let t1 = JellyfinTrack(id: "1", title: "A", artist: "X")
         let t2 = JellyfinTrack(id: "2", title: "B", artist: "X")

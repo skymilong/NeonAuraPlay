@@ -564,7 +564,7 @@ public struct AiConfig: Codable, Equatable, Sendable {
 
 public struct AppSettings: Codable, Equatable, Sendable {
     public static let defaultGitHubReleaseRepo = "skymilong/NeonAuraPlay"
-    public static let defaultAppVersion = "1.0.18"
+    public static let defaultAppVersion = "1.0.19"
     public var appMode: AppMode
     public var videoSubMode: VideoSubMode
     public var videoDefaultSpeed: Double
@@ -1078,6 +1078,9 @@ public struct ChartImportTaskItem: Codable, Equatable, Sendable, Identifiable {
     public var existingLibraryPath: String
     public var reviewMeta: ChartImportMetadata?
     public var reviewSuggestion: ChartImportSuggestion?
+    public var isReplaceSource: Bool
+    public var replaceTargetTrackId: String?
+    public var replaceTargetContainer: String?
     public var createdAtMs: Int64
     public var updatedAtMs: Int64
 
@@ -1127,6 +1130,9 @@ public struct ChartImportTaskItem: Codable, Equatable, Sendable, Identifiable {
         existingLibraryPath: String = "",
         reviewMeta: ChartImportMetadata? = nil,
         reviewSuggestion: ChartImportSuggestion? = nil,
+        isReplaceSource: Bool = false,
+        replaceTargetTrackId: String? = nil,
+        replaceTargetContainer: String? = nil,
         createdAtMs: Int64 = Date.nowMilliseconds,
         updatedAtMs: Int64 = Date.nowMilliseconds
     ) {
@@ -1148,12 +1154,15 @@ public struct ChartImportTaskItem: Codable, Equatable, Sendable, Identifiable {
         self.existingLibraryPath = existingLibraryPath
         self.reviewMeta = reviewMeta
         self.reviewSuggestion = reviewSuggestion
+        self.isReplaceSource = isReplaceSource
+        self.replaceTargetTrackId = replaceTargetTrackId
+        self.replaceTargetContainer = replaceTargetContainer
         self.createdAtMs = createdAtMs
         self.updatedAtMs = updatedAtMs
     }
 
     enum CodingKeys: String, CodingKey {
-        case taskId, trackKey, title, artist, album, coverUrl, sourceChartId, sourceChartName, sourceRef, status, progress, message, errorMessage, jellyfinItemId, reviewType, existingLibraryPath, reviewMeta, reviewSuggestion, createdAtMs, updatedAtMs
+        case taskId, trackKey, title, artist, album, coverUrl, sourceChartId, sourceChartName, sourceRef, status, progress, message, errorMessage, jellyfinItemId, reviewType, existingLibraryPath, reviewMeta, reviewSuggestion, isReplaceSource, replaceTargetTrackId, replaceTargetContainer, createdAtMs, updatedAtMs
     }
 
     public init(from decoder: Decoder) throws {
@@ -1176,8 +1185,81 @@ public struct ChartImportTaskItem: Codable, Equatable, Sendable, Identifiable {
         existingLibraryPath = try c.decodeIfPresent(String.self, forKey: .existingLibraryPath) ?? ""
         reviewMeta = try c.decodeIfPresent(ChartImportMetadata.self, forKey: .reviewMeta)
         reviewSuggestion = try c.decodeIfPresent(ChartImportSuggestion.self, forKey: .reviewSuggestion)
+        isReplaceSource = try c.decodeIfPresent(Bool.self, forKey: .isReplaceSource) ?? false
+        let rawTargetId = (try c.decodeIfPresent(String.self, forKey: .replaceTargetTrackId) ?? "").trimmed
+        replaceTargetTrackId = rawTargetId.isEmpty ? nil : rawTargetId
+        let rawContainer = (try c.decodeIfPresent(String.self, forKey: .replaceTargetContainer) ?? "").trimmed
+        replaceTargetContainer = rawContainer.isEmpty ? nil : rawContainer
         createdAtMs = try c.decodeIfPresent(Int64.self, forKey: .createdAtMs) ?? Date.nowMilliseconds
         updatedAtMs = try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? Date.nowMilliseconds
+    }
+}
+
+public struct TrackSourceReplaceUiState: Equatable, Sendable {
+    public var targetTrack: JellyfinTrack? = nil
+    public var query: String = ""
+    public var candidates: [MusicChartTrack] = []
+    public var isSearching: Bool = false
+    public var searchAttempted: Bool = false
+    public var searchError: String? = nil
+    public var searchUnsupported: Bool = false
+    public var isSubmitting: Bool = false
+    public var previewCandidateKey: String? = nil
+    public var isPreviewBuffering: Bool = false
+    public var isPreviewPlaying: Bool = false
+    public var activeTaskId: String? = nil
+    public var activeTargetTrackId: String? = nil
+    public var activeCandidateTitle: String = ""
+    public var activeStatus: ChartImportStatus = .NONE
+    public var activeProgress: Int? = nil
+    public var activeMessage: String = ""
+
+    public var isActiveTaskRunning: Bool {
+        !(activeTaskId?.trimmed.isEmpty ?? true)
+            && (activeStatus.isInFlight || activeStatus == .NEEDS_REVIEW)
+    }
+
+    public func isReplacingTrack(_ trackId: String?) -> Bool {
+        guard let clean = trackId?.trimmed, !clean.isEmpty else { return false }
+        return (isSubmitting || isActiveTaskRunning) && activeTargetTrackId?.trimmed == clean
+    }
+
+    public init(
+        targetTrack: JellyfinTrack? = nil,
+        query: String = "",
+        candidates: [MusicChartTrack] = [],
+        isSearching: Bool = false,
+        searchAttempted: Bool = false,
+        searchError: String? = nil,
+        searchUnsupported: Bool = false,
+        isSubmitting: Bool = false,
+        previewCandidateKey: String? = nil,
+        isPreviewBuffering: Bool = false,
+        isPreviewPlaying: Bool = false,
+        activeTaskId: String? = nil,
+        activeTargetTrackId: String? = nil,
+        activeCandidateTitle: String = "",
+        activeStatus: ChartImportStatus = .NONE,
+        activeProgress: Int? = nil,
+        activeMessage: String = ""
+    ) {
+        self.targetTrack = targetTrack
+        self.query = query
+        self.candidates = candidates
+        self.isSearching = isSearching
+        self.searchAttempted = searchAttempted
+        self.searchError = searchError
+        self.searchUnsupported = searchUnsupported
+        self.isSubmitting = isSubmitting
+        self.previewCandidateKey = previewCandidateKey
+        self.isPreviewBuffering = isPreviewBuffering
+        self.isPreviewPlaying = isPreviewPlaying
+        self.activeTaskId = activeTaskId
+        self.activeTargetTrackId = activeTargetTrackId
+        self.activeCandidateTitle = activeCandidateTitle
+        self.activeStatus = activeStatus
+        self.activeProgress = activeProgress
+        self.activeMessage = activeMessage
     }
 }
 
