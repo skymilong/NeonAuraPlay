@@ -1373,7 +1373,7 @@ class JellyfinApiClient {
                 "Recursive=true",
                 "SortBy=SortName",
                 "SortOrder=Ascending",
-                "Fields=PrimaryImageAspectRatio,Overview",
+                "Fields=PrimaryImageAspectRatio,Overview,ItemCounts,ChildCount,RecursiveItemCount",
                 "StartIndex=$safeStart",
                 "Limit=$limit"
             )
@@ -1417,7 +1417,7 @@ class JellyfinApiClient {
                 "Recursive=true",
                 "SortBy=SortName",
                 "SortOrder=Ascending",
-                "Fields=PrimaryImageAspectRatio,Overview",
+                "Fields=PrimaryImageAspectRatio,Overview,ItemCounts,ChildCount,RecursiveItemCount",
                 "StartIndex=$safeStart",
                 "Limit=$limit"
             )
@@ -1882,7 +1882,7 @@ class JellyfinApiClient {
         }
     }
 
-    private fun parseArtistArray(items: JSONArray, base: String, token: String): List<JellyfinArtist> {
+    internal fun parseArtistArray(items: JSONArray, base: String, token: String): List<JellyfinArtist> {
         val list = mutableListOf<JellyfinArtist>()
         for (i in 0 until items.length()) {
             val obj = items.optJSONObject(i) ?: continue
@@ -1890,8 +1890,15 @@ class JellyfinApiClient {
             val name = obj.optString("Name", "").trim()
             if (id.isBlank() || name.isBlank()) continue
             val hasImg = obj.optJSONObject("ImageTags")?.has("Primary") == true
-            val albumCount = obj.optInt("AlbumCount", 0)
-            val songCount = obj.optInt("SongCount", 0).takeIf { it > 0 } ?: obj.optInt("ChildCount", 0)
+            val itemCounts = obj.optJSONObject("ItemCounts")
+            val albumCount = obj.optInt("AlbumCount", 0).takeIf { it > 0 }
+                ?: itemCounts?.optInt("AlbumCount", 0)?.takeIf { it > 0 }
+                ?: 0
+            val songCount = obj.optInt("SongCount", 0).takeIf { it > 0 }
+                ?: itemCounts?.optInt("SongCount", 0)?.takeIf { it > 0 }
+                ?: obj.optInt("RecursiveItemCount", 0).takeIf { it > 0 }
+                ?: obj.optInt("ChildCount", 0).takeIf { it > 0 }
+                ?: 0
             list.add(
                 JellyfinArtist(
                     id = id,

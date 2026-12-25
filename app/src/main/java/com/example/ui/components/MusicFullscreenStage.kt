@@ -173,6 +173,7 @@ fun MusicFullscreenStage(
     onCloseReplaceSource: () -> Unit = {},
     onReplaceSourceQueryChange: (String) -> Unit = {},
     onSearchReplaceSources: (String) -> Unit = {},
+    onSelectReplaceSourceGroup: (String) -> Unit = {},
     onTogglePreviewReplaceCandidate: (MusicChartTrack) -> Unit = {},
     onConfirmReplaceSource: (JellyfinTrack, MusicChartTrack) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
@@ -1115,6 +1116,7 @@ fun MusicFullscreenStage(
                             palette = glassPalette,
                             onQueryChange = onReplaceSourceQueryChange,
                             onSearch = onSearchReplaceSources,
+                            onSelectSourceGroup = onSelectReplaceSourceGroup,
                             onTogglePreview = onTogglePreviewReplaceCandidate,
                             onConfirmReplace = onConfirmReplaceSource
                         )

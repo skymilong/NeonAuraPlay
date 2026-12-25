@@ -81,11 +81,12 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarDuration
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
@@ -213,6 +214,8 @@ import com.example.viewmodel.requestExternalTrackImport
 import com.example.viewmodel.retryChartImportTask
 import com.example.viewmodel.searchExternalMusicTracks
 import com.example.viewmodel.searchReplacementCandidates
+import com.example.viewmodel.selectExternalSearchSourceGroup
+import com.example.viewmodel.selectReplaceSourceGroup
 import com.example.viewmodel.submitTrackSourceReplacement
 import com.example.viewmodel.syncChartMatchedToJellyfinPlaylist
 import com.example.viewmodel.testAndSaveChartBridgeConfig
@@ -477,19 +480,11 @@ private fun NeonKtvAppContent(
     }
 
     val toastSeq by viewModel.toastSeq.collectAsStateWithLifecycle()
-    val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(toastMessage, toastSeq) {
         val msg = toastMessage ?: return@LaunchedEffect
-        try {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar(
-                message = msg,
-                duration = SnackbarDuration.Short
-            )
-        } finally {
-            if (viewModel.toastMessage.value == msg) {
-                viewModel.clearToast()
-            }
+        kotlinx.coroutines.delay(1_800L)
+        if (viewModel.toastMessage.value == msg && viewModel.toastSeq.value == toastSeq) {
+            viewModel.clearToast()
         }
     }
 
@@ -737,6 +732,7 @@ private fun NeonKtvAppContent(
                         onCloseReplaceSource = { viewModel.closeTrackSourceReplaceSheet() },
                         onReplaceSourceQueryChange = { viewModel.updateReplaceSourceQuery(it) },
                         onSearchReplaceSources = { viewModel.searchReplacementCandidates(it) },
+                        onSelectReplaceSourceGroup = { viewModel.selectReplaceSourceGroup(it) },
                         onTogglePreviewReplaceCandidate = { viewModel.togglePreviewReplacementCandidate(it) },
                         onConfirmReplaceSource = { target, candidate ->
                             viewModel.submitTrackSourceReplacement(target, candidate)
@@ -1558,25 +1554,43 @@ private fun NeonKtvAppContent(
                 }
             }
 
-            // Global Toast/Snackbar Host rendered above BOTH normal screens and fullscreen music/video stages
-            SnackbarHost(
-                hostState = snackbarHostState,
+            // Non-blocking top floating pill toast (never covers bottom nav, mini-player, or sheet buttons)
+            AnimatedVisibility(
+                visible = !toastMessage.isNullOrBlank(),
+                enter = fadeIn() + slideInVertically(initialOffsetY = { -it }),
+                exit = fadeOut() + slideOutVertically(targetOffsetY = { -it }),
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
                     .padding(
-                        start = 16.dp,
-                        end = 16.dp,
-                        bottom = if (isStageFullscreen) 18.dp else 82.dp
+                        top = if (!aiActionBanner.isNullOrBlank()) 56.dp else 10.dp,
+                        start = 20.dp,
+                        end = 20.dp
                     )
                     .testTag("global_snackbar_host")
-            ) { snackbarData ->
-                Snackbar(
-                    snackbarData = snackbarData,
-                    shape = RoundedCornerShape(14.dp),
-                    containerColor = if (isStageFullscreen) Color(0xEB222633) else ObsidianSurfaceElevated,
-                    contentColor = if (isStageFullscreen) Color(0xFFF6F7FB) else TextPrimary
-                )
+            ) {
+                val activeToastText = toastMessage.orEmpty()
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isStageFullscreen) Color(0xEB222633) else ObsidianSurfaceElevated.copy(alpha = 0.96f),
+                    shadowElevation = 8.dp,
+                    modifier = Modifier
+                        .border(
+                            width = 0.8.dp,
+                            color = if (isStageFullscreen) Color(0x33FFFFFF) else ObsidianBorder,
+                            shape = RoundedCornerShape(999.dp)
+                        )
+                        .clickable { viewModel.clearToast() }
+                ) {
+                    Text(
+                        text = activeToastText,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (isStageFullscreen) Color(0xFFF6F7FB) else TextPrimary,
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp)
+                    )
+                }
             }
 
             // Utility Dialogs (Subtitle & LAN QR only — AI is now a full-page workspace!)
@@ -1792,6 +1806,9 @@ private fun NeonKtvAppContent(
                     activeExternalImportCount = chartHubState.activeImportCount,
                     onSearchExternalTracks = { q ->
                         viewModel.searchExternalMusicTracks(rawQuery = q, force = true)
+                    },
+                    onSelectExternalSourceGroup = { groupKey ->
+                        viewModel.selectExternalSearchSourceGroup(groupKey)
                     },
                     onPlayExternalTrack = { extTrack ->
                         viewModel.playExternalSearchTrack(extTrack)

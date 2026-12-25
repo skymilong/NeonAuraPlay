@@ -28,6 +28,7 @@ import com.example.data.model.AppMode
 import com.example.data.model.AppSettings
 import com.example.data.model.AppTab
 import com.example.data.model.ChartHubUiState
+import com.example.data.model.ExternalSourceOption
 import com.example.data.model.HomeConnectionStatus
 import com.example.data.model.MusicCacheUiState
 import com.example.data.model.MusicChartTrack
@@ -225,6 +226,8 @@ data class MusicSearchUiState(
     val playlists: List<JellyfinPlaylist> = emptyList(),
     val error: String? = null,
     val externalTracks: List<MusicChartTrack> = emptyList(),
+    val externalAvailableSources: List<ExternalSourceOption> = emptyList(),
+    val selectedExternalSourceGroup: String = "all",
     val isSearchingExternal: Boolean = false,
     val externalSearchAttempted: Boolean = false,
     val externalSearchError: String? = null,
@@ -232,6 +235,13 @@ data class MusicSearchUiState(
 ) {
     val hasMoreTracks: Boolean
         get() = tracks.isNotEmpty() && tracks.size < tracksTotalCount
+
+    val filteredExternalTracks: List<MusicChartTrack>
+        get() {
+            val key = selectedExternalSourceGroup.trim().lowercase()
+            if (key.isEmpty() || key == "all") return externalTracks
+            return externalTracks.filter { it.resolvedSourceGroup == key }
+        }
 }
 
 data class AudiobookDetailState(
@@ -1800,12 +1810,17 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 val resolvedDaily = reconcileFavoriteFlags(dailyRes.getOrDefault(st.dailyPicks), favIds)
                 val resolvedRecent = reconcileFavoriteFlags(recentRes.getOrDefault(st.recentTracks), favIds)
                 val resolvedLatestAlbums = latestRes.getOrDefault(st.latestAlbums)
-                val resolvedArtists = artistsPage?.items ?: st.artists
-                val resolvedArtistsTotal = artistsPage?.totalCount ?: st.artistsTotalCount
                 val resolvedAlbums = albumsPage?.items ?: st.albums
                 val resolvedAlbumsTotal = albumsPage?.totalCount ?: st.albumsTotalCount
                 val resolvedTracks = reconcileFavoriteFlags(tracksPage?.items ?: st.tracks, favIds)
                 val resolvedTracksTotal = tracksPage?.totalCount ?: st.tracksTotalCount
+                val resolvedArtists = enrichArtistsWithKnownCounts(
+                    incoming = artistsPage?.items ?: st.artists,
+                    existing = st.artists,
+                    albums = resolvedAlbums,
+                    tracks = resolvedTracks + resolvedDaily + resolvedRecent + effectiveFavorites
+                )
+                val resolvedArtistsTotal = artistsPage?.totalCount ?: st.artistsTotalCount
                 val nowMs = System.currentTimeMillis()
 
                 _musicState.value = st.copy(
@@ -1853,9 +1868,6 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
                 persistCurrentMusicCatalogSnapshot(cfg)
-                if (userInitiatedRefresh) {
-                    showToast("已刷新并同步最新媒体库状态")
-                }
                 if (activeLibId != null) {
                     schedulePersistSession(immediate = false)
                 }
@@ -2115,10 +2127,19 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     val res = jellyfinClient.fetchArtistsPaged(cfg, parentId = _musicState.value.selectedLibraryId, startIndex = 0, limit = 120)
                     if (libraryLoadEpoch.get() != epochAtStart) return@launch
                     val page = res.getOrNull()
-                    _musicState.value = _musicState.value.copy(
+                    val stNow = _musicState.value
+                    val enrichedArtists = page?.items?.let { incoming ->
+                        enrichArtistsWithKnownCounts(
+                            incoming = incoming,
+                            existing = stNow.artists,
+                            albums = stNow.albums,
+                            tracks = stNow.tracks + stNow.favoriteTracks
+                        )
+                    } ?: stNow.artists
+                    _musicState.value = stNow.copy(
                         isLoading = false,
-                        artists = page?.items ?: _musicState.value.artists,
-                        artistsTotalCount = page?.totalCount ?: _musicState.value.artistsTotalCount
+                        artists = enrichedArtists,
+                        artistsTotalCount = page?.totalCount ?: stNow.artistsTotalCount
                     )
                 }
             }
@@ -2234,15 +2255,116 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                 }
+                val updatedArtist = (latest.selectedArtist ?: artist).let { curArt ->
+                    val realSongCount = maxOf(curArt.songCount, resolvedTotal, resolvedTracks.size)
+                    val realAlbumCount = maxOf(curArt.albumCount, resolvedAlbums.size)
+                    if (realSongCount != curArt.songCount || realAlbumCount != curArt.albumCount) {
+                        curArt.copy(songCount = realSongCount, albumCount = realAlbumCount)
+                    } else {
+                        curArt
+                    }
+                }
+                val updatedArtistList = if (latest.artists.any { it.id == updatedArtist.id }) {
+                    latest.artists.map { item ->
+                        if (item.id == updatedArtist.id) {
+                            item.copy(
+                                songCount = maxOf(item.songCount, updatedArtist.songCount),
+                                albumCount = maxOf(item.albumCount, updatedArtist.albumCount)
+                            )
+                        } else {
+                            item
+                        }
+                    }
+                } else {
+                    latest.artists
+                }
                 _musicState.value = latest.copy(
                     isLoadingCollection = false,
+                    selectedArtist = updatedArtist,
+                    artists = updatedArtistList,
                     collectionTracks = if (tracksPage != null) resolvedTracks else latest.collectionTracks,
                     collectionTracksTotalCount = if (tracksPage != null) resolvedTotal else latest.collectionTracksTotalCount,
                     selectedArtistAlbums = resolvedAlbums,
                     error = tracksRes.exceptionOrNull()?.message
                 )
+                val searchCur = _musicSearchState.value
+                if (searchCur.artists.any { it.id == updatedArtist.id }) {
+                    _musicSearchState.value = searchCur.copy(
+                        artists = searchCur.artists.map { item ->
+                            if (item.id == updatedArtist.id) {
+                                item.copy(
+                                    songCount = maxOf(item.songCount, updatedArtist.songCount),
+                                    albumCount = maxOf(item.albumCount, updatedArtist.albumCount)
+                                )
+                            } else {
+                                item
+                            }
+                        }
+                    )
+                }
             }
         }
+    }
+
+    /**
+     * Backfills artist `songCount` / `albumCount` when Jellyfin `/Artists` omits counts
+     * (common on Jellyfin 10.9–10.11 when `ParentId` is passed), using any previously
+     * verified counts plus counts derived from loaded library albums and tracks.
+     */
+    private fun enrichArtistsWithKnownCounts(
+        incoming: List<JellyfinArtist>,
+        existing: List<JellyfinArtist>,
+        albums: List<JellyfinAlbum>,
+        tracks: List<JellyfinTrack>
+    ): List<JellyfinArtist> {
+        if (incoming.isEmpty()) return incoming
+        val existingById = existing.associateBy { it.id }
+        val albumsByArtistKey = HashMap<String, MutableList<JellyfinAlbum>>()
+        albums.forEach { album ->
+            splitArtistTokensForCounting(album.artist).forEach { token ->
+                albumsByArtistKey.getOrPut(token) { mutableListOf() }.add(album)
+            }
+        }
+        val tracksByArtistKey = HashMap<String, MutableSet<String>>()
+        tracks.forEach { track ->
+            splitArtistTokensForCounting(track.artist).forEach { token ->
+                tracksByArtistKey.getOrPut(token) { HashSet() }.add(track.id)
+            }
+        }
+        return incoming.map { artist ->
+            val prev = existingById[artist.id]
+            val key = artist.name.trim().lowercase()
+            val matchedAlbums = if (key.isNotEmpty()) albumsByArtistKey[key].orEmpty() else emptyList()
+            val albumCountFromAlbums = matchedAlbums.size
+            val songCountFromAlbums = matchedAlbums.sumOf { it.songCount.coerceAtLeast(0) }
+            val songCountFromTracks = if (key.isNotEmpty()) tracksByArtistKey[key]?.size ?: 0 else 0
+
+            val resolvedAlbumCount = maxOf(
+                artist.albumCount,
+                prev?.albumCount ?: 0,
+                albumCountFromAlbums
+            )
+            val resolvedSongCount = maxOf(
+                artist.songCount,
+                prev?.songCount ?: 0,
+                songCountFromAlbums,
+                songCountFromTracks
+            )
+            if (resolvedAlbumCount != artist.albumCount || resolvedSongCount != artist.songCount) {
+                artist.copy(albumCount = resolvedAlbumCount, songCount = resolvedSongCount)
+            } else {
+                artist
+            }
+        }
+    }
+
+    private fun splitArtistTokensForCounting(raw: String): List<String> {
+        val clean = raw.trim()
+        if (clean.isEmpty() || clean == "未知歌手" || clean == "未知艺术家") return emptyList()
+        val parts = clean.split(Regex("""\s*(?:/|、|&|,|;|feat\.|ft\.)\s*""", RegexOption.IGNORE_CASE))
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+        return if (parts.isEmpty()) listOf(clean.lowercase()) else parts
     }
 
     /**
@@ -2931,7 +3053,12 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                         return@fold
                     }
                     val existingIds = latest.artists.mapTo(HashSet()) { it.id }
-                    val fresh = page.items.filterNot { it.id in existingIds }
+                    val fresh = enrichArtistsWithKnownCounts(
+                        incoming = page.items.filterNot { it.id in existingIds },
+                        existing = latest.artists,
+                        albums = latest.albums,
+                        tracks = latest.tracks + latest.favoriteTracks
+                    )
                     val merged = latest.artists + fresh
                     val effectiveTotal = if (fresh.isEmpty()) merged.size else page.totalCount.coerceAtLeast(merged.size)
                     _musicState.value = latest.copy(
@@ -3145,7 +3272,6 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         settingsStore.updateLocalFavoritesJson(updated)
                     }
-                    showToast(if (confirmed) "已加入「我喜欢的音乐」并同步至 Jellyfin" else "已取消喜欢并同步至 Jellyfin")
                 },
                 onFailure = { err ->
                     // Keep the durable local favorite & pending sync flag so it survives app restarts
@@ -3382,7 +3508,6 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 sleepTimerPresetMinutes = 0
             )
             KtvDiagnosticsLog.info(DiagCategory.PLAYER, "已关闭定时停止播放")
-            showToast("已关闭定时停止")
             return
         }
         val totalSec = safeMin * 60
@@ -3391,7 +3516,6 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             sleepTimerPresetMinutes = safeMin
         )
         KtvDiagnosticsLog.info(DiagCategory.PLAYER, "已开启定时停止：${safeMin} 分钟后自动暂停")
-        showToast("将在 $safeMin 分钟后自动停止播放")
         musicSleepTimerJob = viewModelScope.launch {
             var remaining = totalSec
             while (remaining > 0) {
@@ -3413,8 +3537,6 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         val applied = playerController.setPlaybackSpeed(speed)
         _musicState.value = _musicState.value.copy(playbackSpeed = applied)
         schedulePersistSession(immediate = false)
-        val label = if (applied == applied.toInt().toFloat()) "${applied.toInt()}.0x" else "${applied}x"
-        showToast("播放倍速已切换为 $label")
     }
 
     fun saveMusicPlaybackSchedule(schedule: MusicPlaybackSchedule) {
@@ -3605,9 +3727,15 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     res.fold(
                         onSuccess = { page ->
-                            _musicState.value = _musicState.value.copy(
+                            val stNow = _musicState.value
+                            _musicState.value = stNow.copy(
                                 isLoading = false,
-                                artists = page.items,
+                                artists = enrichArtistsWithKnownCounts(
+                                    incoming = page.items,
+                                    existing = stNow.artists,
+                                    albums = stNow.albums,
+                                    tracks = stNow.tracks + stNow.favoriteTracks
+                                ),
                                 artistsTotalCount = page.totalCount
                             )
                         },
@@ -3770,6 +3898,8 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             isLoadingMoreTracks = false,
             error = null,
             externalTracks = emptyList(),
+            externalAvailableSources = emptyList(),
+            selectedExternalSourceGroup = "all",
             isSearchingExternal = false,
             externalSearchAttempted = false,
             externalSearchError = null,
@@ -3830,6 +3960,13 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 val resolvedTracks = reconcileFavoriteFlags(tracksPage?.items ?: emptyList(), favIds)
+                val resolvedSearchAlbums = albumsPage?.items ?: emptyList()
+                val enrichedSearchArtists = enrichArtistsWithKnownCounts(
+                    incoming = artistsPage?.items ?: emptyList(),
+                    existing = _musicState.value.artists,
+                    albums = resolvedSearchAlbums + _musicState.value.albums,
+                    tracks = resolvedTracks + _musicState.value.tracks
+                )
                 _musicSearchState.value = _musicSearchState.value.copy(
                     query = clean,
                     phase = MusicSearchPhase.RESULTS,
@@ -3837,9 +3974,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     isLoadingMoreTracks = false,
                     tracks = resolvedTracks,
                     tracksTotalCount = tracksPage?.totalCount ?: 0,
-                    artists = artistsPage?.items ?: emptyList(),
+                    artists = enrichedSearchArtists,
                     artistsTotalCount = artistsPage?.totalCount ?: 0,
-                    albums = albumsPage?.items ?: emptyList(),
+                    albums = resolvedSearchAlbums,
                     albumsTotalCount = albumsPage?.totalCount ?: 0,
                     playlists = matchedPlaylists,
                     error = tracksRes.exceptionOrNull()?.message
@@ -4568,7 +4705,6 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         _musicState.value = _musicState.value.copy(playMode = next)
         playerController.setRepeatOne(next == MusicPlayMode.LOOP_ONE)
         schedulePersistSession(immediate = false)
-        showToast("播放模式：${next.label}")
     }
 
     private fun startPlayingMusicTrackAt(

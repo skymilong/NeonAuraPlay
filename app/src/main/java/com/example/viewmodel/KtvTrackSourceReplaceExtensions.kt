@@ -49,6 +49,8 @@ fun KtvViewModel.openTrackSourceReplaceSheet(track: JellyfinTrack) {
         targetTrack = track,
         query = defaultQuery,
         candidates = emptyList(),
+        availableSources = emptyList(),
+        selectedSourceGroup = "all",
         isSearching = false,
         searchAttempted = false,
         searchError = null,
@@ -79,6 +81,46 @@ fun KtvViewModel.updateReplaceSourceQuery(query: String) {
     _trackSourceReplaceState.value = _trackSourceReplaceState.value.copy(query = query)
 }
 
+fun KtvViewModel.selectReplaceSourceGroup(sourceGroup: String) {
+    val normalized = sourceGroup.trim().lowercase().ifEmpty { "all" }
+    val cur = _trackSourceReplaceState.value
+    if (cur.selectedSourceGroup == normalized) return
+    _trackSourceReplaceState.value = cur.copy(selectedSourceGroup = normalized)
+
+    if (normalized == "all") return
+    val cleanQuery = cur.query.trim()
+    val cfg = settings.value.chartBridgeConfig
+    if (cleanQuery.isEmpty() || !cfg.isConfigured) return
+    val reportedCount = cur.availableSources
+        .firstOrNull { it.key.equals(normalized, ignoreCase = true) }
+        ?.count ?: 0
+    val localCount = cur.candidates.count { it.resolvedSourceGroup == normalized }
+    if (localCount > 0 && (reportedCount <= 0 || localCount >= reportedCount)) return
+
+    viewModelScope.launch {
+        val resp = chartBridgeClient.searchExternalTracks(
+            config = cfg,
+            query = cleanQuery,
+            limit = 50,
+            sourceFilter = normalized
+        ).getOrNull() ?: return@launch
+        val latest = _trackSourceReplaceState.value
+        if (latest.query.trim() != cleanQuery) return@launch
+        if (resp.tracks.isEmpty()) return@launch
+        val existingKeys = latest.candidates.mapTo(HashSet()) {
+            "${it.sourceRef.orEmpty()}|${it.resolvedSourceGroup}|${it.title}|${it.artist}"
+        }
+        val fresh = resp.tracks.filter { track ->
+            existingKeys.add("${track.sourceRef.orEmpty()}|${track.resolvedSourceGroup}|${track.title}|${track.artist}")
+        }
+        if (fresh.isNotEmpty()) {
+            _trackSourceReplaceState.value = latest.copy(
+                candidates = latest.candidates + fresh
+            )
+        }
+    }
+}
+
 fun KtvViewModel.searchReplacementCandidates(rawQuery: String = _trackSourceReplaceState.value.query) {
     val cleanQuery = rawQuery.trim()
     if (cleanQuery.isEmpty()) return
@@ -91,6 +133,7 @@ fun KtvViewModel.searchReplacementCandidates(rawQuery: String = _trackSourceRepl
     stopSourcePreviewIfActive()
     _trackSourceReplaceState.value = _trackSourceReplaceState.value.copy(
         query = cleanQuery,
+        selectedSourceGroup = "all",
         isSearching = true,
         searchAttempted = true,
         searchError = null,
@@ -100,12 +143,14 @@ fun KtvViewModel.searchReplacementCandidates(rawQuery: String = _trackSourceRepl
         chartBridgeClient.searchExternalTracks(
             config = cfg,
             query = cleanQuery,
-            limit = 25
+            limit = 50
         ).fold(
-            onSuccess = { results ->
+            onSuccess = { response ->
                 if (_trackSourceReplaceState.value.query.trim() != cleanQuery) return@fold
                 _trackSourceReplaceState.value = _trackSourceReplaceState.value.copy(
-                    candidates = results,
+                    candidates = response.tracks,
+                    availableSources = response.availableSources,
+                    selectedSourceGroup = "all",
                     isSearching = false,
                     searchAttempted = true,
                     searchError = null,
@@ -117,6 +162,8 @@ fun KtvViewModel.searchReplacementCandidates(rawQuery: String = _trackSourceRepl
                 if (err is ExternalSearchEndpointUnavailableException) {
                     _trackSourceReplaceState.value = _trackSourceReplaceState.value.copy(
                         candidates = emptyList(),
+                        availableSources = emptyList(),
+                        selectedSourceGroup = "all",
                         isSearching = false,
                         searchAttempted = true,
                         searchError = null,
@@ -261,7 +308,6 @@ fun KtvViewModel.submitTrackSourceReplacement(
                             showToast("《${targetTrack.title}》换源失败：$reason")
                         }
                         result.taskId.isNotBlank() && result.status.isInFlight -> {
-                            showToast("已提交《${targetTrack.title}》换源，完成后将自动替换并续播")
                             startPollingChartImportTask(
                                 config = cfg,
                                 taskId = result.taskId,
@@ -269,9 +315,7 @@ fun KtvViewModel.submitTrackSourceReplacement(
                                 trackTitle = taskItem.title
                             )
                         }
-                        else -> {
-                            showToast(result.message.ifBlank { "已提交《${targetTrack.title}》换源任务" })
-                        }
+                        else -> Unit
                     }
                 },
                 onFailure = { err ->

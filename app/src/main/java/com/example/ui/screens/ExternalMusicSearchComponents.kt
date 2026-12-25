@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.model.ChartImportStatus
 import com.example.data.model.MediaFileParser
 import com.example.data.model.MusicChartTrack
+import com.example.ui.components.ExternalSourceBadgeStrip
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldReady
 import com.example.ui.theme.KtvTheme
@@ -405,20 +406,14 @@ internal fun ExternalSearchTrackRow(
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(5.dp),
-                    color = ElectricCyan.copy(alpha = 0.14f)
-                ) {
-                    Text(
-                        text = sourceBadgeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ElectricCyan,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                    )
-                }
+                ExternalSourceBadgeStrip(
+                    sourceName = sourceBadgeText,
+                    sourceGroup = track.resolvedSourceGroup,
+                    quality = track.displayQualityTag,
+                    showSubsonicQuotaHint = true
+                )
                 Surface(
                     shape = RoundedCornerShape(5.dp),
                     color = statusTint.copy(alpha = 0.14f)

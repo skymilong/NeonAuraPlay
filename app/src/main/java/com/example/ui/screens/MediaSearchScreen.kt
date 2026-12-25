@@ -98,6 +98,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.local.LocalVideoEntity
 import com.example.data.model.AppMode
+import com.example.data.model.ExternalSourceOption
 import com.example.data.model.JellyfinAlbum
 import com.example.data.model.JellyfinArtist
 import com.example.data.model.JellyfinPlaylist
@@ -108,6 +109,7 @@ import com.example.data.model.MusicChartTrack
 import com.example.data.model.MusicSearchSuggestion
 import com.example.data.model.RemoteMediaItem
 import com.example.data.model.VideoSubMode
+import com.example.ui.components.ExternalSourceFilterBar
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldReady
 import com.example.ui.theme.KtvTheme
@@ -184,6 +186,7 @@ fun MediaSearchScreen(
     externalBridgeServiceName: String = "",
     activeExternalImportCount: Int = 0,
     onSearchExternalTracks: (String) -> Unit = {},
+    onSelectExternalSourceGroup: (String) -> Unit = {},
     onPlayExternalTrack: (MusicChartTrack) -> Unit = {},
     onRequestExternalTrackImport: (MusicChartTrack) -> Unit = {},
     onOpenImportTasks: () -> Unit = {},
@@ -580,6 +583,16 @@ fun MediaSearchScreen(
                 } else {
                     musicSearchState.externalTracks
                 }
+                val filteredExternalTracks = if (cleanQuery.isEmpty() || !isExternalSearchEnabled) {
+                    emptyList()
+                } else {
+                    musicSearchState.filteredExternalTracks
+                }
+                val externalAvailableSources = if (cleanQuery.isEmpty() || !isExternalSearchEnabled) {
+                    emptyList()
+                } else {
+                    musicSearchState.externalAvailableSources
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -663,7 +676,10 @@ fun MediaSearchScreen(
                     error = musicSearchState.error,
                     isExternalSearchEnabled = isExternalSearchEnabled,
                     externalServiceName = externalBridgeServiceName,
-                    externalTracks = externalTracks,
+                    externalTracks = filteredExternalTracks,
+                    totalExternalTrackCount = externalTracks.size,
+                    externalAvailableSources = externalAvailableSources,
+                    selectedExternalSourceGroup = musicSearchState.selectedExternalSourceGroup,
                     isSearchingExternal = musicSearchState.isSearchingExternal,
                     externalSearchAttempted = musicSearchState.externalSearchAttempted,
                     externalSearchError = musicSearchState.externalSearchError,
@@ -672,6 +688,7 @@ fun MediaSearchScreen(
                     onSelectCategory = { musicCategory = it },
                     onLoadMoreTracks = onLoadMoreMusicSearchTracks,
                     onSearchExternalTracks = { onSearchExternalTracks(cleanQuery) },
+                    onSelectExternalSourceGroup = onSelectExternalSourceGroup,
                     onPlayExternalTrack = { extTrack ->
                         onPlayExternalTrack(extTrack)
                     },
@@ -908,6 +925,9 @@ private fun MusicSearchResultsBody(
     isExternalSearchEnabled: Boolean,
     externalServiceName: String,
     externalTracks: List<MusicChartTrack>,
+    totalExternalTrackCount: Int,
+    externalAvailableSources: List<ExternalSourceOption>,
+    selectedExternalSourceGroup: String,
     isSearchingExternal: Boolean,
     externalSearchAttempted: Boolean,
     externalSearchError: String?,
@@ -916,6 +936,7 @@ private fun MusicSearchResultsBody(
     onSelectCategory: (MusicSearchCategory) -> Unit,
     onLoadMoreTracks: () -> Unit,
     onSearchExternalTracks: () -> Unit,
+    onSelectExternalSourceGroup: (String) -> Unit,
     onPlayExternalTrack: (MusicChartTrack) -> Unit,
     onRequestExternalTrackImport: (MusicChartTrack) -> Unit,
     onOpenImportTasks: () -> Unit,
@@ -935,7 +956,7 @@ private fun MusicSearchResultsBody(
         MusicSearchCategory.ARTISTS -> artists.size
         MusicSearchCategory.ALBUMS -> albums.size
         MusicSearchCategory.PLAYLISTS -> playlists.size
-        MusicSearchCategory.EXTERNAL -> externalTracks.size
+        MusicSearchCategory.EXTERNAL -> totalExternalTrackCount
     }
     val supportsExternalFallbackHere = isExternalSearchEnabled && (
         category == MusicSearchCategory.ALL ||
@@ -1110,7 +1131,7 @@ private fun MusicSearchResultsBody(
                     items(displayArtists, key = { "ar_${it.id}" }) { artist ->
                         SearchSquareCard(
                             title = artist.name,
-                            subtitle = "${artist.albumCount} 专辑 · ${artist.songCount} 曲",
+                            subtitle = formatSearchArtistSubtitle(artist, compact = true),
                             imageUrl = artist.imageUrl,
                             placeholderIcon = Icons.Default.Person,
                             accent = ElectricCyan,
@@ -1173,15 +1194,25 @@ private fun MusicSearchResultsBody(
                     item(key = "grid_hdr_ext", span = { GridItemSpan(maxLineSpan) }) {
                         ExternalSearchSectionHeader(
                             serviceName = externalServiceName,
-                            resultCount = externalTracks.size,
+                            resultCount = totalExternalTrackCount,
                             activeImportCount = activeExternalImportCount,
                             isSearching = isSearchingExternal,
                             onRefreshExternal = onSearchExternalTracks,
                             onOpenImportTasks = onOpenImportTasks
                         )
                     }
+                    if (externalAvailableSources.size > 1 && !isSearchingExternal) {
+                        item(key = "grid_ext_source_tabs", span = { GridItemSpan(maxLineSpan) }) {
+                            ExternalSourceFilterBar(
+                                sources = externalAvailableSources,
+                                selectedKey = selectedExternalSourceGroup,
+                                onSelectSource = onSelectExternalSourceGroup,
+                                testTagPrefix = "search_external_source_tab"
+                            )
+                        }
+                    }
                     when {
-                        isSearchingExternal && externalTracks.isEmpty() -> {
+                        isSearchingExternal && totalExternalTrackCount == 0 -> {
                             item(key = "grid_ext_loading", span = { GridItemSpan(maxLineSpan) }) {
                                 ExternalSearchLoadingCard(
                                     query = query,
@@ -1192,13 +1223,23 @@ private fun MusicSearchResultsBody(
                         externalTracks.isNotEmpty() -> {
                             items(
                                 items = externalTracks,
-                                key = { "grid_ext_${it.uniqueKey}_${it.sourceRef.orEmpty()}" },
+                                key = { "grid_ext_${it.uniqueKey}_${it.sourceRef.orEmpty()}_${it.resolvedSourceGroup}" },
                                 span = { GridItemSpan(maxLineSpan) }
                             ) { extTrack ->
                                 ExternalSearchTrackRow(
                                     track = extTrack,
                                     onPlay = { onPlayExternalTrack(extTrack) },
                                     onRequestImport = { onRequestExternalTrackImport(extTrack) }
+                                )
+                            }
+                        }
+                        totalExternalTrackCount > 0 -> {
+                            item(key = "grid_ext_tab_empty", span = { GridItemSpan(maxLineSpan) }) {
+                                Text(
+                                    text = "当前音源下暂无匹配结果，可切换上方其他音源查看",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextMuted,
+                                    modifier = Modifier.padding(vertical = 18.dp, horizontal = 8.dp)
                                 )
                             }
                         }
@@ -1321,11 +1362,11 @@ private fun MusicSearchResultsBody(
                 items(displayArtists, key = { "ar_${it.id}" }) { artist ->
                     SearchListRow(
                         title = artist.name,
-                        subtitle = "${artist.albumCount} 张专辑 · ${artist.songCount} 首歌曲",
+                        subtitle = formatSearchArtistSubtitle(artist, compact = false),
                         imageUrl = artist.imageUrl,
                         placeholderIcon = Icons.Default.Person,
                         accent = ElectricCyan,
-                        badge = "歌手",
+                        badge = if (artist.songCount > 0) "${artist.songCount} 首" else "歌手",
                         onClick = { onOpenArtist(artist) }
                     )
                 }
@@ -1386,15 +1427,25 @@ private fun MusicSearchResultsBody(
                 item(key = "list_hdr_ext") {
                     ExternalSearchSectionHeader(
                         serviceName = externalServiceName,
-                        resultCount = externalTracks.size,
+                        resultCount = totalExternalTrackCount,
                         activeImportCount = activeExternalImportCount,
                         isSearching = isSearchingExternal,
                         onRefreshExternal = onSearchExternalTracks,
                         onOpenImportTasks = onOpenImportTasks
                     )
                 }
+                if (externalAvailableSources.size > 1 && !isSearchingExternal) {
+                    item(key = "list_ext_source_tabs") {
+                        ExternalSourceFilterBar(
+                            sources = externalAvailableSources,
+                            selectedKey = selectedExternalSourceGroup,
+                            onSelectSource = onSelectExternalSourceGroup,
+                            testTagPrefix = "search_external_source_tab"
+                        )
+                    }
+                }
                 when {
-                    isSearchingExternal && externalTracks.isEmpty() -> {
+                    isSearchingExternal && totalExternalTrackCount == 0 -> {
                         item(key = "list_ext_loading") {
                             ExternalSearchLoadingCard(
                                 query = query,
@@ -1405,12 +1456,22 @@ private fun MusicSearchResultsBody(
                     externalTracks.isNotEmpty() -> {
                         items(
                             items = externalTracks,
-                            key = { "list_ext_${it.uniqueKey}_${it.sourceRef.orEmpty()}" }
+                            key = { "list_ext_${it.uniqueKey}_${it.sourceRef.orEmpty()}_${it.resolvedSourceGroup}" }
                         ) { extTrack ->
                             ExternalSearchTrackRow(
                                 track = extTrack,
                                 onPlay = { onPlayExternalTrack(extTrack) },
                                 onRequestImport = { onRequestExternalTrackImport(extTrack) }
+                            )
+                        }
+                    }
+                    totalExternalTrackCount > 0 -> {
+                        item(key = "list_ext_tab_empty") {
+                            Text(
+                                text = "当前音源下暂无匹配结果，可切换上方其他音源查看",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                                modifier = Modifier.padding(vertical = 18.dp, horizontal = 8.dp)
                             )
                         }
                     }
@@ -1837,4 +1898,16 @@ private fun SearchListRow(
             }
         }
     }
+}
+
+private fun formatSearchArtistSubtitle(artist: JellyfinArtist, compact: Boolean): String {
+    val parts = buildList {
+        if (artist.albumCount > 0) {
+            add(if (compact) "${artist.albumCount} 专辑" else "${artist.albumCount} 张专辑")
+        }
+        if (artist.songCount > 0) {
+            add(if (compact) "${artist.songCount} 曲" else "${artist.songCount} 首歌曲")
+        }
+    }
+    return parts.joinToString(" · ").ifBlank { "歌手主页" }
 }

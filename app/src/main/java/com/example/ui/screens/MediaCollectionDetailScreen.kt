@@ -396,7 +396,11 @@ internal fun MediaCollectionDetailView(
     val collectionKey = musicState.activeCollectionKey
         ?: "${selectedArtist?.id.orEmpty()}|${selectedAlbum?.id.orEmpty()}|${selectedPlaylist?.id.orEmpty()}"
     val activeTracks = musicState.collectionTracks
-    val totalTrackCount = maxOf(activeTracks.size, musicState.collectionTracksTotalCount)
+    val totalTrackCount = maxOf(
+        activeTracks.size,
+        musicState.collectionTracksTotalCount,
+        if (isArtistDetail) (selectedArtist?.songCount ?: 0) else 0
+    )
 
     val filteredTracks = remember(activeTracks, musicState.drillDownSearchQuery, isPlaylistDetail) {
         val q = musicState.drillDownSearchQuery.trim()

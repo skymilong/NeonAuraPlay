@@ -68,6 +68,7 @@ fun TrackSourceReplaceSheetBody(
     palette: MusicOverlayPalette,
     onQueryChange: (String) -> Unit,
     onSearch: (String) -> Unit,
+    onSelectSourceGroup: (String) -> Unit = {},
     onTogglePreview: (MusicChartTrack) -> Unit,
     onConfirmReplace: (JellyfinTrack, MusicChartTrack) -> Unit
 ) {
@@ -270,7 +271,19 @@ fun TrackSourceReplaceSheetBody(
             }
         }
 
+        // 3.5 Multi-source filter chips (with OpenSubsonic daily 20-track quota notice)
+        if (replaceState.availableSources.size > 1 && !replaceState.isSearching) {
+            ExternalSourceFilterBar(
+                sources = replaceState.availableSources,
+                selectedKey = replaceState.selectedSourceGroup,
+                onSelectSource = onSelectSourceGroup,
+                frostedPalette = palette,
+                testTagPrefix = "replace_source_tab"
+            )
+        }
+
         // 4. Candidate list / status states
+        val visibleCandidates = replaceState.filteredCandidates
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -357,7 +370,7 @@ fun TrackSourceReplaceSheetBody(
                     }
                 }
 
-                replaceState.candidates.isEmpty() -> {
+                visibleCandidates.isEmpty() -> {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -366,10 +379,13 @@ fun TrackSourceReplaceSheetBody(
                         verticalArrangement = Arrangement.Center
                     ) {
                         Text(
-                            text = if (replaceState.searchAttempted) {
-                                "未找到候选音源，可尝试精简关键词后重新搜索"
-                            } else {
-                                "输入关键词搜索可替换的外部音源"
+                            text = when {
+                                replaceState.candidates.isNotEmpty() ->
+                                    "当前音源下暂无候选结果，可切换上方其他音源查看"
+                                replaceState.searchAttempted ->
+                                    "未找到候选音源，可尝试精简关键词后重新搜索"
+                                else ->
+                                    "输入关键词搜索可替换的外部音源"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = palette.textMuted
@@ -384,8 +400,8 @@ fun TrackSourceReplaceSheetBody(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         itemsIndexed(
-                            items = replaceState.candidates,
-                            key = { idx, item -> "${idx}_${item.uniqueKey}" }
+                            items = visibleCandidates,
+                            key = { idx, item -> "${idx}_${item.uniqueKey}_${item.sourceRef.orEmpty()}_${item.resolvedSourceGroup}" }
                         ) { idx, candidate ->
                             val isPreviewActive = replaceState.previewCandidateKey == candidate.uniqueKey
                             val isPreviewBuffering = isPreviewActive && replaceState.isPreviewBuffering
@@ -447,42 +463,32 @@ fun TrackSourceReplaceSheetBody(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        if (candidate.source.isNotBlank()) {
-                                            Text(
-                                                text = candidate.source,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = palette.accent,
-                                                maxLines = 1,
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(5.dp))
-                                                    .background(palette.accent.copy(alpha = 0.14f))
-                                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                                            )
-                                        }
-                                        val durationText = if (candidate.durationMs > 0L) {
-                                            MediaFileParser.formatDurationMs(candidate.durationMs)
-                                        } else {
-                                            null
-                                        }
-                                        val subMeta = listOfNotNull(
-                                            candidate.artist.trim().takeIf { it.isNotEmpty() },
-                                            candidate.album.trim().takeIf { it.isNotEmpty() },
-                                            durationText
-                                        ).joinToString(" · ")
-                                        if (subMeta.isNotEmpty()) {
-                                            Text(
-                                                text = subMeta,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = palette.textSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                        }
+                                    if (candidate.source.isNotBlank() || candidate.displayQualityTag != null) {
+                                        ExternalSourceBadgeStrip(
+                                            sourceName = candidate.source.ifBlank { "外部源" },
+                                            sourceGroup = candidate.resolvedSourceGroup,
+                                            quality = candidate.displayQualityTag,
+                                            showSubsonicQuotaHint = true
+                                        )
+                                    }
+                                    val durationText = if (candidate.durationMs > 0L) {
+                                        MediaFileParser.formatDurationMs(candidate.durationMs)
+                                    } else {
+                                        null
+                                    }
+                                    val subMeta = listOfNotNull(
+                                        candidate.artist.trim().takeIf { it.isNotEmpty() },
+                                        candidate.album.trim().takeIf { it.isNotEmpty() },
+                                        durationText
+                                    ).joinToString(" · ")
+                                    if (subMeta.isNotEmpty()) {
+                                        Text(
+                                            text = subMeta,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
 

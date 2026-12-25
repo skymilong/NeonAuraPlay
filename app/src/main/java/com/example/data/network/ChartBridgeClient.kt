@@ -8,6 +8,8 @@ import com.example.data.model.ChartImportStatus
 import com.example.data.model.ChartImportSuggestion
 import com.example.data.model.ChartImportTaskResult
 import com.example.data.model.ChartPreviewTrack
+import com.example.data.model.ExternalSearchResponse
+import com.example.data.model.ExternalSourceOption
 import com.example.data.model.MusicChartDetail
 import com.example.data.model.MusicChartSummary
 import com.example.data.model.MusicChartTrack
@@ -301,23 +303,31 @@ class ChartBridgeClient {
 
     /**
      * Queries external music sources via the user-configured music-bridge service.
-     * Supports `/api/v1/search?q=...`, `/api/v1/charts/search?q=...`, and `/search?q=...`.
+     * Supports `/api/v1/search?q=...`, `/api/v1/charts/search?q=...`, and `/search?q=...`,
+     * optional `?source=` filtering, and structured `availableSources` + per-track `sourceGroup`/`quality`.
      */
     suspend fun searchExternalTracks(
         config: ChartBridgeConfig,
         query: String,
-        limit: Int = 25
-    ): Result<List<MusicChartTrack>> = withContext(Dispatchers.IO) {
+        limit: Int = 50,
+        sourceFilter: String? = null
+    ): Result<ExternalSearchResponse> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanQuery = query.trim()
-            if (cleanQuery.isEmpty()) return@runCatching emptyList()
+            if (cleanQuery.isEmpty()) return@runCatching ExternalSearchResponse()
             val base = normalizeBaseUrl(config.baseUrl)
             val encodedQuery = URLEncoder.encode(cleanQuery, "UTF-8").replace("+", "%20")
-            val safeLimit = limit.coerceIn(1, 50)
+            val safeLimit = limit.coerceIn(1, 100)
+            val cleanSource = sourceFilter?.trim()?.lowercase()?.takeIf { it.isNotEmpty() && it != "all" }
+            val sourceSuffix = if (cleanSource != null) {
+                "&source=${URLEncoder.encode(cleanSource, "UTF-8").replace("+", "%20")}"
+            } else {
+                ""
+            }
             val candidates = listOf(
-                "$base/api/v1/search?q=$encodedQuery&limit=$safeLimit",
-                "$base/api/v1/charts/search?q=$encodedQuery&limit=$safeLimit",
-                "$base/search?q=$encodedQuery&limit=$safeLimit"
+                "$base/api/v1/search?q=$encodedQuery&limit=$safeLimit$sourceSuffix",
+                "$base/api/v1/charts/search?q=$encodedQuery&limit=$safeLimit$sourceSuffix",
+                "$base/search?q=$encodedQuery&limit=$safeLimit$sourceSuffix"
             ).distinct()
 
             var lastCode = 0
@@ -334,7 +344,7 @@ class ChartBridgeClient {
                     if (resp.isSuccessful) {
                         val isJsonBody = trimmedBody.startsWith("{") || trimmedBody.startsWith("[")
                         if (isJsonBody) {
-                            return@runCatching parseExternalSearchJson(trimmedBody, base)
+                            return@runCatching parseExternalSearchResponseJson(trimmedBody, base)
                         }
                         // Non-JSON 200 response (e.g. SPA index.html catch-all) means search route is not implemented
                         lastCode = 404
@@ -677,15 +687,64 @@ class ChartBridgeClient {
             if (explicit.isNotEmpty() && !explicit.equals("null", ignoreCase = true)) return explicit
             val code = source?.trim().orEmpty()
             return when (code.lowercase()) {
+                "subsonic", "opensubsonic" -> "OpenSubsonic无损"
+                "hicn" -> "HiCN无损"
+                "musicapi" -> "聚合音源"
+                "cloud", "baidupan", "baidu" -> "百度网盘"
+                "bilibili", "bili" -> "B站"
+                "youtube", "yt", "ytmusic" -> "YouTube"
                 "netease", "wy", "ncm" -> "网易云音乐"
                 "qq", "qqmusic", "tx" -> "QQ音乐"
                 "migu", "mg" -> "咪咕音乐"
                 "kuwo", "kw" -> "酷我音乐"
                 "kugou", "kg" -> "酷狗音乐"
+                "qianqian" -> "千千音乐"
                 "apple", "applemusic" -> "Apple Music"
                 "spotify" -> "Spotify"
                 else -> code
             }
+        }
+
+        fun resolveSourceGroup(
+            rawGroup: String?,
+            rawSource: String?,
+            rawSourceRef: String? = null
+        ): String {
+            val explicit = rawGroup?.trim()?.lowercase().orEmpty()
+            if (explicit.isNotEmpty() && explicit != "null") return explicit
+            val ref = rawSourceRef?.trim()?.lowercase().orEmpty()
+            if (ref.startsWith("sub:")) return "subsonic"
+            if (ref.startsWith("hicn:")) return "hicn"
+            val src = rawSource?.trim()?.lowercase().orEmpty()
+            return when (src) {
+                "subsonic", "opensubsonic" -> "subsonic"
+                "hicn" -> "hicn"
+                "cloud", "baidupan", "baidu" -> "cloud"
+                "bilibili", "bili" -> "bilibili"
+                "youtube", "yt", "ytmusic" -> "youtube"
+                "musicapi", "migu", "mg", "netease", "wy", "ncm", "qq", "qqmusic", "tx",
+                "kuwo", "kw", "kugou", "kg", "qianqian" -> "musicapi"
+                else -> when {
+                    src.contains("subsonic") -> "subsonic"
+                    src.contains("hicn") -> "hicn"
+                    src.contains("网盘") || src.contains("baidu") -> "cloud"
+                    src.contains("b站") || src.contains("bilibili") -> "bilibili"
+                    src.contains("youtube") -> "youtube"
+                    src.isNotEmpty() -> "musicapi"
+                    else -> ""
+                }
+            }
+        }
+
+        fun sourceGroupDefaultLabel(groupKey: String): String = when (groupKey.trim().lowercase()) {
+            "all" -> "全部"
+            "subsonic" -> "OpenSubsonic无损"
+            "hicn" -> "HiCN无损"
+            "musicapi" -> "聚合音源"
+            "cloud" -> "百度网盘"
+            "bilibili" -> "B站"
+            "youtube" -> "YouTube"
+            else -> resolveSourceDisplayName(null, groupKey).ifBlank { groupKey }
         }
 
         fun formatUpdatedAt(raw: String?): String {
@@ -839,10 +898,26 @@ class ChartBridgeClient {
                 }
                 else -> 0L
             }.coerceAtLeast(0L)
+            val rawSourceCode = obj.optString("source").ifBlank { obj.optString("platform") }.trim()
             val trackSource = resolveSourceDisplayName(
                 sourceName = obj.optString("sourceName").ifBlank { obj.optString("source_name") },
-                source = obj.optString("source").ifBlank { obj.optString("platform") }
+                source = rawSourceCode
             ).ifBlank { defaultSource }
+            val rawSourceRef = obj.optString("sourceRef")
+                .ifBlank { obj.optString("source_ref") }
+                .trim()
+                .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+            val resolvedGroup = resolveSourceGroup(
+                rawGroup = obj.optString("sourceGroup").ifBlank { obj.optString("source_group") },
+                rawSource = rawSourceCode.ifBlank { trackSource },
+                rawSourceRef = rawSourceRef
+            )
+            val rawQuality = obj.optString("quality")
+                .ifBlank { obj.optString("qualityLabel") }
+                .ifBlank { obj.optString("quality_label") }
+                .trim()
+                .takeUnless { it.equals("null", ignoreCase = true) }
+                .orEmpty()
 
             return MusicChartTrack(
                 rank = obj.optInt("rank", index + 1).coerceAtLeast(1),
@@ -857,40 +932,108 @@ class ChartBridgeClient {
                 jellyfinItemId = rawJfId,
                 streamUrl = rawStream,
                 importStatus = effectiveStatus,
-                sourceRef = obj.optString("sourceRef")
-                    .ifBlank { obj.optString("source_ref") }
-                    .trim()
-                    .takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) },
-                source = trackSource
+                sourceRef = rawSourceRef,
+                source = trackSource,
+                sourceGroup = resolvedGroup,
+                quality = rawQuality
             )
         }
 
-        fun parseExternalSearchJson(body: String, baseUrl: String): List<MusicChartTrack> {
+        fun parseExternalSearchResponseJson(body: String, baseUrl: String): ExternalSearchResponse {
             val trimmed = body.trim()
-            if (trimmed.isEmpty()) return emptyList()
-            val array: JSONArray = if (trimmed.startsWith("[")) {
+            if (trimmed.isEmpty()) return ExternalSearchResponse()
+            val rootObj: JSONObject? = if (trimmed.startsWith("[")) null else JSONObject(trimmed)
+            val dataObj = rootObj?.optJSONObject("data")
+            val array: JSONArray = if (rootObj == null) {
                 JSONArray(trimmed)
             } else {
-                val root = JSONObject(trimmed)
-                val dataObj = root.optJSONObject("data")
-                root.optJSONArray("tracks")
-                    ?: root.optJSONArray("results")
-                    ?: root.optJSONArray("items")
-                    ?: root.optJSONArray("songs")
+                rootObj.optJSONArray("tracks")
+                    ?: rootObj.optJSONArray("results")
+                    ?: rootObj.optJSONArray("items")
+                    ?: rootObj.optJSONArray("songs")
                     ?: dataObj?.optJSONArray("tracks")
                     ?: dataObj?.optJSONArray("results")
                     ?: dataObj?.optJSONArray("items")
                     ?: dataObj?.optJSONArray("songs")
-                    ?: root.optJSONArray("data")
+                    ?: rootObj.optJSONArray("data")
                     ?: JSONArray()
             }
-            return buildList {
+            val tracks = buildList {
                 for (i in 0 until array.length()) {
                     val obj = array.optJSONObject(i) ?: continue
                     parseChartTrackObject(obj = obj, index = i, baseUrl = baseUrl)?.let { add(it) }
                 }
             }
+
+            val rawSourcesArr = rootObj?.optJSONArray("availableSources")
+                ?: rootObj?.optJSONArray("available_sources")
+                ?: dataObj?.optJSONArray("availableSources")
+                ?: dataObj?.optJSONArray("available_sources")
+
+            val parsedSources = if (rawSourcesArr != null && rawSourcesArr.length() > 0) {
+                buildList {
+                    val seenKeys = LinkedHashSet<String>()
+                    for (i in 0 until rawSourcesArr.length()) {
+                        val sObj = rawSourcesArr.optJSONObject(i) ?: continue
+                        val key = sObj.optString("key")
+                            .ifBlank { sObj.optString("id") }
+                            .trim()
+                            .lowercase()
+                        if (key.isEmpty() || !seenKeys.add(key)) continue
+                        val label = sObj.optString("label")
+                            .ifBlank { sObj.optString("name") }
+                            .trim()
+                            .ifEmpty { sourceGroupDefaultLabel(key) }
+                        val count = when {
+                            sObj.has("count") && !sObj.isNull("count") -> sObj.optInt("count", 0).coerceAtLeast(0)
+                            key == "all" -> tracks.size
+                            else -> tracks.count { it.resolvedSourceGroup == key }
+                        }
+                        add(ExternalSourceOption(key = key, label = label, count = count))
+                    }
+                    if (none { it.key == "all" } && isNotEmpty()) {
+                        add(0, ExternalSourceOption(key = "all", label = "全部", count = tracks.size))
+                    }
+                }
+            } else {
+                deriveAvailableSourcesFromTracks(tracks)
+            }
+
+            return ExternalSearchResponse(
+                tracks = tracks,
+                availableSources = parsedSources
+            )
         }
+
+        fun deriveAvailableSourcesFromTracks(tracks: List<MusicChartTrack>): List<ExternalSourceOption> {
+            if (tracks.isEmpty()) return emptyList()
+            val preferredOrder = listOf("subsonic", "hicn", "musicapi", "cloud", "bilibili", "youtube")
+            val groupedCounts = linkedMapOf<String, Int>()
+            tracks.forEach { t ->
+                val g = t.resolvedSourceGroup
+                if (g.isNotEmpty()) {
+                    groupedCounts[g] = (groupedCounts[g] ?: 0) + 1
+                }
+            }
+            if (groupedCounts.isEmpty()) return emptyList()
+            val orderedKeys = preferredOrder.filter { it in groupedCounts } +
+                groupedCounts.keys.filterNot { it in preferredOrder }
+            return buildList {
+                add(ExternalSourceOption(key = "all", label = "全部", count = tracks.size))
+                orderedKeys.forEach { key ->
+                    add(
+                        ExternalSourceOption(
+                            key = key,
+                            label = sourceGroupDefaultLabel(key),
+                            count = groupedCounts[key] ?: 0
+                        )
+                    )
+                }
+            }
+        }
+
+        fun parseExternalSearchJson(body: String, baseUrl: String): List<MusicChartTrack> =
+            parseExternalSearchResponseJson(body, baseUrl).tracks
 
         /**
          * Splits a raw user search query into `(title, artist)` when explicit separators

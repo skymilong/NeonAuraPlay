@@ -266,6 +266,17 @@ data class ChartImportSuggestion(
         get() = title.isNotBlank() || artist.isNotBlank() || album.isNotBlank() || reason.isNotBlank()
 }
 
+data class ExternalSourceOption(
+    val key: String,
+    val label: String,
+    val count: Int? = null
+)
+
+data class ExternalSearchResponse(
+    val tracks: List<MusicChartTrack> = emptyList(),
+    val availableSources: List<ExternalSourceOption> = emptyList()
+)
+
 data class MusicChartTrack(
     val rank: Int,
     val title: String,
@@ -278,6 +289,8 @@ data class MusicChartTrack(
     val importStatus: ChartImportStatus = ChartImportStatus.NONE,
     val sourceRef: String? = null,
     val source: String = "",
+    val sourceGroup: String = "",
+    val quality: String = "",
     val importProgress: Int? = null,
     val importTaskId: String? = null,
     val importMessage: String? = null
@@ -287,6 +300,31 @@ data class MusicChartTrack(
 
     val canPreviewStream: Boolean
         get() = !streamUrl.isNullOrBlank()
+
+    val resolvedSourceGroup: String
+        get() {
+            val explicit = sourceGroup.trim().lowercase()
+            if (explicit.isNotEmpty()) return explicit
+            val ref = sourceRef?.trim()?.lowercase().orEmpty()
+            if (ref.startsWith("sub:")) return "subsonic"
+            if (ref.startsWith("hicn:")) return "hicn"
+            val src = source.trim().lowercase()
+            return when {
+                src.contains("subsonic") -> "subsonic"
+                src.contains("hicn") -> "hicn"
+                src.contains("网盘") || src == "cloud" || src.contains("baidu") -> "cloud"
+                src.contains("b站") || src.contains("bilibili") || src == "bili" -> "bilibili"
+                src.contains("youtube") || src == "yt" -> "youtube"
+                src.isNotEmpty() -> "musicapi"
+                else -> ""
+            }
+        }
+
+    val isSubsonicSource: Boolean
+        get() = resolvedSourceGroup == "subsonic"
+
+    val displayQualityTag: String?
+        get() = quality.trim().takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
 
     val uniqueKey: String
         get() = "${rank}_${title.trim()}_${artist.trim()}"
@@ -388,6 +426,8 @@ data class TrackSourceReplaceUiState(
     val targetTrack: JellyfinTrack? = null,
     val query: String = "",
     val candidates: List<MusicChartTrack> = emptyList(),
+    val availableSources: List<ExternalSourceOption> = emptyList(),
+    val selectedSourceGroup: String = "all",
     val isSearching: Boolean = false,
     val searchAttempted: Boolean = false,
     val searchError: String? = null,
@@ -403,6 +443,13 @@ data class TrackSourceReplaceUiState(
     val activeProgress: Int? = null,
     val activeMessage: String = ""
 ) {
+    val filteredCandidates: List<MusicChartTrack>
+        get() {
+            val key = selectedSourceGroup.trim().lowercase()
+            if (key.isEmpty() || key == "all") return candidates
+            return candidates.filter { it.resolvedSourceGroup == key }
+        }
+
     val isActiveTaskRunning: Boolean
         get() = !activeTaskId.isNullOrBlank() &&
             (activeStatus.isInFlight || activeStatus == ChartImportStatus.NEEDS_REVIEW)

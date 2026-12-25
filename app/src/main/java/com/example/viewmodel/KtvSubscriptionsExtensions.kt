@@ -212,13 +212,6 @@ fun KtvViewModel.toggleAlbumSubscription(album: JellyfinAlbum) {
                     togglingAlbumIds = cur.togglingAlbumIds - albumId,
                     error = null
                 )
-                showToast(
-                    if (nextSubscribed) {
-                        "已订阅《${album.name}》，有更新时打开 App 将提醒"
-                    } else {
-                        "已取消订阅《${album.name}》"
-                    }
-                )
                 // Re-sync updates so newly subscribed album's recent episodes appear immediately
                 refreshSubscriptionUpdates(silent = true)
             },
@@ -300,7 +293,6 @@ fun KtvViewModel.markAllSubscriptionUpdatesRead() {
                     isSyncingAck = false,
                     error = null
                 )
-                showToast("已清空订阅未读提醒")
             },
             onFailure = { err ->
                 _subscriptionHubState.value = prev.copy(isSyncingAck = false)

@@ -945,9 +945,6 @@ fun KtvViewModel.playChartTrack(chartTrack: MusicChartTrack) {
             contextList = finalQueue,
             resumeIfAvailable = false
         )
-        if (resolvedTarget.isChartPreview) {
-            showToast("正在尝试代理试听《${chartTrack.title}》· 点「补全」可入库无损版")
-        }
         return
     }
 
@@ -1019,19 +1016,11 @@ fun KtvViewModel.playAllChartTracks(onlyMatched: Boolean = _chartHubState.value.
         )
         return
     }
-    val losslessCount = playableQueue.count { !it.isChartPreview }
-    val previewCount = playableQueue.size - losslessCount
     playJellyfinTrack(
         track = playableQueue.first(),
         contextList = playableQueue,
         resumeIfAvailable = false
     )
-    val summary = when {
-        previewCount == 0 -> "已开始无损连播 ${losslessCount} 首榜单曲目"
-        losslessCount == 0 -> "已开始试听连播 ${previewCount} 首榜单曲目"
-        else -> "已开始播放 ${playableQueue.size} 首（无损 $losslessCount + 试听 $previewCount）"
-    }
-    showToast(summary)
 }
 
 fun KtvViewModel.playCompletedImportTask(task: ChartImportTaskItem) {
@@ -1057,7 +1046,6 @@ fun KtvViewModel.playCompletedImportTask(task: ChartImportTaskItem) {
                 taskId = task.taskId
             )
             playTrackFromSearch(track = track, resumeIfAvailable = false)
-            showToast("正在无损播放《${task.title}》")
         } else {
             showToast("未在 Jellyfin 曲库检索到《${task.title}》，媒体库可能仍在扫描中，请稍后重试")
         }
@@ -1180,12 +1168,9 @@ fun KtvViewModel.retryChartImportTask(task: ChartImportTaskItem) {
                             )
                         }
                         poll.status.isInFlight -> {
-                            showToast("已重新发起《${task.title}》补全任务")
                             startPollingChartImportTask(cfg, task.taskId, task.trackKey, task.title)
                         }
-                        else -> {
-                            showToast("《${task.title}》状态已更新：${poll.message ?: poll.status.label}")
-                        }
+                        else -> Unit
                     }
                 },
                 onFailure = { err ->
@@ -1284,16 +1269,13 @@ fun KtvViewModel.approveChartImportTask(
                             )
                         }
                         poll.status.isInFlight -> {
-                            showToast("已确认《$effectiveTitle》元数据，正在归档扫描...")
                             startPollingChartImportTask(cfg, task.taskId, task.trackKey, effectiveTitle)
                         }
                         poll.status == ChartImportStatus.NEEDS_REVIEW -> {
                             val detail = poll.errorMessage ?: poll.message ?: "请检查元数据或重名冲突"
                             showToast("《$effectiveTitle》仍需处理：$detail")
                         }
-                        else -> {
-                            showToast("《$effectiveTitle》状态已更新：${poll.message ?: poll.status.label}")
-                        }
+                        else -> Unit
                     }
                 },
                 onFailure = { err ->
@@ -1355,7 +1337,6 @@ fun KtvViewModel.resolveChartImportConflict(
                             trackArtist = task.artist,
                             poll = poll.copy(status = ChartImportStatus.CANCELED)
                         )
-                        showToast("已放弃《${task.title}》的冲突导入")
                         return@fold
                     }
                     if (cleanAction == "keep") {
@@ -1394,17 +1375,9 @@ fun KtvViewModel.resolveChartImportConflict(
                             showToast(if (switched) "$baseMsg，已切换无损音源" else baseMsg)
                         }
                         poll.status.isInFlight -> {
-                            val msg = if (cleanAction == "replace") {
-                                "已确认替换旧歌，正在归档扫描..."
-                            } else {
-                                "已确认保留两首，正在归档扫描..."
-                            }
-                            showToast(msg)
                             startPollingChartImportTask(cfg, task.taskId, task.trackKey, effectiveTitle)
                         }
-                        else -> {
-                            showToast("《$effectiveTitle》状态已更新：${poll.message ?: poll.status.label}")
-                        }
+                        else -> Unit
                     }
                 },
                 onFailure = { err ->
@@ -1436,7 +1409,6 @@ fun KtvViewModel.cancelChartImportTask(task: ChartImportTaskItem) {
                 message = "已取消"
             )
         )
-        showToast("已取消《${task.title}》补全任务")
         return
     }
     setImportTaskBusy(task.taskId, true)
@@ -1452,7 +1424,6 @@ fun KtvViewModel.cancelChartImportTask(task: ChartImportTaskItem) {
                         trackArtist = task.artist,
                         poll = poll.copy(status = ChartImportStatus.CANCELED)
                     )
-                    showToast("已取消《${task.title}》补全任务")
                 },
                 onFailure = { err ->
                     showToast("取消任务失败：${err.message ?: "请稍后重试"}")
@@ -1615,19 +1586,18 @@ private fun KtvViewModel.submitChartImportInternal(
                         false
                     }
 
-                    val toastText = when {
+                    val toastText: String? = when {
                         autoSwitched ->
                             "《$title》已在曲库中，已自动切换为无损音源"
-                        isImmediatelyDone ->
-                            "《$title》已在曲库中，现在可直接无损播放"
                         result.status == ChartImportStatus.NEEDS_REVIEW ->
                             result.message.ifBlank { "《$title》需人工审核确认（已记录到补全进度）" }
                         result.status == ChartImportStatus.FAILED ->
                             "《$title》补全失败：${result.errorMessage.ifBlank { result.message }}"
-                        else ->
-                            result.message.ifBlank { "已提交《$title》补全任务，入库完成后若正在试听将自动切无损" }
+                        else -> null // Button pill immediately switches to 排队中 / 下载中 / 已入库
                     }
-                    showToast(toastText)
+                    if (!toastText.isNullOrBlank()) {
+                        showToast(toastText)
+                    }
 
                     if (result.taskId.isNotBlank() && result.status.isInFlight) {
                         startPollingChartImportTask(
@@ -1726,9 +1696,6 @@ fun KtvViewModel.refreshAllChartImportTasks(silentIfEmpty: Boolean = false) {
             }
         }
         _chartHubState.value = _chartHubState.value.copy(isRefreshingImportTasks = false)
-        if (!silentIfEmpty) {
-            showToast("已刷新 $updatedCount 个补全任务的最新进度")
-        }
     }
 }
 
@@ -1736,13 +1703,9 @@ fun KtvViewModel.clearFinishedChartImportTasks() {
     val cur = _chartHubState.value.importTasks
     val remaining = cur.filter { it.status.isInFlight }
     val removed = cur.size - remaining.size
-    if (removed <= 0) {
-        showToast("暂无可清理的已完成或异常记录")
-        return
-    }
+    if (removed <= 0) return
     _chartHubState.value = _chartHubState.value.copy(importTasks = remaining)
     persistChartImportTasks(remaining)
-    showToast("已清理 $removed 条历史记录")
 }
 
 internal fun KtvViewModel.startPollingChartImportTask(
@@ -1949,6 +1912,46 @@ private fun KtvViewModel.updateChartTrackInSelected(
     }
 }
 
+fun KtvViewModel.selectExternalSearchSourceGroup(sourceGroup: String) {
+    val normalized = sourceGroup.trim().lowercase().ifEmpty { "all" }
+    val cur = _musicSearchState.value
+    if (cur.selectedExternalSourceGroup == normalized) return
+    _musicSearchState.value = cur.copy(selectedExternalSourceGroup = normalized)
+
+    if (normalized == "all") return
+    val cleanQuery = cur.query.trim()
+    val cfg = settings.value.chartBridgeConfig
+    if (cleanQuery.isEmpty() || !cfg.isConfigured) return
+    val reportedCount = cur.externalAvailableSources
+        .firstOrNull { it.key.equals(normalized, ignoreCase = true) }
+        ?.count ?: 0
+    val localCount = cur.externalTracks.count { it.resolvedSourceGroup == normalized }
+    if (localCount > 0 && (reportedCount <= 0 || localCount >= reportedCount)) return
+
+    viewModelScope.launch {
+        val resp = chartBridgeClient.searchExternalTracks(
+            config = cfg,
+            query = cleanQuery,
+            limit = 50,
+            sourceFilter = normalized
+        ).getOrNull() ?: return@launch
+        val latest = _musicSearchState.value
+        if (latest.query.trim() != cleanQuery) return@launch
+        if (resp.tracks.isEmpty()) return@launch
+        val existingKeys = latest.externalTracks.mapTo(HashSet()) {
+            "${it.sourceRef.orEmpty()}|${it.resolvedSourceGroup}|${it.title}|${it.artist}"
+        }
+        val fresh = resp.tracks.filter { track ->
+            existingKeys.add("${track.sourceRef.orEmpty()}|${track.resolvedSourceGroup}|${track.title}|${track.artist}")
+        }
+        if (fresh.isNotEmpty()) {
+            _musicSearchState.value = latest.copy(
+                externalTracks = latest.externalTracks + fresh
+            )
+        }
+    }
+}
+
 /**
  * Searches external music sources through the optional user-configured music-bridge service.
  * Strictly gated behind `chartBridgeConfig.isConfigured` to keep open-source mode pure Jellyfin.
@@ -1978,12 +1981,13 @@ fun KtvViewModel.searchExternalMusicTracks(
         chartBridgeClient.searchExternalTracks(
             config = cfg,
             query = cleanQuery,
-            limit = 25
+            limit = 50
         ).fold(
-            onSuccess = { rawTracks ->
+            onSuccess = { response ->
                 val latest = _musicSearchState.value
                 if (latest.query.trim() != cleanQuery) return@fold
 
+                val rawTracks = response.tracks
                 val tasksByKey = _chartHubState.value.importTasks.associateBy {
                     MediaFileParser.normalizeSongKey(it.title, it.artist)
                 }
@@ -2035,8 +2039,19 @@ fun KtvViewModel.searchExternalMusicTracks(
                     )
                 }
 
+                val currentSelection = latest.selectedExternalSourceGroup.trim().lowercase().ifEmpty { "all" }
+                val validSelection = if (currentSelection == "all" ||
+                    response.availableSources.any { it.key.equals(currentSelection, ignoreCase = true) }
+                ) {
+                    currentSelection
+                } else {
+                    "all"
+                }
+
                 _musicSearchState.value = latest.copy(
                     externalTracks = hydrated,
+                    externalAvailableSources = response.availableSources,
+                    selectedExternalSourceGroup = validSelection,
                     isSearchingExternal = false,
                     externalSearchAttempted = true,
                     externalSearchError = null,
@@ -2049,6 +2064,8 @@ fun KtvViewModel.searchExternalMusicTracks(
                 if (err is ExternalSearchEndpointUnavailableException) {
                     _musicSearchState.value = latest.copy(
                         externalTracks = emptyList(),
+                        externalAvailableSources = emptyList(),
+                        selectedExternalSourceGroup = "all",
                         isSearchingExternal = false,
                         externalSearchAttempted = true,
                         externalSearchError = null,
@@ -2080,9 +2097,6 @@ fun KtvViewModel.playExternalSearchTrack(chartTrack: MusicChartTrack) {
             track = resolvedTarget,
             resumeIfAvailable = false
         )
-        if (resolvedTarget.isChartPreview) {
-            showToast("正在试听外部音源《${chartTrack.title}》· 点「补全」可入库无损版")
-        }
         return
     }
 

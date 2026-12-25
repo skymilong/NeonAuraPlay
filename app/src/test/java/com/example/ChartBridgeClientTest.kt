@@ -783,4 +783,115 @@ class ChartBridgeClientTest {
         assertFalse(finishedState.isActiveTaskRunning)
         assertFalse(finishedState.isReplacingTrack("jf-old-1"))
     }
+
+    @Test
+    fun parseExternalSearchResponseJson_parsesAvailableSourcesSourceGroupAndQuality() {
+        val json = """
+            {
+              "availableSources": [
+                {"key": "all", "label": "全部"},
+                {"key": "subsonic", "label": "OpenSubsonic无损", "count": 10},
+                {"key": "hicn", "label": "HiCN无损", "count": 10},
+                {"key": "musicapi", "label": "聚合音源", "count": 10},
+                {"key": "cloud", "label": "百度网盘", "count": 5},
+                {"key": "bilibili", "label": "B站", "count": 8},
+                {"key": "youtube", "label": "YouTube", "count": 5}
+              ],
+              "tracks": [
+                {
+                  "rank": 1,
+                  "title": "易燃易爆炸",
+                  "artist": "陈粒",
+                  "album": "如也",
+                  "source": "subsonic",
+                  "sourceName": "OpenSubsonic无损",
+                  "sourceGroup": "subsonic",
+                  "quality": "FLAC",
+                  "sourceRef": "sub:abc123",
+                  "streamUrl": "/api/v1/charts/stream?ref=sub:abc123"
+                },
+                {
+                  "rank": 2,
+                  "title": "易燃易爆炸",
+                  "artist": "陈粒",
+                  "album": "如也",
+                  "source": "hicn",
+                  "sourceName": "HiCN无损",
+                  "sourceGroup": "hicn",
+                  "quality": "FLAC",
+                  "sourceRef": "hicn:netease:409650368"
+                },
+                {
+                  "rank": 3,
+                  "title": "易燃易爆炸 (Live)",
+                  "artist": "陈粒",
+                  "source": "migu",
+                  "sourceName": "咪咕音乐",
+                  "sourceGroup": "musicapi",
+                  "quality": "HQ",
+                  "sourceRef": "gma:migu:999"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val resp = ChartBridgeClient.parseExternalSearchResponseJson(json, "http://10.0.0.2:5290")
+        assertEquals(7, resp.availableSources.size)
+        assertEquals("all", resp.availableSources[0].key)
+        assertEquals(3, resp.availableSources[0].count)
+        assertEquals("subsonic", resp.availableSources[1].key)
+        assertEquals(10, resp.availableSources[1].count)
+        assertEquals("OpenSubsonic无损", resp.availableSources[1].label)
+
+        assertEquals(3, resp.tracks.size)
+        val subTrack = resp.tracks[0]
+        assertEquals("OpenSubsonic无损", subTrack.source)
+        assertEquals("subsonic", subTrack.resolvedSourceGroup)
+        assertEquals("FLAC", subTrack.displayQualityTag)
+        assertTrue(subTrack.isSubsonicSource)
+        assertEquals("sub:abc123", subTrack.sourceRef)
+
+        val hicnTrack = resp.tracks[1]
+        assertEquals("HiCN无损", hicnTrack.source)
+        assertEquals("hicn", hicnTrack.resolvedSourceGroup)
+        assertEquals("hicn:netease:409650368", hicnTrack.sourceRef)
+
+        // Filtering on TrackSourceReplaceUiState & MusicSearchUiState
+        val replaceState = com.example.data.model.TrackSourceReplaceUiState(
+            candidates = resp.tracks,
+            availableSources = resp.availableSources,
+            selectedSourceGroup = "hicn"
+        )
+        assertEquals(1, replaceState.filteredCandidates.size)
+        assertEquals("hicn:netease:409650368", replaceState.filteredCandidates.first().sourceRef)
+
+        val searchState = com.example.viewmodel.MusicSearchUiState(
+            externalTracks = resp.tracks,
+            externalAvailableSources = resp.availableSources,
+            selectedExternalSourceGroup = "musicapi"
+        )
+        assertEquals(1, searchState.filteredExternalTracks.size)
+        assertEquals("咪咕音乐", searchState.filteredExternalTracks.first().source)
+    }
+
+    @Test
+    fun jellyfinParseArtistArray_parsesSongAndAlbumCountsAcrossFallbacks() {
+        val client = com.example.data.network.JellyfinApiClient()
+        val arr = org.json.JSONArray(
+            """
+            [
+              {"Id":"a1","Name":"陈粒","AlbumCount":6,"SongCount":42},
+              {"Id":"a2","Name":"周杰伦","ItemCounts":{"AlbumCount":15,"SongCount":180}},
+              {"Id":"a3","Name":"林俊杰","RecursiveItemCount":64,"ChildCount":12}
+            ]
+            """.trimIndent()
+        )
+        val artists = client.parseArtistArray(arr, "http://192.168.1.10:8096", "tok")
+        assertEquals(3, artists.size)
+        assertEquals(6, artists[0].albumCount)
+        assertEquals(42, artists[0].songCount)
+        assertEquals(15, artists[1].albumCount)
+        assertEquals(180, artists[1].songCount)
+        assertEquals(64, artists[2].songCount)
+    }
 }
