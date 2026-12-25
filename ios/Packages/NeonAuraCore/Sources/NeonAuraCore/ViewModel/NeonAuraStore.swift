@@ -96,6 +96,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
     internal var libraryCatalogCache = BoundedLruTtlCache<LibraryCatalogSnapshot>(maxEntries: 8, staleAfterMs: 90_000) { $0.cachedAtMs }
     internal var collectionDetailCache = BoundedLruTtlCache<CollectionDetailSnapshot>(maxEntries: 24, staleAfterMs: 180_000) { $0.cachedAtMs }
     internal var chartDetailCache = BoundedLruTtlCache<CachedChartDetailEntry>(maxEntries: 8, staleAfterMs: 120_000) { $0.cachedAtMs }
+    internal var playlistOriginalTrackOrder: [String: Int] = [:]
     internal var lastCacheAccountScope: String = ""
     internal var sessionPersistTask: Task<Void, Never>?
     internal var startupUpdateTask: Task<Void, Never>?
@@ -286,6 +287,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         music.hasMoreCollectionTracks = false
         music.isLoadingCollection = false
         music.isLoadingMoreCollectionTracks = false
+        playlistOriginalTrackOrder = [:]
     }
 
     internal func reconcileTrackList(_ list: [JellyfinTrack], favIds: Set<String>) -> [JellyfinTrack] {
@@ -724,14 +726,31 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
                 let includeFolders = self.isCurrentLibraryAudiobookLike
                 let isActiveAudiobook = self.isSelectedLibrarySpecificallyAudiobook
                 let needsArtists = !isActiveAudiobook && self.music.librarySection == .ARTISTS
+                let albumSort = self.music.libraryAlbumSort
+                let artistSort = self.music.libraryArtistSort
 
                 async let dailyTask = self.jellyfin.fetchDailyRecommendations(c, parentId: libId)
                 async let recentTask = try? self.jellyfin.fetchResumeAndRecent(c, parentId: libId)
                 async let latestTask = try? self.jellyfin.fetchLatestAdditions(c, parentId: libId)
                 async let playlistTask = try? self.jellyfin.fetchPlaylists(c)
-                async let albumPageTask = try? self.jellyfin.fetchAlbumsPaged(c, parentId: libId, includeFolders: includeFolders, startIndex: 0, limit: 60)
+                async let albumPageTask = try? self.jellyfin.fetchAlbumsPaged(
+                    c,
+                    parentId: libId,
+                    includeFolders: includeFolders,
+                    startIndex: 0,
+                    limit: 60,
+                    sortBy: includeFolders ? nil : albumSort.jellyfinSortBy,
+                    sortOrder: includeFolders ? nil : albumSort.jellyfinSortOrder
+                )
                 async let artistPageTask: JellyfinPage<JellyfinArtist>? = needsArtists
-                    ? (try? await self.jellyfin.fetchArtistsPaged(c, parentId: libId, startIndex: 0, limit: 60))
+                    ? (try? await self.jellyfin.fetchArtistsPaged(
+                        c,
+                        parentId: libId,
+                        startIndex: 0,
+                        limit: 60,
+                        sortBy: artistSort.jellyfinSortBy,
+                        sortOrder: artistSort.jellyfinSortOrder
+                    ))
                     : nil
                 async let latestEpisodesTask: JellyfinPage<JellyfinTrack>? = isActiveAudiobook
                     ? (try? await self.jellyfin.fetchTracksPaged(
@@ -850,13 +869,31 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
             do {
                 switch section {
                 case .ARTISTS:
-                    let page = try await self.jellyfin.fetchArtistsPaged(c, parentId: activeLibId, startIndex: 0, limit: 60)
+                    let artistSort = self.music.libraryArtistSort
+                    let page = try await self.jellyfin.fetchArtistsPaged(
+                        c,
+                        parentId: activeLibId,
+                        startIndex: 0,
+                        limit: 60,
+                        sortBy: artistSort.jellyfinSortBy,
+                        sortOrder: artistSort.jellyfinSortOrder
+                    )
                     guard self.libraryLoadEpoch == requestEpoch && self.music.selectedLibraryId == activeLibId && !Task.isCancelled else { return }
                     self.music.artists = self.enrichArtistsFromCurrentCatalog(page.items)
                     self.music.artistsTotalCount = page.totalCount
                     self.music.hasMoreArtists = page.hasMore
                 case .ALBUMS:
-                    let page = try await self.jellyfin.fetchAlbumsPaged(c, parentId: activeLibId, includeFolders: self.isCurrentLibraryAudiobookLike, startIndex: 0, limit: 60)
+                    let includeFolders = self.isCurrentLibraryAudiobookLike
+                    let albumSort = self.music.libraryAlbumSort
+                    let page = try await self.jellyfin.fetchAlbumsPaged(
+                        c,
+                        parentId: activeLibId,
+                        includeFolders: includeFolders,
+                        startIndex: 0,
+                        limit: 60,
+                        sortBy: includeFolders ? nil : albumSort.jellyfinSortBy,
+                        sortOrder: includeFolders ? nil : albumSort.jellyfinSortOrder
+                    )
                     guard self.libraryLoadEpoch == requestEpoch && self.music.selectedLibraryId == activeLibId && !Task.isCancelled else { return }
                     self.music.albums = page.items
                     self.music.albumsTotalCount = page.totalCount
@@ -904,7 +941,9 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         let requestEpoch = collectionLoadEpoch
         let cfg = settings.jellyfinConfig
         let scope = ensureCacheAccountScope(cfg)
-        let cacheKey = MediaCacheKeys.artistKey(accountScope: scope, artistId: artist.id)
+        let effectiveTrackSort: MediaListSortOption = music.collectionTrackSort == .DEFAULT_ORDER ? .RATING : music.collectionTrackSort
+        let effectiveAlbumSort: MediaListSortOption = music.artistAlbumSort == .DEFAULT_ORDER ? .RATING : music.artistAlbumSort
+        let cacheKey = MediaCacheKeys.artistKey(accountScope: scope, artistId: artist.id, sortKey: effectiveTrackSort.rawValue)
         let cached = collectionDetailCache.get(cacheKey)
         let favIds = Set(music.favoriteTracks.map(\.id))
 
@@ -912,12 +951,15 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         music.selectedAlbum = nil
         music.selectedPlaylist = nil
         music.detailSearchQuery = ""
+        music.collectionTrackSort = effectiveTrackSort
+        music.artistAlbumSort = effectiveAlbumSort
+        playlistOriginalTrackOrder = [:]
         audiobookDetail = AudiobookDetailState()
         music.activeCollectionKey = cacheKey
         music.isLoadingMoreCollectionTracks = false
 
         if let cached {
-            music.selectedArtistAlbums = cached.artistAlbums
+            music.selectedArtistAlbums = MediaListSorter.sortAlbums(cached.artistAlbums, option: effectiveAlbumSort)
             music.collectionTracks = reconcileTrackList(cached.tracks, favIds: favIds)
             music.collectionTracksTotalCount = cached.totalCount
             music.hasMoreCollectionTracks = cached.hasMore
@@ -942,21 +984,41 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         collectionLoadTask = Task { [weak self] in
             guard let self else { return }
             do {
-                async let albumsTask = self.jellyfin.fetchAlbumsPaged(cfg, artistId: artist.id, startIndex: 0, limit: 60)
-                async let tracksTask = self.jellyfin.fetchTracksPaged(cfg, artistId: artist.id, startIndex: 0, limit: 150)
+                async let albumsTask = self.jellyfin.fetchAlbumsPaged(
+                    cfg,
+                    artistId: artist.id,
+                    startIndex: 0,
+                    limit: 60,
+                    sortBy: effectiveAlbumSort.jellyfinSortBy,
+                    sortOrder: effectiveAlbumSort.jellyfinSortOrder
+                )
+                async let tracksTask = self.jellyfin.fetchTracksPaged(
+                    cfg,
+                    artistId: artist.id,
+                    startIndex: 0,
+                    limit: 150,
+                    sortOrder: effectiveTrackSort.jellyfinSortOrder,
+                    sortBy: effectiveTrackSort.jellyfinSortBy
+                )
                 let (albumsPage, tracksPage) = try await (albumsTask, tracksTask)
                 guard self.collectionLoadEpoch == requestEpoch && self.music.selectedArtist?.id == artist.id && !Task.isCancelled else { return }
                 let latestFavs = Set(self.music.favoriteTracks.map(\.id))
-                let reconciled = self.reconcileTrackList(tracksPage.items, favIds: latestFavs)
+                var reconciled = self.reconcileTrackList(tracksPage.items, favIds: latestFavs)
+                if !tracksPage.hasMore && effectiveTrackSort != .RECENT {
+                    reconciled = MediaListSorter.sortTracks(reconciled, option: effectiveTrackSort, preferTrackIndexFallback: false)
+                }
+                let sortedAlbums = effectiveAlbumSort == .RECENT
+                    ? albumsPage.items
+                    : MediaListSorter.sortAlbums(albumsPage.items, option: effectiveAlbumSort)
                 let snap = CollectionDetailSnapshot(
                     key: cacheKey,
                     tracks: reconciled,
                     totalCount: tracksPage.totalCount,
                     hasMore: tracksPage.hasMore,
-                    artistAlbums: albumsPage.items
+                    artistAlbums: sortedAlbums
                 )
                 self.collectionDetailCache.put(cacheKey, value: snap)
-                self.music.selectedArtistAlbums = albumsPage.items
+                self.music.selectedArtistAlbums = sortedAlbums
                 self.music.collectionTracks = reconciled
                 self.music.collectionTracksTotalCount = tracksPage.totalCount
                 self.music.hasMoreCollectionTracks = tracksPage.hasMore
@@ -964,7 +1026,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
                 self.updateKnownArtistCounts(
                     artistId: artist.id,
                     songCount: max(tracksPage.totalCount, reconciled.count),
-                    albumCount: max(albumsPage.totalCount, albumsPage.items.count)
+                    albumCount: max(albumsPage.totalCount, sortedAlbums.count)
                 )
             } catch is CancellationError {
             } catch {
@@ -1019,7 +1081,8 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
                         imageUrl: cur.imageUrl,
                         albumCount: max(cur.albumCount, item.albumCount),
                         songCount: max(cur.songCount, item.songCount),
-                        overview: cur.overview
+                        overview: cur.overview,
+                        communityRating: cur.communityRating ?? item.communityRating
                     )
                 } else {
                     existingById[item.id] = item
@@ -1034,7 +1097,8 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
                         imageUrl: cur.imageUrl,
                         albumCount: max(cur.albumCount, item.albumCount),
                         songCount: max(cur.songCount, item.songCount),
-                        overview: cur.overview
+                        overview: cur.overview,
+                        communityRating: cur.communityRating ?? item.communityRating
                     )
                 } else {
                     existingByName[norm] = item
@@ -1080,12 +1144,16 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
                 albumSongCountByName[norm] ?? 0,
                 trackCountByName[norm] ?? 0
             )
-            guard resolvedAlbumCount != artist.albumCount || resolvedSongCount != artist.songCount else {
+            let resolvedRating = artist.communityRating ?? prev?.communityRating
+            guard resolvedAlbumCount != artist.albumCount
+                    || resolvedSongCount != artist.songCount
+                    || resolvedRating != artist.communityRating else {
                 return artist
             }
             var copy = artist
             copy.albumCount = resolvedAlbumCount
             copy.songCount = resolvedSongCount
+            copy.communityRating = resolvedRating
             return copy
         }
     }
@@ -1152,7 +1220,8 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         let requestEpoch = collectionLoadEpoch
         let cfg = settings.jellyfinConfig
         let scope = ensureCacheAccountScope(cfg)
-        let cacheKey = MediaCacheKeys.albumKey(accountScope: scope, albumId: album.id)
+        let trackSort = music.collectionTrackSort
+        let cacheKey = MediaCacheKeys.albumKey(accountScope: scope, albumId: album.id, sortKey: trackSort.rawValue)
         let cached = collectionDetailCache.get(cacheKey)
         let favIds = Set(music.favoriteTracks.map(\.id))
 
@@ -1161,6 +1230,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         music.selectedPlaylist = nil
         music.selectedAlbum = album
         music.detailSearchQuery = ""
+        playlistOriginalTrackOrder = [:]
         audiobookDetail = AudiobookDetailState()
         music.activeCollectionKey = cacheKey
         music.isLoadingMoreCollectionTracks = false
@@ -1184,7 +1254,14 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         collectionLoadTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let page = try await self.jellyfin.fetchTracksPaged(cfg, albumId: album.id, startIndex: 0, limit: 150)
+                let page = try await self.jellyfin.fetchTracksPaged(
+                    cfg,
+                    albumId: album.id,
+                    startIndex: 0,
+                    limit: 150,
+                    sortOrder: trackSort.jellyfinSortOrder,
+                    sortBy: trackSort.jellyfinSortBy
+                )
                 guard self.collectionLoadEpoch == requestEpoch && self.music.selectedAlbum?.id == album.id && !Task.isCancelled else { return }
                 if page.totalCount > 80 || page.items.contains(where: \.isAudiobook) {
                     self.music.selectedAlbum = nil
@@ -1193,7 +1270,10 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
                     return
                 }
                 let latestFavs = Set(self.music.favoriteTracks.map(\.id))
-                let reconciled = self.reconcileTrackList(page.items, favIds: latestFavs)
+                var reconciled = self.reconcileTrackList(page.items, favIds: latestFavs)
+                if !page.hasMore && trackSort != .RECENT {
+                    reconciled = MediaListSorter.sortTracks(reconciled, option: trackSort, preferTrackIndexFallback: true)
+                }
                 let snap = CollectionDetailSnapshot(
                     key: cacheKey,
                     tracks: reconciled,
@@ -1224,18 +1304,22 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
         let cacheKey = MediaCacheKeys.playlistKey(accountScope: scope, playlistId: playlist.id)
         let cached = collectionDetailCache.get(cacheKey)
         let favIds = Set(music.favoriteTracks.map(\.id))
+        let playlistSort: MediaListSortOption = music.collectionTrackSort == .RECENT ? .RATING : music.collectionTrackSort
 
         music.selectedArtist = nil
         music.selectedArtistAlbums = []
         music.selectedAlbum = nil
         music.selectedPlaylist = playlist
         music.detailSearchQuery = ""
+        music.collectionTrackSort = playlistSort
         audiobookDetail = AudiobookDetailState()
         music.activeCollectionKey = cacheKey
         music.isLoadingMoreCollectionTracks = false
 
         if let cached {
-            music.collectionTracks = reconcileTrackList(cached.tracks, favIds: favIds)
+            let reconciled = reconcileTrackList(cached.tracks, favIds: favIds)
+            recordPlaylistOriginalOrder(reconciled)
+            music.collectionTracks = applyPlaylistTrackSort(reconciled, option: playlistSort)
             music.collectionTracksTotalCount = cached.totalCount
             music.hasMoreCollectionTracks = false
             music.isLoadingCollection = false
@@ -1243,6 +1327,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
                 return
             }
         } else {
+            playlistOriginalTrackOrder = [:]
             music.collectionTracks = []
             music.collectionTracksTotalCount = 0
             music.hasMoreCollectionTracks = false
@@ -1264,7 +1349,9 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
                     hasMore: false
                 )
                 self.collectionDetailCache.put(cacheKey, value: snap)
-                self.music.collectionTracks = reconciled
+                self.recordPlaylistOriginalOrder(reconciled)
+                let activeSort: MediaListSortOption = self.music.collectionTrackSort == .RECENT ? .RATING : self.music.collectionTrackSort
+                self.music.collectionTracks = self.applyPlaylistTrackSort(reconciled, option: activeSort)
                 self.music.collectionTracksTotalCount = reconciled.count
                 self.music.hasMoreCollectionTracks = false
                 self.music.isLoadingCollection = false

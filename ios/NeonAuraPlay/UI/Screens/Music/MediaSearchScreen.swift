@@ -693,6 +693,7 @@ struct MediaSearchScreen: View {
                                         .foregroundStyle(theme.textMuted)
                                         .lineLimit(1)
                                 }
+                                MediaRatingBadge(rating: artist.communityRating, compact: true)
                             }
                             .frame(width: 82)
                         }
@@ -726,10 +727,14 @@ struct MediaSearchScreen: View {
                                     .font(theme.bodyFont(13.5, weight: .semibold))
                                     .foregroundStyle(theme.textPrimary)
                                     .lineLimit(1)
-                                Text(album.artist)
-                                    .font(theme.captionFont(11.5))
-                                    .foregroundStyle(theme.textSecondary)
-                                    .lineLimit(1)
+                                HStack(spacing: 4) {
+                                    Text(album.artist)
+                                        .font(theme.captionFont(11.5))
+                                        .foregroundStyle(theme.textSecondary)
+                                        .lineLimit(1)
+                                    Spacer(minLength: 2)
+                                    MediaRatingBadge(rating: album.communityRating, compact: true)
+                                }
                             }
                         }
                         .buttonStyle(.plain)
@@ -749,10 +754,13 @@ struct MediaSearchScreen: View {
                                 )
                                 .frame(width: 50, height: 50)
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(album.name)
-                                        .font(theme.bodyFont(14, weight: .semibold))
-                                        .foregroundStyle(theme.textPrimary)
-                                        .lineLimit(1)
+                                    HStack(spacing: 6) {
+                                        Text(album.name)
+                                            .font(theme.bodyFont(14, weight: .semibold))
+                                            .foregroundStyle(theme.textPrimary)
+                                            .lineLimit(1)
+                                        MediaRatingBadge(rating: album.communityRating, compact: true)
+                                    }
                                     Text("\(album.artist)\(album.songCount > 0 ? " · \(album.songCount) 集/首" : "")")
                                         .font(theme.captionFont(11.5))
                                         .foregroundStyle(theme.textSecondary)

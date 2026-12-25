@@ -211,12 +211,12 @@ public enum MediaCacheKeys {
         return "\(accountScope)|lib:\(cleanLib.isEmpty ? "__default__" : cleanLib)"
     }
 
-    public static func artistKey(accountScope: String, artistId: String) -> String {
-        "\(accountScope)|artist:\(artistId.trimmed)"
+    public static func artistKey(accountScope: String, artistId: String, sortKey: String = "RATING") -> String {
+        "\(accountScope)|artist:\(artistId.trimmed)|sort:\(sortKey)"
     }
 
-    public static func albumKey(accountScope: String, albumId: String) -> String {
-        "\(accountScope)|album:\(albumId.trimmed)"
+    public static func albumKey(accountScope: String, albumId: String, sortKey: String = "RATING") -> String {
+        "\(accountScope)|album:\(albumId.trimmed)|sort:\(sortKey)"
     }
 
     public static func playlistKey(accountScope: String, playlistId: String) -> String {

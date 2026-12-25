@@ -77,7 +77,7 @@ extension NeonAuraStore {
                 return rebuilt
             }
         if !hydrated.isEmpty {
-            music.favoriteTracks = hydrated
+            music.favoriteTracks = MediaListSorter.sortTracks(hydrated, option: music.favoriteTrackSort)
             reconcileFavoriteFlags()
         }
     }
@@ -123,7 +123,7 @@ extension NeonAuraStore {
             aliases: aliases
         )
         try? await localFavoritesRepo.saveJson(merged.json)
-        music.favoriteTracks = merged.mergedTracks
+        music.favoriteTracks = MediaListSorter.sortTracks(merged.mergedTracks, option: music.favoriteTrackSort)
         reconcileFavoriteFlags()
     }
 
@@ -149,11 +149,12 @@ extension NeonAuraStore {
             aliases: aliases
         )
         try? await localFavoritesRepo.saveJson(optimistic.json)
-        music.favoriteTracks = optimistic.bucket.tracks.map { t in
+        let optimisticTracks = optimistic.bucket.tracks.map { t -> JellyfinTrack in
             var rebuilt = jellyfin.rebuildTrackUrls(config: config, track: t)
             rebuilt.isFavorite = true
             return rebuilt
         }
+        music.favoriteTracks = MediaListSorter.sortTracks(optimisticTracks, option: music.favoriteTrackSort)
         reconcileFavoriteFlags()
 
         do {
@@ -201,6 +202,7 @@ extension NeonAuraStore {
         let requestEpoch = libraryLoadEpoch
         let activeLibId = music.selectedLibraryId
         let includeFolders = isCurrentLibraryAudiobookLike
+        let albumSort = music.libraryAlbumSort
         let startIndex = music.albums.count
         let cfg = settings.jellyfinConfig
 
@@ -217,7 +219,9 @@ extension NeonAuraStore {
                     parentId: activeLibId,
                     includeFolders: includeFolders,
                     startIndex: startIndex,
-                    limit: 60
+                    limit: 60,
+                    sortBy: includeFolders ? nil : albumSort.jellyfinSortBy,
+                    sortOrder: includeFolders ? nil : albumSort.jellyfinSortOrder
                 )
                 guard self.libraryLoadEpoch == requestEpoch && self.music.selectedLibraryId == activeLibId && !Task.isCancelled else { return }
                 let existing = Set(self.music.albums.map(\.id))
@@ -238,6 +242,7 @@ extension NeonAuraStore {
         music.isLoadingMoreArtists = true
         let requestEpoch = libraryLoadEpoch
         let activeLibId = music.selectedLibraryId
+        let artistSort = music.libraryArtistSort
         let startIndex = music.artists.count
         let cfg = settings.jellyfinConfig
 
@@ -253,7 +258,9 @@ extension NeonAuraStore {
                     cfg,
                     parentId: activeLibId,
                     startIndex: startIndex,
-                    limit: 60
+                    limit: 60,
+                    sortBy: artistSort.jellyfinSortBy,
+                    sortOrder: artistSort.jellyfinSortOrder
                 )
                 guard self.libraryLoadEpoch == requestEpoch && self.music.selectedLibraryId == activeLibId && !Task.isCancelled else { return }
                 let existing = Set(self.music.artists.map(\.id))
@@ -282,6 +289,9 @@ extension NeonAuraStore {
         let activeKey = music.activeCollectionKey
         let searchTerm = music.detailSearchQuery.trimmed.isEmpty ? nil : music.detailSearchQuery.trimmed
         let startIndex = music.collectionTracks.count
+        let effectiveSort: MediaListSortOption = (artistId != nil && albumId == nil && music.collectionTrackSort == .DEFAULT_ORDER)
+            ? .RATING
+            : music.collectionTrackSort
         let cfg = settings.jellyfinConfig
 
         loadMoreCollectionTracksTask = Task { [weak self] in
@@ -298,7 +308,9 @@ extension NeonAuraStore {
                     albumId: albumId,
                     searchTerm: searchTerm,
                     startIndex: startIndex,
-                    limit: 150
+                    limit: 150,
+                    sortOrder: effectiveSort.jellyfinSortOrder,
+                    sortBy: effectiveSort.jellyfinSortBy
                 )
                 guard self.collectionLoadEpoch == requestEpoch
                         && self.music.activeCollectionKey == activeKey
@@ -341,6 +353,9 @@ extension NeonAuraStore {
         let requestEpoch = collectionLoadEpoch
         let activeKey = music.activeCollectionKey
         let cleanQuery = query.trimmed
+        let effectiveSort: MediaListSortOption = (artistId != nil && albumId == nil && music.collectionTrackSort == .DEFAULT_ORDER)
+            ? .RATING
+            : music.collectionTrackSort
 
         if cleanQuery.isEmpty, let activeKey, let cached = collectionDetailCache.get(activeKey) {
             let favIds = Set(music.favoriteTracks.map(\.id))
@@ -363,7 +378,9 @@ extension NeonAuraStore {
                     albumId: albumId,
                     searchTerm: term,
                     startIndex: 0,
-                    limit: 150
+                    limit: 150,
+                    sortOrder: effectiveSort.jellyfinSortOrder,
+                    sortBy: effectiveSort.jellyfinSortBy
                 )
                 guard self.collectionLoadEpoch == requestEpoch
                         && self.music.activeCollectionKey == activeKey
@@ -371,7 +388,14 @@ extension NeonAuraStore {
                         && self.music.selectedArtist?.id == artistId
                         && !Task.isCancelled else { return }
                 let favIds = Set(self.music.favoriteTracks.map(\.id))
-                let reconciled = self.reconcileTrackList(page.items, favIds: favIds)
+                var reconciled = self.reconcileTrackList(page.items, favIds: favIds)
+                if !page.hasMore && effectiveSort != .RECENT {
+                    reconciled = MediaListSorter.sortTracks(
+                        reconciled,
+                        option: effectiveSort,
+                        preferTrackIndexFallback: albumId != nil
+                    )
+                }
                 self.music.collectionTracks = reconciled
                 self.music.collectionTracksTotalCount = page.totalCount
                 self.music.hasMoreCollectionTracks = page.hasMore
@@ -393,6 +417,323 @@ extension NeonAuraStore {
                 self.report(error)
             }
         }
+    }
+
+    // MARK: - Media List Sorting Controls (v1.0.21)
+
+    internal func recordPlaylistOriginalOrder(_ tracks: [JellyfinTrack]) {
+        var order: [String: Int] = [:]
+        order.reserveCapacity(tracks.count)
+        for (idx, track) in tracks.enumerated() {
+            if order[track.id] == nil {
+                order[track.id] = idx
+            }
+        }
+        playlistOriginalTrackOrder = order
+    }
+
+    internal func applyPlaylistTrackSort(_ tracks: [JellyfinTrack], option: MediaListSortOption) -> [JellyfinTrack] {
+        switch option {
+        case .DEFAULT_ORDER:
+            guard !playlistOriginalTrackOrder.isEmpty else { return tracks }
+            let orderMap = playlistOriginalTrackOrder
+            return tracks.enumerated().sorted { lhs, rhs in
+                let lIdx = orderMap[lhs.element.id] ?? Int.max
+                let rIdx = orderMap[rhs.element.id] ?? Int.max
+                if lIdx != rIdx { return lIdx < rIdx }
+                return lhs.offset < rhs.offset
+            }.map(\.element)
+        case .RATING, .NAME, .RECENT:
+            return MediaListSorter.sortTracks(tracks, option: option, preferTrackIndexFallback: false)
+        }
+    }
+
+    public func setCollectionTrackSort(_ option: MediaListSortOption) {
+        if music.selectedPlaylist != nil {
+            let effective: MediaListSortOption = option == .RECENT ? .RATING : option
+            guard music.collectionTrackSort != effective else { return }
+            music.collectionTrackSort = effective
+            music.collectionTracks = applyPlaylistTrackSort(music.collectionTracks, option: effective)
+            return
+        }
+
+        let artistId = music.selectedArtist?.id
+        let albumId = music.selectedAlbum?.id
+        let effective: MediaListSortOption = (artistId != nil && albumId == nil && option == .DEFAULT_ORDER) ? .RATING : option
+        guard music.collectionTrackSort != effective else { return }
+        music.collectionTrackSort = effective
+
+        guard artistId != nil || albumId != nil else { return }
+        let cfg = settings.jellyfinConfig
+        let scope = ensureCacheAccountScope(cfg)
+        let newCacheKey: String
+        if let artistId {
+            newCacheKey = MediaCacheKeys.artistKey(accountScope: scope, artistId: artistId, sortKey: effective.rawValue)
+        } else {
+            newCacheKey = MediaCacheKeys.albumKey(accountScope: scope, albumId: albumId ?? "", sortKey: effective.rawValue)
+        }
+        let cleanSearch = music.detailSearchQuery.trimmed
+        let preferIndex = albumId != nil
+
+        // Fast-path: fully loaded collection without server search & not needing server-side DateCreated
+        if !music.hasMoreCollectionTracks && effective != .RECENT && cleanSearch.isEmpty && !music.collectionTracks.isEmpty {
+            let sorted = MediaListSorter.sortTracks(music.collectionTracks, option: effective, preferTrackIndexFallback: preferIndex)
+            music.activeCollectionKey = newCacheKey
+            music.collectionTracks = sorted
+            collectionDetailCache.put(
+                newCacheKey,
+                value: CollectionDetailSnapshot(
+                    key: newCacheKey,
+                    tracks: sorted,
+                    totalCount: max(music.collectionTracksTotalCount, sorted.count),
+                    hasMore: false,
+                    artistAlbums: music.selectedArtistAlbums
+                )
+            )
+            return
+        }
+
+        // Optimistic immediate local reorder for instant UI response
+        if effective != .RECENT && !music.collectionTracks.isEmpty {
+            music.collectionTracks = MediaListSorter.sortTracks(
+                music.collectionTracks,
+                option: effective,
+                preferTrackIndexFallback: preferIndex
+            )
+        }
+
+        music.activeCollectionKey = newCacheKey
+        if cleanSearch.isEmpty, let cached = collectionDetailCache.get(newCacheKey) {
+            let favIds = Set(music.favoriteTracks.map(\.id))
+            music.collectionTracks = reconcileTrackList(cached.tracks, favIds: favIds)
+            music.collectionTracksTotalCount = cached.totalCount
+            music.hasMoreCollectionTracks = cached.hasMore
+            music.isLoadingCollection = false
+            if !collectionDetailCache.isStale(cached) {
+                return
+            }
+        }
+
+        guard cfg.isConfigured else { return }
+        collectionLoadTask?.cancel()
+        detailSearchTask?.cancel()
+        loadMoreCollectionTracksTask?.cancel()
+        collectionLoadEpoch += 1
+        let requestEpoch = collectionLoadEpoch
+        let term = cleanSearch.isEmpty ? nil : cleanSearch
+        music.isLoadingMoreCollectionTracks = false
+
+        collectionLoadTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let page = try await self.jellyfin.fetchTracksPaged(
+                    cfg,
+                    artistId: artistId,
+                    albumId: albumId,
+                    searchTerm: term,
+                    startIndex: 0,
+                    limit: 150,
+                    sortOrder: effective.jellyfinSortOrder,
+                    sortBy: effective.jellyfinSortBy
+                )
+                guard self.collectionLoadEpoch == requestEpoch
+                        && self.music.activeCollectionKey == newCacheKey
+                        && self.music.selectedArtist?.id == artistId
+                        && self.music.selectedAlbum?.id == albumId
+                        && !Task.isCancelled else { return }
+                let favIds = Set(self.music.favoriteTracks.map(\.id))
+                var reconciled = self.reconcileTrackList(page.items, favIds: favIds)
+                if !page.hasMore && effective != .RECENT {
+                    reconciled = MediaListSorter.sortTracks(reconciled, option: effective, preferTrackIndexFallback: preferIndex)
+                }
+                self.music.collectionTracks = reconciled
+                self.music.collectionTracksTotalCount = page.totalCount
+                self.music.hasMoreCollectionTracks = page.hasMore
+                self.music.isLoadingCollection = false
+                if term == nil {
+                    self.collectionDetailCache.put(
+                        newCacheKey,
+                        value: CollectionDetailSnapshot(
+                            key: newCacheKey,
+                            tracks: reconciled,
+                            totalCount: page.totalCount,
+                            hasMore: page.hasMore,
+                            artistAlbums: self.music.selectedArtistAlbums
+                        )
+                    )
+                }
+            } catch is CancellationError {
+            } catch {
+                guard self.collectionLoadEpoch == requestEpoch && !Task.isCancelled else { return }
+                self.music.isLoadingCollection = false
+                self.report(error)
+            }
+        }
+    }
+
+    public func setArtistAlbumSort(_ option: MediaListSortOption) {
+        let effective: MediaListSortOption = option == .DEFAULT_ORDER ? .RATING : option
+        guard music.artistAlbumSort != effective else { return }
+        music.artistAlbumSort = effective
+
+        if effective != .RECENT {
+            music.selectedArtistAlbums = MediaListSorter.sortAlbums(music.selectedArtistAlbums, option: effective)
+            return
+        }
+
+        guard let artistId = music.selectedArtist?.id, settings.jellyfinConfig.isConfigured else { return }
+        let cfg = settings.jellyfinConfig
+        let requestEpoch = collectionLoadEpoch
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let page = try await self.jellyfin.fetchAlbumsPaged(
+                    cfg,
+                    artistId: artistId,
+                    startIndex: 0,
+                    limit: 60,
+                    sortBy: effective.jellyfinSortBy,
+                    sortOrder: effective.jellyfinSortOrder
+                )
+                guard self.collectionLoadEpoch == requestEpoch
+                        && self.music.selectedArtist?.id == artistId
+                        && self.music.artistAlbumSort == effective
+                        && !Task.isCancelled else { return }
+                self.music.selectedArtistAlbums = page.items
+            } catch is CancellationError {
+            } catch {
+                guard self.collectionLoadEpoch == requestEpoch && !Task.isCancelled else { return }
+                self.report(error)
+            }
+        }
+    }
+
+    public func setFavoriteTrackSort(_ option: MediaListSortOption) {
+        let effective: MediaListSortOption = option == .DEFAULT_ORDER ? .RATING : option
+        guard music.favoriteTrackSort != effective else { return }
+        music.favoriteTrackSort = effective
+        music.favoriteTracks = MediaListSorter.sortTracks(music.favoriteTracks, option: effective)
+    }
+
+    public func setLibraryAlbumSort(_ option: MediaListSortOption) {
+        let effective: MediaListSortOption = option == .DEFAULT_ORDER ? .RATING : option
+        guard music.libraryAlbumSort != effective else { return }
+        music.libraryAlbumSort = effective
+
+        if effective != .RECENT && !music.albums.isEmpty {
+            music.albums = MediaListSorter.sortAlbums(music.albums, option: effective)
+        }
+
+        let cfg = settings.jellyfinConfig
+        let activeLibId = music.selectedLibraryId
+        let includeFolders = isCurrentLibraryAudiobookLike
+
+        if !music.hasMoreAlbums && effective != .RECENT {
+            updateCachedLibraryCatalogSortSnapshot(config: cfg, libraryId: activeLibId)
+            return
+        }
+
+        guard cfg.isConfigured else { return }
+        librarySectionLoadTask?.cancel()
+        loadMoreAlbumsTask?.cancel()
+        music.isLoadingMoreAlbums = false
+        let requestEpoch = libraryLoadEpoch
+
+        librarySectionLoadTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let page = try await self.jellyfin.fetchAlbumsPaged(
+                    cfg,
+                    parentId: activeLibId,
+                    includeFolders: includeFolders,
+                    startIndex: 0,
+                    limit: 60,
+                    sortBy: includeFolders ? nil : effective.jellyfinSortBy,
+                    sortOrder: includeFolders ? nil : effective.jellyfinSortOrder
+                )
+                guard self.libraryLoadEpoch == requestEpoch
+                        && self.music.selectedLibraryId == activeLibId
+                        && self.music.libraryAlbumSort == effective
+                        && !Task.isCancelled else { return }
+                self.music.albums = (!page.hasMore && effective != .RECENT)
+                    ? MediaListSorter.sortAlbums(page.items, option: effective)
+                    : page.items
+                self.music.albumsTotalCount = page.totalCount
+                self.music.hasMoreAlbums = page.hasMore
+                self.updateCachedLibraryCatalogSortSnapshot(config: cfg, libraryId: activeLibId)
+            } catch is CancellationError {
+            } catch {
+                guard self.libraryLoadEpoch == requestEpoch && !Task.isCancelled else { return }
+                self.report(error)
+            }
+        }
+    }
+
+    public func setLibraryArtistSort(_ option: MediaListSortOption) {
+        let effective: MediaListSortOption = option == .DEFAULT_ORDER ? .RATING : option
+        guard music.libraryArtistSort != effective else { return }
+        music.libraryArtistSort = effective
+
+        if effective != .RECENT && !music.artists.isEmpty {
+            music.artists = MediaListSorter.sortArtists(music.artists, option: effective)
+        }
+
+        let cfg = settings.jellyfinConfig
+        let activeLibId = music.selectedLibraryId
+
+        if !music.hasMoreArtists && effective != .RECENT {
+            updateCachedLibraryCatalogSortSnapshot(config: cfg, libraryId: activeLibId)
+            return
+        }
+
+        guard cfg.isConfigured else { return }
+        librarySectionLoadTask?.cancel()
+        loadMoreArtistsTask?.cancel()
+        music.isLoadingMoreArtists = false
+        let requestEpoch = libraryLoadEpoch
+
+        librarySectionLoadTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let page = try await self.jellyfin.fetchArtistsPaged(
+                    cfg,
+                    parentId: activeLibId,
+                    startIndex: 0,
+                    limit: 60,
+                    sortBy: effective.jellyfinSortBy,
+                    sortOrder: effective.jellyfinSortOrder
+                )
+                guard self.libraryLoadEpoch == requestEpoch
+                        && self.music.selectedLibraryId == activeLibId
+                        && self.music.libraryArtistSort == effective
+                        && !Task.isCancelled else { return }
+                let enriched = self.enrichArtistsFromCurrentCatalog(page.items)
+                self.music.artists = (!page.hasMore && effective != .RECENT)
+                    ? MediaListSorter.sortArtists(enriched, option: effective)
+                    : enriched
+                self.music.artistsTotalCount = page.totalCount
+                self.music.hasMoreArtists = page.hasMore
+                self.updateCachedLibraryCatalogSortSnapshot(config: cfg, libraryId: activeLibId)
+            } catch is CancellationError {
+            } catch {
+                guard self.libraryLoadEpoch == requestEpoch && !Task.isCancelled else { return }
+                self.report(error)
+            }
+        }
+    }
+
+    private func updateCachedLibraryCatalogSortSnapshot(config: JellyfinConfig, libraryId: String?) {
+        guard config.isConfigured else { return }
+        let scope = ensureCacheAccountScope(config)
+        let key = MediaCacheKeys.libraryKey(accountScope: scope, libraryId: libraryId)
+        guard var snap = libraryCatalogCache.get(key) else { return }
+        snap.albums = music.albums
+        snap.albumsTotalCount = music.albumsTotalCount
+        snap.hasMoreAlbums = music.hasMoreAlbums
+        snap.artists = music.artists
+        snap.artistsTotalCount = music.artistsTotalCount
+        snap.hasMoreArtists = music.hasMoreArtists
+        libraryCatalogCache.put(key, value: snap)
     }
 
     // MARK: - Audiobook Detail & Forward-Ordered Paginated Queue
@@ -933,9 +1274,34 @@ extension NeonAuraStore {
                     return
                 }
                 let config = self.settings.jellyfinConfig
-                async let tracksTask = try? self.jellyfin.fetchTracksPaged(config, parentId: parentId, searchTerm: clean, startIndex: 0, limit: 150)
-                async let artistsTask = try? self.jellyfin.fetchArtistsPaged(config, parentId: parentId, searchTerm: clean, startIndex: 0, limit: 60)
-                async let albumsTask = try? self.jellyfin.fetchAlbumsPaged(config, parentId: parentId, searchTerm: clean, includeFolders: includeFolders, startIndex: 0, limit: 60)
+                async let tracksTask = try? self.jellyfin.fetchTracksPaged(
+                    config,
+                    parentId: parentId,
+                    searchTerm: clean,
+                    startIndex: 0,
+                    limit: 150,
+                    sortOrder: MediaListSortOption.RATING.jellyfinSortOrder,
+                    sortBy: MediaListSortOption.RATING.jellyfinSortBy
+                )
+                async let artistsTask = try? self.jellyfin.fetchArtistsPaged(
+                    config,
+                    parentId: parentId,
+                    searchTerm: clean,
+                    startIndex: 0,
+                    limit: 60,
+                    sortBy: MediaListSortOption.RATING.jellyfinSortBy,
+                    sortOrder: MediaListSortOption.RATING.jellyfinSortOrder
+                )
+                async let albumsTask = try? self.jellyfin.fetchAlbumsPaged(
+                    config,
+                    parentId: parentId,
+                    searchTerm: clean,
+                    includeFolders: includeFolders,
+                    startIndex: 0,
+                    limit: 60,
+                    sortBy: includeFolders ? nil : MediaListSortOption.RATING.jellyfinSortBy,
+                    sortOrder: includeFolders ? nil : MediaListSortOption.RATING.jellyfinSortOrder
+                )
 
                 let trackPage = await tracksTask
                 let artistPage = await artistsTask
@@ -1019,7 +1385,9 @@ extension NeonAuraStore {
                 parentId: parentId,
                 searchTerm: clean,
                 startIndex: self.mediaSearch.musicTracks.count,
-                limit: 150
+                limit: 150,
+                sortOrder: MediaListSortOption.RATING.jellyfinSortOrder,
+                sortBy: MediaListSortOption.RATING.jellyfinSortBy
             )
             let existing = Set(self.mediaSearch.musicTracks.map(\.id))
             self.mediaSearch.musicTracks.append(contentsOf: page.items.filter { !existing.contains($0.id) })

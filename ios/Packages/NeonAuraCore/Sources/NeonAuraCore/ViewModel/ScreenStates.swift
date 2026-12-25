@@ -64,6 +64,11 @@ public struct MusicUiState: Codable, Equatable, Sendable {
     public var isLoadingCollection: Bool
     public var isLoadingMoreCollectionTracks: Bool
     public var detailSearchQuery: String
+    public var collectionTrackSort: MediaListSortOption
+    public var artistAlbumSort: MediaListSortOption
+    public var libraryAlbumSort: MediaListSortOption
+    public var libraryArtistSort: MediaListSortOption
+    public var favoriteTrackSort: MediaListSortOption
     public var isLoading: Bool
     public var isRefreshingDaily: Bool
     public var error: String?
@@ -115,6 +120,11 @@ public struct MusicUiState: Codable, Equatable, Sendable {
         isLoadingCollection: Bool = false,
         isLoadingMoreCollectionTracks: Bool = false,
         detailSearchQuery: String = "",
+        collectionTrackSort: MediaListSortOption = .RATING,
+        artistAlbumSort: MediaListSortOption = .RATING,
+        libraryAlbumSort: MediaListSortOption = .RATING,
+        libraryArtistSort: MediaListSortOption = .RATING,
+        favoriteTrackSort: MediaListSortOption = .RATING,
         isLoading: Bool = false,
         isRefreshingDaily: Bool = false,
         error: String? = nil,
@@ -165,6 +175,11 @@ public struct MusicUiState: Codable, Equatable, Sendable {
         self.isLoadingCollection = isLoadingCollection
         self.isLoadingMoreCollectionTracks = isLoadingMoreCollectionTracks
         self.detailSearchQuery = detailSearchQuery
+        self.collectionTrackSort = collectionTrackSort
+        self.artistAlbumSort = artistAlbumSort
+        self.libraryAlbumSort = libraryAlbumSort
+        self.libraryArtistSort = libraryArtistSort
+        self.favoriteTrackSort = favoriteTrackSort
         self.isLoading = isLoading
         self.isRefreshingDaily = isRefreshingDaily
         self.error = error
@@ -191,7 +206,8 @@ public struct MusicUiState: Codable, Equatable, Sendable {
         case tracks, tracksTotalCount, hasMoreTracks, isLoadingMoreTracks
         case activeCollectionKey, collectionTracks, collectionTracksTotalCount, hasMoreCollectionTracks
         case isLoadingCollection, isLoadingMoreCollectionTracks
-        case detailSearchQuery, isLoading, isRefreshingDaily, error, queue, currentIndex, playMode
+        case detailSearchQuery, collectionTrackSort, artistAlbumSort, libraryAlbumSort, libraryArtistSort, favoriteTrackSort
+        case isLoading, isRefreshingDaily, error, queue, currentIndex, playMode
         case audiobookQueueWindow, currentLyrics, sleepTimerRemainingSec, sleepTimerPresetMinutes
         case playbackSpeed, testStatus, isTesting, connectionStatus, lastSyncAtMs, isOfflineFallback
     }
@@ -232,6 +248,11 @@ public struct MusicUiState: Codable, Equatable, Sendable {
             isLoadingCollection: try c.decodeIfPresent(Bool.self, forKey: .isLoadingCollection) ?? false,
             isLoadingMoreCollectionTracks: try c.decodeIfPresent(Bool.self, forKey: .isLoadingMoreCollectionTracks) ?? false,
             detailSearchQuery: try c.decodeIfPresent(String.self, forKey: .detailSearchQuery) ?? "",
+            collectionTrackSort: try c.decodeIfPresent(MediaListSortOption.self, forKey: .collectionTrackSort) ?? .RATING,
+            artistAlbumSort: try c.decodeIfPresent(MediaListSortOption.self, forKey: .artistAlbumSort) ?? .RATING,
+            libraryAlbumSort: try c.decodeIfPresent(MediaListSortOption.self, forKey: .libraryAlbumSort) ?? .RATING,
+            libraryArtistSort: try c.decodeIfPresent(MediaListSortOption.self, forKey: .libraryArtistSort) ?? .RATING,
+            favoriteTrackSort: try c.decodeIfPresent(MediaListSortOption.self, forKey: .favoriteTrackSort) ?? .RATING,
             isLoading: try c.decodeIfPresent(Bool.self, forKey: .isLoading) ?? false,
             isRefreshingDaily: try c.decodeIfPresent(Bool.self, forKey: .isRefreshingDaily) ?? false,
             error: try c.decodeIfPresent(String.self, forKey: .error),

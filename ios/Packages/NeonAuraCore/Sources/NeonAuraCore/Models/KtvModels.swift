@@ -341,6 +341,7 @@ public struct JellyfinAlbum: Codable, Equatable, Sendable, Identifiable {
     public var overview: String
     public var genres: [String]
     public var tags: [String]
+    public var communityRating: Double?
 
     public var isPodcast: Bool {
         let tagTokens = JellyfinMetadataParser.splitMetadataValues(tags)
@@ -360,7 +361,7 @@ public struct JellyfinAlbum: Codable, Equatable, Sendable, Identifiable {
         }
     }
 
-    public init(id: String = "", name: String = "", artist: String = "", year: Int? = nil, imageUrl: String? = nil, songCount: Int = 0, itemType: String = "MusicAlbum", overview: String = "", genres: [String] = [], tags: [String] = []) {
+    public init(id: String = "", name: String = "", artist: String = "", year: Int? = nil, imageUrl: String? = nil, songCount: Int = 0, itemType: String = "MusicAlbum", overview: String = "", genres: [String] = [], tags: [String] = [], communityRating: Double? = nil) {
         self.id = id
         self.name = name
         self.artist = artist
@@ -371,8 +372,9 @@ public struct JellyfinAlbum: Codable, Equatable, Sendable, Identifiable {
         self.overview = overview
         self.genres = genres
         self.tags = tags
+        self.communityRating = communityRating.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     }
-    enum CodingKeys: String, CodingKey { case id, name, artist, year, imageUrl, songCount, itemType, overview, genres, tags }
+    enum CodingKeys: String, CodingKey { case id, name, artist, year, imageUrl, songCount, itemType, overview, genres, tags, communityRating }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
@@ -385,6 +387,8 @@ public struct JellyfinAlbum: Codable, Equatable, Sendable, Identifiable {
         overview = try c.decodeIfPresent(String.self, forKey: .overview) ?? ""
         genres = try c.decodeIfPresent([String].self, forKey: .genres) ?? []
         tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        let rawRating = try c.decodeIfPresent(Double.self, forKey: .communityRating)
+        communityRating = rawRating.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     }
 }
 
@@ -395,15 +399,17 @@ public struct JellyfinArtist: Codable, Equatable, Sendable, Identifiable {
     public var albumCount: Int
     public var songCount: Int
     public var overview: String
-    public init(id: String = "", name: String = "", imageUrl: String? = nil, albumCount: Int = 0, songCount: Int = 0, overview: String = "") {
+    public var communityRating: Double?
+    public init(id: String = "", name: String = "", imageUrl: String? = nil, albumCount: Int = 0, songCount: Int = 0, overview: String = "", communityRating: Double? = nil) {
         self.id = id
         self.name = name
         self.imageUrl = imageUrl
         self.albumCount = albumCount
         self.songCount = songCount
         self.overview = overview
+        self.communityRating = communityRating.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     }
-    enum CodingKeys: String, CodingKey { case id, name, imageUrl, albumCount, songCount, overview }
+    enum CodingKeys: String, CodingKey { case id, name, imageUrl, albumCount, songCount, overview, communityRating }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
@@ -412,6 +418,8 @@ public struct JellyfinArtist: Codable, Equatable, Sendable, Identifiable {
         albumCount = try c.decodeIfPresent(Int.self, forKey: .albumCount) ?? 0
         songCount = try c.decodeIfPresent(Int.self, forKey: .songCount) ?? 0
         overview = try c.decodeIfPresent(String.self, forKey: .overview) ?? ""
+        let rawRating = try c.decodeIfPresent(Double.self, forKey: .communityRating)
+        communityRating = rawRating.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     }
 }
 
@@ -437,6 +445,7 @@ public struct JellyfinTrack: Codable, Equatable, Sendable, Identifiable {
     public var parentIndexNumber: Int?
     public var genres: [String]
     public var tags: [String]
+    public var communityRating: Double?
 
     public var isPodcast: Bool {
         let tagTokens = JellyfinMetadataParser.splitMetadataValues(tags)
@@ -449,7 +458,7 @@ public struct JellyfinTrack: Codable, Equatable, Sendable, Identifiable {
             })
     }
 
-    public init(id: String = "", title: String = "", artist: String = "", album: String = "", albumId: String? = nil, durationMs: Int64 = 0, imageUrl: String? = nil, streamUrl: String = "", authHeader: String? = nil, container: String? = nil, hasLyrics: Bool = false, itemType: String = "Audio", isFavorite: Bool = false, playCount: Int = 0, playbackPositionMs: Int64 = 0, overview: String = "", playlistItemId: String? = nil, indexNumber: Int? = nil, parentIndexNumber: Int? = nil, genres: [String] = [], tags: [String] = []) {
+    public init(id: String = "", title: String = "", artist: String = "", album: String = "", albumId: String? = nil, durationMs: Int64 = 0, imageUrl: String? = nil, streamUrl: String = "", authHeader: String? = nil, container: String? = nil, hasLyrics: Bool = false, itemType: String = "Audio", isFavorite: Bool = false, playCount: Int = 0, playbackPositionMs: Int64 = 0, overview: String = "", playlistItemId: String? = nil, indexNumber: Int? = nil, parentIndexNumber: Int? = nil, genres: [String] = [], tags: [String] = [], communityRating: Double? = nil) {
         self.id = id
         self.title = title
         self.artist = artist
@@ -471,8 +480,9 @@ public struct JellyfinTrack: Codable, Equatable, Sendable, Identifiable {
         self.parentIndexNumber = parentIndexNumber
         self.genres = genres
         self.tags = tags
+        self.communityRating = communityRating.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
     }
-    enum CodingKeys: String, CodingKey { case id, title, artist, album, albumId, durationMs, imageUrl, streamUrl, authHeader, container, hasLyrics, itemType, isFavorite, playCount, playbackPositionMs, overview, playlistItemId, indexNumber, parentIndexNumber, genres, tags }
+    enum CodingKeys: String, CodingKey { case id, title, artist, album, albumId, durationMs, imageUrl, streamUrl, authHeader, container, hasLyrics, itemType, isFavorite, playCount, playbackPositionMs, overview, playlistItemId, indexNumber, parentIndexNumber, genres, tags, communityRating }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id) ?? ""
@@ -496,6 +506,186 @@ public struct JellyfinTrack: Codable, Equatable, Sendable, Identifiable {
         parentIndexNumber = try c.decodeIfPresent(Int.self, forKey: .parentIndexNumber)
         genres = try c.decodeIfPresent([String].self, forKey: .genres) ?? []
         tags = try c.decodeIfPresent([String].self, forKey: .tags) ?? []
+        let rawRating = try c.decodeIfPresent(Double.self, forKey: .communityRating)
+        communityRating = rawRating.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+    }
+}
+
+public enum MediaListSortOption: String, Codable, Equatable, Sendable, CaseIterable, Identifiable {
+    case RATING
+    case NAME
+    case RECENT
+    case DEFAULT_ORDER
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .RATING: return "按评分排序"
+        case .NAME: return "按名称排序"
+        case .RECENT: return "最新添加"
+        case .DEFAULT_ORDER: return "默认顺序"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .RATING: return "评分"
+        case .NAME: return "名称"
+        case .RECENT: return "最新"
+        case .DEFAULT_ORDER: return "默认"
+        }
+    }
+
+    public var jellyfinSortBy: String {
+        switch self {
+        case .RATING: return "CommunityRating,SortName"
+        case .NAME: return "SortName"
+        case .RECENT: return "DateCreated,SortName"
+        case .DEFAULT_ORDER: return "ParentIndexNumber,IndexNumber,SortName"
+        }
+    }
+
+    public var jellyfinSortOrder: String {
+        switch self {
+        case .RATING, .RECENT: return "Descending"
+        case .NAME, .DEFAULT_ORDER: return "Ascending"
+        }
+    }
+
+    public func menuLabel(defaultOrderLabel: String = "默认顺序") -> String {
+        switch self {
+        case .RATING: return "按评分排序 (高→低)"
+        case .NAME: return "按名称排序 (A→Z)"
+        case .RECENT: return "最新添加"
+        case .DEFAULT_ORDER: return defaultOrderLabel
+        }
+    }
+
+    public func chipLabel(defaultOrderShortLabel: String = "默认") -> String {
+        switch self {
+        case .RATING: return "按评分"
+        case .NAME: return "按名称"
+        case .RECENT: return "按最新"
+        case .DEFAULT_ORDER: return defaultOrderShortLabel
+        }
+    }
+}
+
+public enum MediaListSorter {
+    private static let zhLocale = Locale(identifier: "zh_CN")
+    private static let posixLocale = Locale(identifier: "en_US_POSIX")
+
+    private static func compareText(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        lhs.compare(rhs, options: [.caseInsensitive, .diacriticInsensitive], locale: zhLocale)
+    }
+
+    public static func formatRatingBadge(_ rating: Double?) -> String? {
+        guard let rating, rating.isFinite, rating > 0.0 else { return nil }
+        let rounded = (rating * 10.0).rounded() / 10.0
+        return String(format: "%.1f", locale: posixLocale, rounded)
+    }
+
+    public static func sortTracks(
+        _ tracks: [JellyfinTrack],
+        option: MediaListSortOption,
+        preferTrackIndexFallback: Bool = false
+    ) -> [JellyfinTrack] {
+        guard tracks.count > 1 else { return tracks }
+        switch option {
+        case .RATING:
+            return tracks.sorted { a, b in
+                let ra = a.communityRating.flatMap { $0.isFinite && $0 > 0.0 ? $0 : nil } ?? -1.0
+                let rb = b.communityRating.flatMap { $0.isFinite && $0 > 0.0 ? $0 : nil } ?? -1.0
+                if ra != rb { return ra > rb }
+                if preferTrackIndexFallback {
+                    let da = a.parentIndexNumber ?? Int.max
+                    let db = b.parentIndexNumber ?? Int.max
+                    if da != db { return da < db }
+                    let ia = a.indexNumber ?? Int.max
+                    let ib = b.indexNumber ?? Int.max
+                    if ia != ib { return ia < ib }
+                }
+                if a.playCount != b.playCount { return a.playCount > b.playCount }
+                return compareText(a.title, b.title) == .orderedAscending
+            }
+        case .NAME:
+            return tracks.sorted { a, b in
+                let titleCmp = compareText(a.title, b.title)
+                if titleCmp != .orderedSame { return titleCmp == .orderedAscending }
+                return compareText(a.artist, b.artist) == .orderedAscending
+            }
+        case .DEFAULT_ORDER:
+            guard preferTrackIndexFallback else { return tracks }
+            return tracks.sorted { a, b in
+                let da = a.parentIndexNumber ?? Int.max
+                let db = b.parentIndexNumber ?? Int.max
+                if da != db { return da < db }
+                let ia = a.indexNumber ?? Int.max
+                let ib = b.indexNumber ?? Int.max
+                if ia != ib { return ia < ib }
+                return compareText(a.title, b.title) == .orderedAscending
+            }
+        case .RECENT:
+            return tracks
+        }
+    }
+
+    public static func sortAlbums(
+        _ albums: [JellyfinAlbum],
+        option: MediaListSortOption
+    ) -> [JellyfinAlbum] {
+        guard albums.count > 1 else { return albums }
+        switch option {
+        case .RATING:
+            return albums.sorted { a, b in
+                let ra = a.communityRating.flatMap { $0.isFinite && $0 > 0.0 ? $0 : nil } ?? -1.0
+                let rb = b.communityRating.flatMap { $0.isFinite && $0 > 0.0 ? $0 : nil } ?? -1.0
+                if ra != rb { return ra > rb }
+                let ya = a.year ?? 0
+                let yb = b.year ?? 0
+                if ya != yb { return ya > yb }
+                return compareText(a.name, b.name) == .orderedAscending
+            }
+        case .NAME:
+            return albums.sorted { a, b in
+                let nameCmp = compareText(a.name, b.name)
+                if nameCmp != .orderedSame { return nameCmp == .orderedAscending }
+                return (a.year ?? 0) > (b.year ?? 0)
+            }
+        case .RECENT:
+            return albums.sorted { a, b in
+                let ya = a.year ?? 0
+                let yb = b.year ?? 0
+                if ya != yb { return ya > yb }
+                return compareText(a.name, b.name) == .orderedAscending
+            }
+        case .DEFAULT_ORDER:
+            return albums
+        }
+    }
+
+    public static func sortArtists(
+        _ artists: [JellyfinArtist],
+        option: MediaListSortOption
+    ) -> [JellyfinArtist] {
+        guard artists.count > 1 else { return artists }
+        switch option {
+        case .RATING:
+            return artists.sorted { a, b in
+                let ra = a.communityRating.flatMap { $0.isFinite && $0 > 0.0 ? $0 : nil } ?? -1.0
+                let rb = b.communityRating.flatMap { $0.isFinite && $0 > 0.0 ? $0 : nil } ?? -1.0
+                if ra != rb { return ra > rb }
+                if a.songCount != b.songCount { return a.songCount > b.songCount }
+                return compareText(a.name, b.name) == .orderedAscending
+            }
+        case .NAME:
+            return artists.sorted { a, b in
+                compareText(a.name, b.name) == .orderedAscending
+            }
+        case .RECENT, .DEFAULT_ORDER:
+            return artists
+        }
     }
 }
 
@@ -564,7 +754,7 @@ public struct AiConfig: Codable, Equatable, Sendable {
 
 public struct AppSettings: Codable, Equatable, Sendable {
     public static let defaultGitHubReleaseRepo = "skymilong/NeonAuraPlay"
-    public static let defaultAppVersion = "1.0.20"
+    public static let defaultAppVersion = "1.0.21"
     public var appMode: AppMode
     public var videoSubMode: VideoSubMode
     public var videoDefaultSpeed: Double

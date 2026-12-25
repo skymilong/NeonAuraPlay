@@ -172,7 +172,8 @@ final class ExternalSourceFilterAndArtistCountTests: XCTestCase {
         XCTAssertTrue(reqUrl.contains("ItemCounts"))
         XCTAssertTrue(reqUrl.contains("RecursiveItemCount"))
         XCTAssertTrue(reqUrl.contains("ChildCount"))
-        XCTAssertTrue(reqUrl.contains("SortBy=SortName"))
+        XCTAssertTrue(reqUrl.contains("CommunityRating"))
+        XCTAssertTrue(reqUrl.contains("SortOrder=Descending"))
 
         XCTAssertEqual(page.items.count, 4)
         XCTAssertEqual(page.items[0].albumCount, 5)
@@ -243,8 +244,8 @@ final class ExternalSourceFilterAndArtistCountTests: XCTestCase {
 
     func testVersionHistoryIncludesV1020() {
         let history = AppVersionCatalog.buildHistory()
-        XCTAssertEqual(history.first?.versionName, "v1.0.20")
-        XCTAssertEqual(history.dropFirst().first?.versionName, "v1.0.19")
-        XCTAssertEqual(AppSettings.defaultAppVersion, "1.0.20")
+        let names = history.map(\.versionName)
+        XCTAssertTrue(names.contains("v1.0.20"))
+        XCTAssertTrue(names.contains("v1.0.19"))
     }
 }

@@ -204,6 +204,12 @@ struct JellyfinMusicScreen: View {
                     }
                     .buttonStyle(NeonSecondaryButtonStyle(compact: true))
                     Spacer()
+                    MediaSortSelectorChip(
+                        selected: store.music.favoriteTrackSort,
+                        options: [.RATING, .NAME, .RECENT]
+                    ) { option in
+                        store.setFavoriteTrackSort(option)
+                    }
                 }
 
                 LazyVStack(spacing: 8) {
@@ -232,6 +238,21 @@ struct JellyfinMusicScreen: View {
             )
         } else {
             VStack(alignment: .leading, spacing: 12) {
+                if !isAudiobookLibrary {
+                    HStack {
+                        let total = max(list.count, store.music.albumsTotalCount)
+                        Text("共 \(total) 张专辑")
+                            .font(theme.captionFont(12, weight: .medium))
+                            .foregroundStyle(theme.textSecondary)
+                        Spacer()
+                        MediaSortSelectorChip(
+                            selected: store.music.libraryAlbumSort,
+                            options: [.RATING, .NAME, .RECENT]
+                        ) { option in
+                            store.setLibraryAlbumSort(option)
+                        }
+                    }
+                }
                 if store.music.libraryDisplayLayout == .GRID {
                     let minWidth: CGFloat = isRegular ? 168 : 144
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: minWidth), spacing: 12)], spacing: 14) {
@@ -254,10 +275,14 @@ struct JellyfinMusicScreen: View {
                                         .font(theme.bodyFont(13.5, weight: .semibold))
                                         .foregroundStyle(theme.textPrimary)
                                         .lineLimit(1)
-                                    Text("\(album.artist)\(album.year.map { " · \($0)" } ?? "")")
-                                        .font(theme.captionFont(11.5))
-                                        .foregroundStyle(theme.textSecondary)
-                                        .lineLimit(1)
+                                    HStack(spacing: 5) {
+                                        Text("\(album.artist)\(album.year.map { " · \($0)" } ?? "")")
+                                            .font(theme.captionFont(11.5))
+                                            .foregroundStyle(theme.textSecondary)
+                                            .lineLimit(1)
+                                        Spacer(minLength: 2)
+                                        MediaRatingBadge(rating: album.communityRating, compact: true)
+                                    }
                                 }
                             }
                             .buttonStyle(.plain)
@@ -281,10 +306,13 @@ struct JellyfinMusicScreen: View {
                                     )
                                     .frame(width: 52, height: 52)
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(album.name)
-                                            .font(theme.bodyFont(14, weight: .semibold))
-                                            .foregroundStyle(theme.textPrimary)
-                                            .lineLimit(1)
+                                        HStack(spacing: 6) {
+                                            Text(album.name)
+                                                .font(theme.bodyFont(14, weight: .semibold))
+                                                .foregroundStyle(theme.textPrimary)
+                                                .lineLimit(1)
+                                            MediaRatingBadge(rating: album.communityRating, compact: true)
+                                        }
                                         Text("\(album.artist)\(album.year.map { " · \($0)" } ?? "")\(album.songCount > 0 ? " · \(album.songCount) \(isAudiobookLibrary ? "集" : "首")" : "")")
                                             .font(theme.captionFont(12))
                                             .foregroundStyle(theme.textSecondary)
@@ -323,6 +351,20 @@ struct JellyfinMusicScreen: View {
             NeonEmptyStateView(icon: "person.2.fill", title: "暂无歌手", message: "切换媒体库或刷新加载歌手目录。")
         } else {
             VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    let total = max(store.music.artists.count, store.music.artistsTotalCount)
+                    Text("共 \(total) 位歌手")
+                        .font(theme.captionFont(12, weight: .medium))
+                        .foregroundStyle(theme.textSecondary)
+                    Spacer()
+                    MediaSortSelectorChip(
+                        selected: store.music.libraryArtistSort,
+                        options: [.RATING, .NAME, .RECENT]
+                    ) { option in
+                        store.setLibraryArtistSort(option)
+                    }
+                }
+
                 let minWidth: CGFloat = isRegular ? 156 : 132
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: minWidth), spacing: 12)], spacing: 14) {
                     ForEach(store.music.artists) { artist in
@@ -337,11 +379,14 @@ struct JellyfinMusicScreen: View {
                                     .font(theme.bodyFont(13.5, weight: .semibold))
                                     .foregroundStyle(theme.textPrimary)
                                     .lineLimit(1)
-                                if let counts = formatArtistCountsSubtitle(albumCount: artist.albumCount, songCount: artist.songCount) {
-                                    Text(counts)
-                                        .font(theme.captionFont(11))
-                                        .foregroundStyle(theme.textMuted)
-                                        .lineLimit(1)
+                                HStack(spacing: 5) {
+                                    if let counts = formatArtistCountsSubtitle(albumCount: artist.albumCount, songCount: artist.songCount) {
+                                        Text(counts)
+                                            .font(theme.captionFont(11))
+                                            .foregroundStyle(theme.textMuted)
+                                            .lineLimit(1)
+                                    }
+                                    MediaRatingBadge(rating: artist.communityRating, compact: true)
                                 }
                             }
                             .neonCard(padding: 10)
@@ -509,6 +554,8 @@ struct JellyfinTrackRow: View {
                             .padding(.vertical, 1)
                             .background(RoundedRectangle(cornerRadius: 4).fill(theme.secondarySoft))
                     }
+
+                    MediaRatingBadge(rating: track.communityRating, compact: true)
                 }
 
                 HStack(spacing: 5) {

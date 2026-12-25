@@ -89,9 +89,14 @@ struct JellyfinArtistDetailView: View {
                                         .foregroundStyle(theme.textPrimary)
                                         .lineLimit(1)
                                     if let y = latest.year {
-                                        Text("\(y) · \(latest.songCount > 0 ? "\(latest.songCount) 首" : "专辑")")
-                                            .font(theme.captionFont(11.5))
-                                            .foregroundStyle(theme.textSecondary)
+                                        HStack(spacing: 6) {
+                                            Text("\(y) · \(latest.songCount > 0 ? "\(latest.songCount) 首" : "专辑")")
+                                                .font(theme.captionFont(11.5))
+                                                .foregroundStyle(theme.textSecondary)
+                                            MediaRatingBadge(rating: latest.communityRating, compact: true)
+                                        }
+                                    } else {
+                                        MediaRatingBadge(rating: latest.communityRating, compact: true)
                                     }
                                 }
                                 Spacer()
@@ -104,7 +109,7 @@ struct JellyfinArtistDetailView: View {
                         .buttonStyle(.plain)
                     }
 
-                    // Segmented Tab Bar: 音乐 / 专辑
+                    // Segmented Tab Bar: 音乐 / 专辑 + Sort Selector
                     HStack(spacing: 8) {
                         ForEach(ArtistTab.allCases) { tab in
                             let active = selectedTab == tab
@@ -131,6 +136,21 @@ struct JellyfinArtistDetailView: View {
                             .buttonStyle(.plain)
                         }
                         Spacer()
+                        if selectedTab == .songs || !inlineQuery.trimmed.isEmpty {
+                            MediaSortSelectorChip(
+                                selected: store.music.collectionTrackSort == .DEFAULT_ORDER ? .RATING : store.music.collectionTrackSort,
+                                options: [.RATING, .NAME, .RECENT]
+                            ) { option in
+                                store.setCollectionTrackSort(option)
+                            }
+                        } else {
+                            MediaSortSelectorChip(
+                                selected: store.music.artistAlbumSort == .DEFAULT_ORDER ? .RATING : store.music.artistAlbumSort,
+                                options: [.RATING, .NAME, .RECENT]
+                            ) { option in
+                                store.setArtistAlbumSort(option)
+                            }
+                        }
                     }
                     .padding(.top, 2)
 
@@ -183,10 +203,13 @@ struct JellyfinArtistDetailView: View {
                                                 .font(theme.bodyFont(13.5, weight: .semibold))
                                                 .foregroundStyle(theme.textPrimary)
                                                 .lineLimit(1)
-                                            if let year = album.year {
-                                                Text("\(year)")
-                                                    .font(theme.captionFont(11.5))
-                                                    .foregroundStyle(theme.textSecondary)
+                                            HStack(spacing: 6) {
+                                                if let year = album.year {
+                                                    Text("\(year)")
+                                                        .font(theme.captionFont(11.5))
+                                                        .foregroundStyle(theme.textSecondary)
+                                                }
+                                                MediaRatingBadge(rating: album.communityRating, compact: true)
                                             }
                                         }
                                     }
@@ -260,10 +283,13 @@ struct JellyfinArtistDetailView: View {
                     store.music.collectionTracksTotalCount,
                     store.music.collectionTracks.count
                 )
-                if let subtitle = formatArtistCountsSubtitle(albumCount: effectiveAlbums, songCount: effectiveSongs) {
-                    Text(subtitle)
-                        .font(theme.captionFont(12.5, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.8))
+                HStack(spacing: 8) {
+                    if let subtitle = formatArtistCountsSubtitle(albumCount: effectiveAlbums, songCount: effectiveSongs) {
+                        Text(subtitle)
+                            .font(theme.captionFont(12.5, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.8))
+                    }
+                    MediaRatingBadge(rating: artist.communityRating, onDarkSurface: true)
                 }
             }
 
@@ -410,6 +436,7 @@ struct JellyfinAlbumDetailView: View {
                             }
                             let total = store.music.collectionTracksTotalCount > 0 ? store.music.collectionTracksTotalCount : store.music.collectionTracks.count
                             Text("· \(total) 首曲目")
+                            MediaRatingBadge(rating: album.communityRating, onDarkSurface: true)
                         }
                         .font(theme.captionFont(12))
                         .foregroundStyle(.white.opacity(0.75))
@@ -471,12 +498,32 @@ struct JellyfinAlbumDetailView: View {
                     } else if visibleTracks.isEmpty {
                         NeonEmptyStateView(icon: "opticaldisc", title: inlineQuery.trimmed.isEmpty ? "专辑暂无曲目" : "未筛选到匹配歌曲", message: "尝试清空筛选词或刷新媒体库。")
                     } else {
+                        HStack {
+                            let total = inlineQuery.trimmed.isEmpty
+                                ? max(visibleTracks.count, store.music.collectionTracksTotalCount)
+                                : visibleTracks.count
+                            Text("曲目列表 (\(total))")
+                                .font(theme.captionFont(12, weight: .medium))
+                                .foregroundStyle(theme.textSecondary)
+                            Spacer()
+                            MediaSortSelectorChip(
+                                selected: store.music.collectionTrackSort,
+                                options: [.RATING, .NAME, .RECENT, .DEFAULT_ORDER],
+                                defaultOrderLabel: "专辑曲序",
+                                defaultOrderShortLabel: "曲序"
+                            ) { option in
+                                store.setCollectionTrackSort(option)
+                            }
+                        }
+
                         LazyVStack(spacing: 8) {
                             ForEach(Array(visibleTracks.enumerated()), id: \.element.id) { idx, track in
                                 JellyfinTrackRow(
                                     track: track,
                                     isPlaying: store.music.currentTrack?.id == track.id,
-                                    indexNumber: track.indexNumber ?? (idx + 1),
+                                    indexNumber: store.music.collectionTrackSort == .DEFAULT_ORDER
+                                        ? (track.indexNumber ?? (idx + 1))
+                                        : (idx + 1),
                                     onPlay: { store.playMusic(track, queue: visibleTracks) },
                                     onAddToPlaylist: { addToPlaylistTrack = track }
                                 )
@@ -663,6 +710,21 @@ struct JellyfinPlaylistDetailView: View {
                     } else if visibleTracks.isEmpty {
                         NeonEmptyStateView(icon: "music.note", title: inlineQuery.trimmed.isEmpty ? "歌单暂无曲目" : "未筛选到匹配歌曲", message: "在曲目菜单中选择「添加到歌单」即可充实此歌单。")
                     } else {
+                        HStack {
+                            Text("歌单曲目 (\(visibleTracks.count))")
+                                .font(theme.captionFont(12, weight: .medium))
+                                .foregroundStyle(theme.textSecondary)
+                            Spacer()
+                            MediaSortSelectorChip(
+                                selected: store.music.collectionTrackSort == .RECENT ? .RATING : store.music.collectionTrackSort,
+                                options: [.RATING, .NAME, .DEFAULT_ORDER],
+                                defaultOrderLabel: "歌单顺序",
+                                defaultOrderShortLabel: "原序"
+                            ) { option in
+                                store.setCollectionTrackSort(option)
+                            }
+                        }
+
                         LazyVStack(spacing: 8) {
                             ForEach(Array(visibleTracks.enumerated()), id: \.element.id) { idx, track in
                                 JellyfinTrackRow(

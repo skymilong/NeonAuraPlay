@@ -239,6 +239,7 @@ public final class JellyfinApiClient {
             let rawParentIndex = (item["ParentIndexNumber"] as? NSNumber)?.intValue
             let genres = parseStringArrayField(item, key: "Genres")
             let tags = parseStringArrayField(item, key: "Tags")
+            let communityRating = Self.parseItemRating(item)
             return JellyfinTrack(
                 id: item.string("Id"),
                 title: item.string("Name"),
@@ -260,9 +261,22 @@ public final class JellyfinApiClient {
                 indexNumber: rawIndex.flatMap { $0 > 0 ? $0 : nil },
                 parentIndexNumber: rawParentIndex.flatMap { $0 > 0 ? $0 : nil },
                 genres: genres,
-                tags: tags
+                tags: tags,
+                communityRating: communityRating
             )
         }
+    }
+
+    public static func parseItemRating(_ item: [String: Any]) -> Double? {
+        if let num = item["CommunityRating"] as? NSNumber {
+            let v = num.doubleValue
+            if v.isFinite && v > 0.0 { return v }
+        }
+        if let num = item["CriticRating"] as? NSNumber {
+            let v = num.doubleValue
+            if v.isFinite && v > 0.0 { return v }
+        }
+        return nil
     }
 
     private func parseStringArrayField(_ item: [String: Any], key: String) -> [String] {
@@ -282,7 +296,8 @@ public final class JellyfinApiClient {
                 itemType: item.string("Type", "MusicAlbum"),
                 overview: item.string("Overview"),
                 genres: parseStringArrayField(item, key: "Genres"),
-                tags: parseStringArrayField(item, key: "Tags")
+                tags: parseStringArrayField(item, key: "Tags"),
+                communityRating: Self.parseItemRating(item)
             )
         }
     }
@@ -323,7 +338,7 @@ public final class JellyfinApiClient {
         return item
     }
 
-    private let trackFields = "RunTimeTicks,AlbumId,ParentId,Artists,Container,HasLyrics,UserData,Overview,MediaSources,Genres,Tags"
+    private let trackFields = "RunTimeTicks,AlbumId,ParentId,Artists,Container,HasLyrics,UserData,Overview,MediaSources,Genres,Tags,CommunityRating"
 
     /// Fetches a single Jellyfin audio track directly by its `itemId`, returning `nil` cleanly on HTTP 404
     /// (for example while Jellyfin is re-indexing a replaced audio file into a new item ID).
@@ -484,7 +499,7 @@ public final class JellyfinApiClient {
 
     public static func buildFavoriteFetchRequests(userId: String, parentId: String? = nil, limit: Int = 200) -> [(path: String, query: [String: String])] {
         let cleanUser = userId.trimmed
-        let fields = "Genres,Overview,PrimaryImageAspectRatio,MediaSources,UserData"
+        let fields = "RunTimeTicks,AlbumId,Artists,Container,HasLyrics,Genres,Overview,PrimaryImageAspectRatio,MediaSources,UserData,CommunityRating"
         let safeLimit = String(max(1, limit))
         var candidates: [(path: String, query: [String: String])] = []
         let appendParent: ([String: String]) -> [String: String] = { base in
@@ -501,7 +516,7 @@ public final class JellyfinApiClient {
                 "Filters": "IsFavorite",
                 "EnableUserData": "true",
                 "Fields": fields,
-                "SortBy": "DateCreated",
+                "SortBy": "CommunityRating,SortName",
                 "SortOrder": "Descending",
                 "Limit": safeLimit
             ])
@@ -515,7 +530,7 @@ public final class JellyfinApiClient {
                 "Filters": "IsFavorite",
                 "EnableUserData": "true",
                 "Fields": fields,
-                "SortBy": "DateCreated",
+                "SortBy": "CommunityRating,SortName",
                 "SortOrder": "Descending",
                 "Limit": safeLimit
             ])
@@ -530,7 +545,7 @@ public final class JellyfinApiClient {
                 "IsFavorite": "true",
                 "EnableUserData": "true",
                 "Fields": fields,
-                "SortBy": "DateCreated",
+                "SortBy": "CommunityRating,SortName",
                 "SortOrder": "Descending",
                 "Limit": safeLimit
             ])
@@ -545,7 +560,7 @@ public final class JellyfinApiClient {
                 "IsFavorite": "true",
                 "EnableUserData": "true",
                 "Fields": fields,
-                "SortBy": "DateCreated",
+                "SortBy": "CommunityRating,SortName",
                 "SortOrder": "Descending",
                 "Limit": safeLimit
             ])
@@ -558,8 +573,8 @@ public final class JellyfinApiClient {
                 "Recursive": "true",
                 "EnableUserData": "true",
                 "Filters": "IsFavorite",
-                "SortBy": "SortName",
-                "SortOrder": "Ascending",
+                "SortBy": "CommunityRating,SortName",
+                "SortOrder": "Descending",
                 "Fields": fields,
                 "Limit": safeLimit
             ])
@@ -739,14 +754,33 @@ public final class JellyfinApiClient {
         try await fetchArtistsPaged(config, parentId: parentId, searchTerm: searchTerm, startIndex: 0, limit: 150).items
     }
 
-    public func fetchArtistsPaged(_ config: JellyfinConfig, parentId: String? = nil, searchTerm: String? = nil, startIndex: Int = 0, limit: Int = 60) async throws -> JellyfinPage<JellyfinArtist> {
+    public func fetchArtistsPaged(
+        _ config: JellyfinConfig,
+        parentId: String? = nil,
+        searchTerm: String? = nil,
+        startIndex: Int = 0,
+        limit: Int = 60,
+        sortBy: String? = nil,
+        sortOrder: String? = nil
+    ) async throws -> JellyfinPage<JellyfinArtist> {
         let safeStart = max(0, startIndex), safeLimit = max(1, limit)
+        let effectiveSortBy = sortBy?.trimmed.nonEmpty ?? "CommunityRating,SortName"
+        let effectiveSortOrder: String
+        if let rawOrder = sortOrder?.trimmed, rawOrder.caseInsensitiveCompare("Descending") == .orderedSame {
+            effectiveSortOrder = "Descending"
+        } else if let rawOrder = sortOrder?.trimmed, rawOrder.caseInsensitiveCompare("Ascending") == .orderedSame {
+            effectiveSortOrder = "Ascending"
+        } else if effectiveSortBy.lowercased().hasPrefix("communityrating") {
+            effectiveSortOrder = "Descending"
+        } else {
+            effectiveSortOrder = "Ascending"
+        }
         var query: [String: String] = [
             "UserId": config.userId,
             "Recursive": "true",
-            "SortBy": "SortName",
-            "SortOrder": "Ascending",
-            "Fields": "PrimaryImageAspectRatio,Overview,ItemCounts,ChildCount,RecursiveItemCount",
+            "SortBy": effectiveSortBy,
+            "SortOrder": effectiveSortOrder,
+            "Fields": "PrimaryImageAspectRatio,Overview,ItemCounts,ChildCount,RecursiveItemCount,CommunityRating",
             "StartIndex": String(safeStart),
             "Limit": String(safeLimit)
         ]
@@ -796,7 +830,8 @@ public final class JellyfinApiClient {
             imageUrl: imageUrl,
             albumCount: albumCount,
             songCount: songCount,
-            overview: row.string("Overview")
+            overview: row.string("Overview"),
+            communityRating: parseItemRating(row)
         )
     }
 
@@ -811,16 +846,29 @@ public final class JellyfinApiClient {
         searchTerm: String? = nil,
         includeFolders: Bool = false,
         startIndex: Int = 0,
-        limit: Int = 60
+        limit: Int = 60,
+        sortBy: String? = nil,
+        sortOrder: String? = nil
     ) async throws -> JellyfinPage<JellyfinAlbum> {
         let safeStart = max(0, startIndex), safeLimit = max(1, limit)
         let types = (includeFolders && (artistId?.trimmed.isEmpty ?? true)) ? "MusicAlbum,Book" : "MusicAlbum"
+        let effectiveSortBy = sortBy?.trimmed.nonEmpty ?? (includeFolders ? "DateCreated,SortName" : "CommunityRating,SortName")
+        let effectiveSortOrder: String
+        if let rawOrder = sortOrder?.trimmed, rawOrder.caseInsensitiveCompare("Ascending") == .orderedSame {
+            effectiveSortOrder = "Ascending"
+        } else if let rawOrder = sortOrder?.trimmed, rawOrder.caseInsensitiveCompare("Descending") == .orderedSame {
+            effectiveSortOrder = "Descending"
+        } else if effectiveSortBy.lowercased().hasPrefix("sortname") {
+            effectiveSortOrder = "Ascending"
+        } else {
+            effectiveSortOrder = "Descending"
+        }
         var query: [String: String] = [
             "IncludeItemTypes": types,
             "Recursive": "true",
-            "Fields": "PrimaryImageAspectRatio,ChildCount,Overview,Genres,Tags",
-            "SortBy": "SortName",
-            "SortOrder": "Ascending",
+            "Fields": "PrimaryImageAspectRatio,ChildCount,Overview,Genres,Tags,CommunityRating",
+            "SortBy": effectiveSortBy,
+            "SortOrder": effectiveSortOrder,
             "StartIndex": String(safeStart),
             "Limit": String(safeLimit)
         ]
@@ -935,7 +983,7 @@ public final class JellyfinApiClient {
     }
 
     public func fetchLatestAdditions(_ config: JellyfinConfig, parentId: String? = nil, limit: Int = 20) async throws -> [JellyfinAlbum] {
-        var query = ["IncludeItemTypes": "MusicAlbum,AudioBook", "Fields": "Overview,ChildCount,Genres,Tags", "Limit": String(limit)]; query["ParentId"] = parentId
+        var query = ["IncludeItemTypes": "MusicAlbum,AudioBook", "Fields": "Overview,ChildCount,Genres,Tags,CommunityRating", "Limit": String(limit)]; query["ParentId"] = parentId
         return try parseAlbums(await send(config, path: "/Users/\(config.userId)/Items/Latest", query: query).data, config: config)
     }
 
