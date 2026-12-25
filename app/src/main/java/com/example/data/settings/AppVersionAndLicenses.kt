@@ -137,6 +137,16 @@ object AppVersionCatalog {
     fun buildHistory(currentVersionName: String = BuildConfig.VERSION_NAME): List<AppReleaseEntry> = listOf(
         AppReleaseEntry(
             versionName = "v$currentVersionName",
+            title = "多音源分组筛选与无损徽章、顶部防遮挡提示优化及歌手歌曲数修复",
+            highlights = listOf(
+                "【新特性】外部搜索页与播放页换源面板新增横向音源筛选 Tab（全部 / OpenSubsonic无损 / HiCN无损 / 聚合音源 / 百度网盘 / B站 / YouTube），直观展示各音源命中数并支持按源拉取与筛选",
+                "【新特性】候选曲目卡片新增按音源大类着色的彩色音源徽章与 FLAC/HQ 音质标，并为 OpenSubsonic 无损源标注每日 20 首下载限额提示",
+                "【优化】全局 Toast 移至顶部安全区轻浮展示并支持轻点关闭，同时移除按钮或页面已有明确反馈的冗余提示，彻底避免遮挡底部导航与播放操作",
+                "【修复】修复歌手列表与搜索结果中歌手歌曲数、专辑数一直显示为 0 的问题，补全 Jellyfin 计数拉取并联动已加载曲库与歌手详情自动回填真实数量"
+            )
+        ),
+        AppReleaseEntry(
+            versionName = "v1.0.19",
             title = "播放页一键换源试听与无缝热切续播、同名歌曲入库判定修复",
             highlights = listOf(
                 "【新特性】全屏音乐播放页右上角新增「换源」入口（需配置音乐扩展服务），打开毛玻璃换源面板可自动带入歌名与歌手检索候选音源并支持编辑重搜",
