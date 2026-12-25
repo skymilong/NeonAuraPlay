@@ -95,11 +95,11 @@ internal object MediaCacheKeys {
     fun libraryKey(accountScope: String, libraryId: String?): String =
         "$accountScope|lib:${libraryId.orEmpty().ifBlank { "__default__" }}"
 
-    fun artistKey(accountScope: String, artistId: String): String =
-        "$accountScope|artist:$artistId"
+    fun artistKey(accountScope: String, artistId: String, sortKey: String = "RATING"): String =
+        "$accountScope|artist:$artistId|sort:$sortKey"
 
-    fun albumKey(accountScope: String, albumId: String): String =
-        "$accountScope|album:$albumId"
+    fun albumKey(accountScope: String, albumId: String, sortKey: String = "RATING"): String =
+        "$accountScope|album:$albumId|sort:$sortKey"
 
     fun playlistKey(accountScope: String, playlistId: String): String =
         "$accountScope|playlist:$playlistId"

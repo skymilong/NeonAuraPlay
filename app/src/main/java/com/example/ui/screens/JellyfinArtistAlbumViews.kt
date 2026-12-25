@@ -56,6 +56,9 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.data.model.JellyfinAlbum
 import com.example.data.model.JellyfinArtist
+import com.example.data.model.MediaListSortOption
+import com.example.ui.components.MediaRatingBadge
+import com.example.ui.components.MediaSortSelectorChip
 import com.example.ui.theme.KtvTheme
 import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianSurface
@@ -72,6 +75,10 @@ internal fun LibraryLayoutHeaderRow(
     title: String,
     layout: MusicLibraryDisplayLayout,
     onToggleLayout: () -> Unit,
+    sortOption: MediaListSortOption? = null,
+    sortOptions: List<MediaListSortOption> = emptyList(),
+    onSelectSort: ((MediaListSortOption) -> Unit)? = null,
+    sortTestTag: String = "library_sort_btn",
     modifier: Modifier = Modifier
 ) {
     val tokens = KtvTheme.tokens
@@ -92,27 +99,40 @@ internal fun LibraryLayoutHeaderRow(
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        Spacer(Modifier.width(8.dp))
-        OutlinedButton(
-            onClick = onToggleLayout,
-            shape = RoundedCornerShape(999.dp),
-            border = BorderStroke(tokens.borderWidth, tokens.border),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            modifier = Modifier.testTag("music_library_layout_toggle_btn")
+        Spacer(Modifier.width(6.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Icon(
-                imageVector = if (isGrid) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
-                contentDescription = if (isGrid) "切换为列表视图" else "切换为方块视图",
-                tint = tokens.accent,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(Modifier.width(5.dp))
-            Text(
-                text = if (isGrid) "切列表" else "切方块",
-                style = MaterialTheme.typography.labelMedium,
-                color = tokens.textPrimary,
-                fontWeight = FontWeight.Medium
-            )
+            if (sortOption != null && sortOptions.isNotEmpty() && onSelectSort != null) {
+                MediaSortSelectorChip(
+                    selectedOption = sortOption,
+                    options = sortOptions,
+                    onSelectOption = onSelectSort,
+                    testTag = sortTestTag
+                )
+            }
+            OutlinedButton(
+                onClick = onToggleLayout,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(tokens.borderWidth, tokens.border),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("music_library_layout_toggle_btn")
+            ) {
+                Icon(
+                    imageVector = if (isGrid) Icons.AutoMirrored.Filled.ViewList else Icons.Default.GridView,
+                    contentDescription = if (isGrid) "切换为列表视图" else "切换为方块视图",
+                    tint = tokens.accent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(5.dp))
+                Text(
+                    text = if (isGrid) "切列表" else "切方块",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = tokens.textPrimary,
+                    fontWeight = FontWeight.Medium
+                )
+            }
         }
     }
 }
@@ -190,6 +210,8 @@ internal fun JellyfinArtistsBrowser(
     searchQuery: String,
     layout: MusicLibraryDisplayLayout,
     onToggleLayout: () -> Unit,
+    sortOption: MediaListSortOption? = null,
+    onSelectSort: ((MediaListSortOption) -> Unit)? = null,
     onSelectArtist: (JellyfinArtist) -> Unit,
     topHeader: (@Composable () -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -198,6 +220,7 @@ internal fun JellyfinArtistsBrowser(
     val safeTotal = maxOf(artists.size, totalCount)
     val countLabel = if (hasMore && safeTotal > artists.size) "${artists.size} / $safeTotal" else "$safeTotal"
     val headerTitle = if (searchQuery.isBlank()) "全部歌手 ($countLabel)" else "歌手搜索结果 ($countLabel)"
+    val artistSortOptions = listOf(MediaListSortOption.RATING, MediaListSortOption.NAME)
 
     when {
         isLoading && artists.isEmpty() -> {
@@ -208,7 +231,15 @@ internal fun JellyfinArtistsBrowser(
             ) {
                 if (topHeader != null) item(key = "top_header") { topHeader() }
                 item(key = "layout_header") {
-                    LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
+                    LibraryLayoutHeaderRow(
+                        title = headerTitle,
+                        layout = layout,
+                        onToggleLayout = onToggleLayout,
+                        sortOption = sortOption,
+                        sortOptions = artistSortOptions,
+                        onSelectSort = onSelectSort,
+                        sortTestTag = "library_artists_sort_btn"
+                    )
                 }
                 item(key = "loading") {
                     Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
@@ -225,7 +256,15 @@ internal fun JellyfinArtistsBrowser(
             ) {
                 if (topHeader != null) item(key = "top_header") { topHeader() }
                 item(key = "layout_header") {
-                    LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
+                    LibraryLayoutHeaderRow(
+                        title = headerTitle,
+                        layout = layout,
+                        onToggleLayout = onToggleLayout,
+                        sortOption = sortOption,
+                        sortOptions = artistSortOptions,
+                        onSelectSort = onSelectSort,
+                        sortTestTag = "library_artists_sort_btn"
+                    )
                 }
                 item(key = "empty") {
                     Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
@@ -268,7 +307,15 @@ internal fun JellyfinArtistsBrowser(
                     }
                 }
                 item(key = "layout_header", span = { GridItemSpan(maxLineSpan) }) {
-                    LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
+                    LibraryLayoutHeaderRow(
+                        title = headerTitle,
+                        layout = layout,
+                        onToggleLayout = onToggleLayout,
+                        sortOption = sortOption,
+                        sortOptions = artistSortOptions,
+                        onSelectSort = onSelectSort,
+                        sortTestTag = "library_artists_sort_btn"
+                    )
                 }
                 items(artists, key = { it.id }) { artist ->
                     ArtistSquareCard(
@@ -312,7 +359,15 @@ internal fun JellyfinArtistsBrowser(
             ) {
                 if (topHeader != null) item(key = "top_header") { topHeader() }
                 item(key = "layout_header") {
-                    LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
+                    LibraryLayoutHeaderRow(
+                        title = headerTitle,
+                        layout = layout,
+                        onToggleLayout = onToggleLayout,
+                        sortOption = sortOption,
+                        sortOptions = artistSortOptions,
+                        onSelectSort = onSelectSort,
+                        sortTestTag = "library_artists_sort_btn"
+                    )
                 }
                 items(artists, key = { it.id }) { artist ->
                     ArtistListRow(
@@ -346,6 +401,8 @@ internal fun JellyfinAlbumsBrowser(
     searchQuery: String,
     layout: MusicLibraryDisplayLayout,
     onToggleLayout: () -> Unit,
+    sortOption: MediaListSortOption? = null,
+    onSelectSort: ((MediaListSortOption) -> Unit)? = null,
     onSelectAlbum: (JellyfinAlbum) -> Unit,
     subscribedAlbumIds: Set<String> = emptySet(),
     unreadCountByAlbumId: Map<String, Int> = emptyMap(),
@@ -363,6 +420,7 @@ internal fun JellyfinAlbumsBrowser(
         searchQuery.isBlank() -> "全部专辑 ($countLabel)"
         else -> "专辑搜索结果 ($countLabel)"
     }
+    val albumSortOptions = listOf(MediaListSortOption.RATING, MediaListSortOption.NAME, MediaListSortOption.RECENT)
 
     when {
         isLoading && albums.isEmpty() -> {
@@ -373,7 +431,15 @@ internal fun JellyfinAlbumsBrowser(
             ) {
                 if (topHeader != null) item(key = "top_header") { topHeader() }
                 item(key = "layout_header") {
-                    LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
+                    LibraryLayoutHeaderRow(
+                        title = headerTitle,
+                        layout = layout,
+                        onToggleLayout = onToggleLayout,
+                        sortOption = sortOption,
+                        sortOptions = albumSortOptions,
+                        onSelectSort = onSelectSort,
+                        sortTestTag = "library_albums_sort_btn"
+                    )
                 }
                 item(key = "loading") {
                     Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
@@ -390,7 +456,15 @@ internal fun JellyfinAlbumsBrowser(
             ) {
                 if (topHeader != null) item(key = "top_header") { topHeader() }
                 item(key = "layout_header") {
-                    LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
+                    LibraryLayoutHeaderRow(
+                        title = headerTitle,
+                        layout = layout,
+                        onToggleLayout = onToggleLayout,
+                        sortOption = sortOption,
+                        sortOptions = albumSortOptions,
+                        onSelectSort = onSelectSort,
+                        sortTestTag = "library_albums_sort_btn"
+                    )
                 }
                 item(key = "empty") {
                     Box(Modifier.fillMaxWidth().padding(vertical = 48.dp), contentAlignment = Alignment.Center) {
@@ -435,7 +509,15 @@ internal fun JellyfinAlbumsBrowser(
                     }
                 }
                 item(key = "layout_header", span = { GridItemSpan(maxLineSpan) }) {
-                    LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
+                    LibraryLayoutHeaderRow(
+                        title = headerTitle,
+                        layout = layout,
+                        onToggleLayout = onToggleLayout,
+                        sortOption = sortOption,
+                        sortOptions = albumSortOptions,
+                        onSelectSort = onSelectSort,
+                        sortTestTag = "library_albums_sort_btn"
+                    )
                 }
                 items(albums, key = { it.id }) { album ->
                     val unreadForAlbum = unreadCountByAlbumId[album.id] ?: 0
@@ -483,7 +565,15 @@ internal fun JellyfinAlbumsBrowser(
             ) {
                 if (topHeader != null) item(key = "top_header") { topHeader() }
                 item(key = "layout_header") {
-                    LibraryLayoutHeaderRow(title = headerTitle, layout = layout, onToggleLayout = onToggleLayout)
+                    LibraryLayoutHeaderRow(
+                        title = headerTitle,
+                        layout = layout,
+                        onToggleLayout = onToggleLayout,
+                        sortOption = sortOption,
+                        sortOptions = albumSortOptions,
+                        onSelectSort = onSelectSort,
+                        sortTestTag = "library_albums_sort_btn"
+                    )
                 }
                 items(albums, key = { it.id }) { album ->
                     val isSub = album.id in subscribedAlbumIds
@@ -537,14 +627,20 @@ internal fun JellyfinAlbumsBrowser(
                                     )
                                 }
                             }
-                            Text(
-                                text = listOfNotNull(album.artist.takeIf { it.isNotBlank() }, album.year?.toString())
-                                    .joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = tokens.textSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                MediaRatingBadge(rating = album.communityRating)
+                                Text(
+                                    text = listOfNotNull(album.artist.takeIf { it.isNotBlank() }, album.year?.toString())
+                                        .joinToString(" · "),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         if (album.songCount > 0) {
                             Text("${album.songCount} $trackCountUnit", style = MaterialTheme.typography.labelSmall, color = tokens.textMuted)

@@ -137,6 +137,16 @@ object AppVersionCatalog {
     fun buildHistory(currentVersionName: String = BuildConfig.VERSION_NAME): List<AppReleaseEntry> = listOf(
         AppReleaseEntry(
             versionName = "v$currentVersionName",
+            title = "歌曲与媒体库列表全面支持排序（默认按评分排序）与评分角标",
+            highlights = listOf(
+                "【新特性】歌手歌曲、歌手专辑、专辑详情、歌单详情、我喜欢、媒体库专辑/歌手以及搜索结果全面支持排序切换，默认按 Jellyfin 评分从高到低排序，并支持切换按名称排序（A→Z / 中文拼音）、最新添加及曲目/歌单默认顺序",
+                "【优化】大列表分页排序自动联动 Jellyfin 服务端全局重排，小列表零等待即时排序，且排序状态独立缓存互不串台",
+                "【优化】具备 Jellyfin 评分的歌曲与专辑自动显示轻量化 ★ 评分标识，高分热曲一目了然",
+                "【修复】修复歌手、专辑、歌单与喜欢列表此前固定按名称排序而忽略 Jellyfin 评分，以及切换排序时页内搜索栏意外收起的问题"
+            )
+        ),
+        AppReleaseEntry(
+            versionName = "v1.0.20",
             title = "多音源分组筛选与无损徽章、顶部防遮挡提示优化及歌手歌曲数修复",
             highlights = listOf(
                 "【新特性】外部搜索页与播放页换源面板新增横向音源筛选 Tab（全部 / OpenSubsonic无损 / HiCN无损 / 聚合音源 / 百度网盘 / B站 / YouTube），直观展示各音源命中数并支持按源拉取与筛选",

@@ -47,6 +47,8 @@ import com.example.data.model.JellyfinTrack
 import com.example.data.model.LanServerStatus
 import com.example.data.model.LibraryIndexStatus
 import com.example.data.model.MediaFileParser
+import com.example.data.model.MediaListSortOption
+import com.example.data.model.MediaListSorter
 import com.example.data.model.AudiobookEpisodeSegment
 import com.example.data.model.AudiobookPagination
 import com.example.data.model.MusicPlayMode
@@ -168,6 +170,11 @@ data class MusicUiState(
     val isLoadingCollection: Boolean = false,
     val isLoadingMoreCollectionTracks: Boolean = false,
     val drillDownSearchQuery: String = "",
+    val collectionTrackSort: MediaListSortOption = MediaListSortOption.RATING,
+    val artistAlbumSort: MediaListSortOption = MediaListSortOption.RATING,
+    val libraryAlbumSort: MediaListSortOption = MediaListSortOption.RATING,
+    val libraryArtistSort: MediaListSortOption = MediaListSortOption.RATING,
+    val favoriteTrackSort: MediaListSortOption = MediaListSortOption.RATING,
     val isLoading: Boolean = false,
     val isRefreshingDaily: Boolean = false,
     val error: String? = null,
@@ -570,6 +577,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
     private var loadMoreTracksJob: Job? = null
     private var loadMoreAlbumsJob: Job? = null
     private var loadMoreArtistsJob: Job? = null
+    private var playlistOriginalTrackOrder: Map<String, Int> = emptyMap()
     private var lastCacheAccountScope: String = ""
     private val libraryCatalogCache = BoundedLruTtlCache<LibraryCatalogSnapshot>(
         maxEntries = 8,
@@ -1697,6 +1705,8 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 val latestDeferred = async { jellyfinClient.fetchLatestAdditions(cfg, parentId = activeLibId, limit = 16) }
                 // Replay pending local toggles, fetch server favorites globally, and merge durably
                 val favDeferred = async { syncAndMergeFavorites(cfg) }
+                val artistSort = _musicState.value.libraryArtistSort
+                val albumSort = if (isActiveAudiobook) MediaListSortOption.RECENT else _musicState.value.libraryAlbumSort
                 val artistsDeferred = async {
                     if (isActiveAudiobook) {
                         Result.success(com.example.data.network.JellyfinPage<JellyfinArtist>(emptyList(), 0, 0))
@@ -1706,7 +1716,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                             parentId = activeLibId,
                             searchTerm = if (currentSection == MusicLibrarySection.ARTISTS) queryTerm else null,
                             startIndex = 0,
-                            limit = 120
+                            limit = 120,
+                            sortBy = artistSort.jellyfinSortBy,
+                            sortOrder = artistSort.jellyfinSortOrder
                         )
                     }
                 }
@@ -1717,7 +1729,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                         searchTerm = if (currentSection == MusicLibrarySection.ALBUMS) queryTerm else null,
                         includeFolders = includeFolders,
                         startIndex = 0,
-                        limit = 100
+                        limit = 100,
+                        sortBy = albumSort.jellyfinSortBy,
+                        sortOrder = albumSort.jellyfinSortOrder
                     )
                 }
                 val tracksDeferred = async {
@@ -1738,7 +1752,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                             parentId = activeLibId,
                             searchTerm = null,
                             startIndex = 0,
-                            limit = 80
+                            limit = 80,
+                            sortOrder = MediaListSortOption.RATING.jellyfinSortOrder,
+                            sortBy = MediaListSortOption.RATING.jellyfinSortBy
                         )
                     }
                 }
@@ -2124,7 +2140,15 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 val epochAtStart = libraryLoadEpoch.get()
                 viewModelScope.launch {
                     _musicState.value = _musicState.value.copy(isLoading = true)
-                    val res = jellyfinClient.fetchArtistsPaged(cfg, parentId = _musicState.value.selectedLibraryId, startIndex = 0, limit = 120)
+                    val artistSort = _musicState.value.libraryArtistSort
+                    val res = jellyfinClient.fetchArtistsPaged(
+                        config = cfg,
+                        parentId = _musicState.value.selectedLibraryId,
+                        startIndex = 0,
+                        limit = 120,
+                        sortBy = artistSort.jellyfinSortBy,
+                        sortOrder = artistSort.jellyfinSortOrder
+                    )
                     if (libraryLoadEpoch.get() != epochAtStart) return@launch
                     val page = res.getOrNull()
                     val stNow = _musicState.value
@@ -2200,7 +2224,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val accountScope = ensureCacheAccountScope(cfg)
-        val cacheKey = MediaCacheKeys.artistKey(accountScope, artist.id)
+        val defaultTrackSort = MediaListSortOption.RATING
+        val defaultAlbumSort = MediaListSortOption.RATING
+        val cacheKey = MediaCacheKeys.artistKey(accountScope, artist.id, defaultTrackSort.name)
         val cached = collectionDetailCache.get(cacheKey)
         val favIdsNow = currentFavoriteIdSet()
 
@@ -2209,7 +2235,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         // so previous album/artist tracks NEVER flash under the new artist header.
         _musicState.value = _musicState.value.copy(
             selectedArtist = artist,
-            selectedArtistAlbums = cached?.artistAlbums ?: emptyList(),
+            selectedArtistAlbums = cached?.artistAlbums?.let { MediaListSorter.sortAlbums(it, defaultAlbumSort) } ?: emptyList(),
             selectedAlbum = null,
             selectedPlaylist = null,
             activeCollectionKey = cacheKey,
@@ -2218,6 +2244,8 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             isLoadingCollection = cached == null,
             isLoadingMoreCollectionTracks = false,
             drillDownSearchQuery = "",
+            collectionTrackSort = defaultTrackSort,
+            artistAlbumSort = defaultAlbumSort,
             librarySection = MusicLibrarySection.ARTISTS,
             error = null
         )
@@ -2227,10 +2255,26 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         collectionLoadJob = viewModelScope.launch {
             coroutineScope {
                 val tracksDeferred = async {
-                    jellyfinClient.fetchTracksPaged(cfg, artistId = artist.id, searchTerm = null, startIndex = 0, limit = 150)
+                    jellyfinClient.fetchTracksPaged(
+                        config = cfg,
+                        artistId = artist.id,
+                        searchTerm = null,
+                        startIndex = 0,
+                        limit = 150,
+                        sortOrder = defaultTrackSort.jellyfinSortOrder,
+                        sortBy = defaultTrackSort.jellyfinSortBy
+                    )
                 }
                 val albumsDeferred = async {
-                    jellyfinClient.fetchAlbumsPaged(cfg, artistId = artist.id, searchTerm = null, startIndex = 0, limit = 80)
+                    jellyfinClient.fetchAlbumsPaged(
+                        config = cfg,
+                        artistId = artist.id,
+                        searchTerm = null,
+                        startIndex = 0,
+                        limit = 80,
+                        sortBy = defaultAlbumSort.jellyfinSortBy,
+                        sortOrder = defaultAlbumSort.jellyfinSortOrder
+                    )
                 }
                 val tracksRes = tracksDeferred.await()
                 val albumsRes = albumsDeferred.await()
@@ -2241,9 +2285,17 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val favIds = currentFavoriteIdSet()
                 val tracksPage = tracksRes.getOrNull()
-                val resolvedTracks = reconcileFavoriteFlags(tracksPage?.items ?: emptyList(), favIds)
-                val resolvedTotal = tracksPage?.totalCount ?: resolvedTracks.size
-                val resolvedAlbums = albumsRes.getOrNull()?.items ?: latest.selectedArtistAlbums
+                val rawResolvedTracks = reconcileFavoriteFlags(tracksPage?.items ?: emptyList(), favIds)
+                val resolvedTotal = tracksPage?.totalCount ?: rawResolvedTracks.size
+                val resolvedTracks = if (resolvedTotal <= rawResolvedTracks.size) {
+                    MediaListSorter.sortTracks(rawResolvedTracks, latest.collectionTrackSort)
+                } else {
+                    rawResolvedTracks
+                }
+                val resolvedAlbums = MediaListSorter.sortAlbums(
+                    albumsRes.getOrNull()?.items ?: latest.selectedArtistAlbums,
+                    latest.artistAlbumSort
+                )
                 if (tracksPage != null) {
                     collectionDetailCache.put(
                         cacheKey,
@@ -2481,7 +2533,8 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val accountScope = ensureCacheAccountScope(cfg)
-        val cacheKey = MediaCacheKeys.albumKey(accountScope, album.id)
+        val defaultTrackSort = MediaListSortOption.RATING
+        val cacheKey = MediaCacheKeys.albumKey(accountScope, album.id, defaultTrackSort.name)
         val cached = collectionDetailCache.get(cacheKey)
         val favIdsNow = currentFavoriteIdSet()
 
@@ -2497,13 +2550,22 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             isLoadingCollection = cached == null,
             isLoadingMoreCollectionTracks = false,
             drillDownSearchQuery = "",
+            collectionTrackSort = defaultTrackSort,
             error = null
         )
 
         if (cached != null && !collectionDetailCache.isStale(cached)) return
 
         collectionLoadJob = viewModelScope.launch {
-            val res = jellyfinClient.fetchTracksPaged(cfg, albumId = album.id, searchTerm = null, startIndex = 0, limit = 150)
+            val res = jellyfinClient.fetchTracksPaged(
+                config = cfg,
+                albumId = album.id,
+                searchTerm = null,
+                startIndex = 0,
+                limit = 150,
+                sortOrder = defaultTrackSort.jellyfinSortOrder,
+                sortBy = defaultTrackSort.jellyfinSortBy
+            )
             if (collectionLoadEpoch.get() != requestEpoch) return@launch
             val latest = _musicState.value
             if (latest.selectedAlbum?.id != album.id) return@launch
@@ -2514,6 +2576,11 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     // Auto-promote to Minimalist Audiobook Detail if server reveals AudioBook items or > 80 episodes
                     if (page.totalCount > 80 || page.items.any { it.isAudiobook }) {
                         val pageSize = AudiobookPagination.segmentSizeForTotal(page.totalCount)
+                        val episodeSorted = MediaListSorter.sortTracks(
+                            reconciled,
+                            MediaListSortOption.DEFAULT_ORDER,
+                            preferTrackIndexFallback = true
+                        )
                         _musicState.value = latest.copy(
                             isLoadingCollection = false,
                             selectedAlbum = null,
@@ -2527,22 +2594,27 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                             selectedSegmentIndex = 0,
                             sortAscending = !album.isPodcast,
                             isRangePanelExpanded = false,
-                            episodes = reconciled.take(pageSize),
+                            episodes = episodeSorted.take(pageSize),
                             isLoadingSegment = false
                         )
                         return@fold
+                    }
+                    val sortedTracks = if (page.totalCount <= reconciled.size) {
+                        MediaListSorter.sortTracks(reconciled, latest.collectionTrackSort, preferTrackIndexFallback = true)
+                    } else {
+                        reconciled
                     }
                     collectionDetailCache.put(
                         cacheKey,
                         CollectionDetailSnapshot(
                             key = cacheKey,
-                            tracks = reconciled,
+                            tracks = sortedTracks,
                             totalCount = page.totalCount
                         )
                     )
                     _musicState.value = latest.copy(
                         isLoadingCollection = false,
-                        collectionTracks = reconciled,
+                        collectionTracks = sortedTracks,
                         collectionTracksTotalCount = page.totalCount
                     )
                 },
@@ -2789,6 +2861,13 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         val cacheKey = MediaCacheKeys.playlistKey(accountScope, playlist.id)
         val cached = collectionDetailCache.get(cacheKey)
         val favIdsNow = currentFavoriteIdSet()
+        val defaultTrackSort = MediaListSortOption.RATING
+
+        if (cached != null) {
+            playlistOriginalTrackOrder = cached.tracks.mapIndexed { idx, t -> t.id to idx }.toMap()
+        } else {
+            playlistOriginalTrackOrder = emptyMap()
+        }
 
         _selectedTab.value = AppTab.MUSIC_LIBRARY
         _musicState.value = _musicState.value.copy(
@@ -2797,9 +2876,12 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             selectedArtistAlbums = emptyList(),
             selectedAlbum = null,
             activeCollectionKey = cacheKey,
-            collectionTracks = cached?.tracks?.let { reconcileFavoriteFlags(it, favIdsNow) } ?: emptyList(),
+            collectionTracks = cached?.tracks?.let {
+                MediaListSorter.sortTracks(reconcileFavoriteFlags(it, favIdsNow), defaultTrackSort)
+            } ?: emptyList(),
             collectionTracksTotalCount = cached?.totalCount ?: playlist.songCount,
             drillDownSearchQuery = "",
+            collectionTrackSort = defaultTrackSort,
             isLoadingCollection = cached == null,
             isLoadingMoreCollectionTracks = false,
             error = null
@@ -2818,6 +2900,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 onSuccess = { page ->
                     val favIds = currentFavoriteIdSet()
                     val reconciled = reconcileFavoriteFlags(page.items, favIds)
+                    playlistOriginalTrackOrder = reconciled.mapIndexed { idx, t -> t.id to idx }.toMap()
                     collectionDetailCache.put(
                         cacheKey,
                         CollectionDetailSnapshot(
@@ -2826,9 +2909,10 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                             totalCount = page.totalCount
                         )
                     )
+                    val activeSort = _musicState.value.collectionTrackSort
                     _musicState.value = _musicState.value.copy(
                         isLoadingCollection = false,
-                        collectionTracks = reconciled,
+                        collectionTracks = sortPlaylistTracks(reconciled, activeSort),
                         collectionTracksTotalCount = page.totalCount
                     )
                 },
@@ -2839,6 +2923,263 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             )
+        }
+    }
+
+    private fun sortPlaylistTracks(
+        tracks: List<JellyfinTrack>,
+        option: MediaListSortOption
+    ): List<JellyfinTrack> {
+        return when (option) {
+            MediaListSortOption.DEFAULT_ORDER -> {
+                if (playlistOriginalTrackOrder.isEmpty()) tracks
+                else tracks.sortedBy { playlistOriginalTrackOrder[it.id] ?: Int.MAX_VALUE }
+            }
+            else -> MediaListSorter.sortTracks(tracks, option, preferTrackIndexFallback = false)
+        }
+    }
+
+    /**
+     * Changes the sort order for the currently opened collection song list
+     * (Artist songs, Album songs, or Playlist songs).
+     * Performs instant local re-sorting when all items are loaded, and triggers
+     * server-side paginated re-fetch when more pages exist or when sorting by DateCreated.
+     */
+    fun setCollectionTrackSort(option: MediaListSortOption) {
+        val cur = _musicState.value
+        if (cur.collectionTrackSort == option) return
+        val activePlaylist = cur.selectedPlaylist
+        val activeAlbum = cur.selectedAlbum
+        val activeArtist = cur.selectedArtist
+
+        if (activePlaylist != null) {
+            _musicState.value = cur.copy(
+                collectionTrackSort = option,
+                collectionTracks = sortPlaylistTracks(cur.collectionTracks, option)
+            )
+            return
+        }
+
+        if (activeAlbum == null && activeArtist == null) {
+            _musicState.value = cur.copy(collectionTrackSort = option)
+            return
+        }
+
+        val preferTrackIndex = activeAlbum != null
+        val optimisticSorted = if (option == MediaListSortOption.RECENT) {
+            cur.collectionTracks
+        } else {
+            MediaListSorter.sortTracks(cur.collectionTracks, option, preferTrackIndexFallback = preferTrackIndex)
+        }
+
+        val cfg = settings.value.jellyfinConfig
+        val needsServerReload = cfg.isConfigured && (cur.hasMoreCollectionTracks || option == MediaListSortOption.RECENT)
+        if (!needsServerReload) {
+            _musicState.value = cur.copy(
+                collectionTrackSort = option,
+                collectionTracks = optimisticSorted
+            )
+            return
+        }
+
+        val accountScope = ensureCacheAccountScope(cfg)
+        val nextCacheKey = if (activeAlbum != null) {
+            MediaCacheKeys.albumKey(accountScope, activeAlbum.id, option.name)
+        } else {
+            MediaCacheKeys.artistKey(accountScope, activeArtist!!.id, option.name)
+        }
+        val activeTerm = cur.drillDownSearchQuery.trim().takeIf { it.isNotEmpty() }
+        val cached = if (activeTerm == null) collectionDetailCache.get(nextCacheKey) else null
+        val favIdsNow = currentFavoriteIdSet()
+
+        collectionLoadJob?.cancel()
+        loadMoreTracksJob?.cancel()
+        val requestEpoch = collectionLoadEpoch.incrementAndGet()
+
+        _musicState.value = cur.copy(
+            collectionTrackSort = option,
+            activeCollectionKey = nextCacheKey,
+            collectionTracks = cached?.tracks?.let { reconcileFavoriteFlags(it, favIdsNow) } ?: optimisticSorted,
+            collectionTracksTotalCount = cached?.totalCount ?: cur.collectionTracksTotalCount,
+            isLoadingCollection = cached == null,
+            isLoadingMoreCollectionTracks = false,
+            error = null
+        )
+
+        if (cached != null && !collectionDetailCache.isStale(cached)) return
+
+        collectionLoadJob = viewModelScope.launch {
+            val res = if (activeAlbum != null) {
+                jellyfinClient.fetchTracksPaged(
+                    config = cfg,
+                    albumId = activeAlbum.id,
+                    searchTerm = activeTerm,
+                    startIndex = 0,
+                    limit = 150,
+                    sortOrder = option.jellyfinSortOrder,
+                    sortBy = option.jellyfinSortBy
+                )
+            } else {
+                jellyfinClient.fetchTracksPaged(
+                    config = cfg,
+                    artistId = activeArtist!!.id,
+                    searchTerm = activeTerm,
+                    startIndex = 0,
+                    limit = 150,
+                    sortOrder = option.jellyfinSortOrder,
+                    sortBy = option.jellyfinSortBy
+                )
+            }
+            if (collectionLoadEpoch.get() != requestEpoch) return@launch
+            val latest = _musicState.value
+            if (latest.selectedAlbum?.id != activeAlbum?.id || latest.selectedArtist?.id != activeArtist?.id) {
+                return@launch
+            }
+            res.fold(
+                onSuccess = { page ->
+                    val favIds = currentFavoriteIdSet()
+                    val reconciled = reconcileFavoriteFlags(page.items, favIds)
+                    val finalTracks = if (page.totalCount <= reconciled.size && option != MediaListSortOption.RECENT) {
+                        MediaListSorter.sortTracks(reconciled, option, preferTrackIndexFallback = preferTrackIndex)
+                    } else {
+                        reconciled
+                    }
+                    if (activeTerm == null) {
+                        collectionDetailCache.put(
+                            nextCacheKey,
+                            CollectionDetailSnapshot(
+                                key = nextCacheKey,
+                                tracks = finalTracks,
+                                totalCount = page.totalCount,
+                                artistAlbums = latest.selectedArtistAlbums
+                            )
+                        )
+                    }
+                    _musicState.value = latest.copy(
+                        isLoadingCollection = false,
+                        collectionTracks = finalTracks,
+                        collectionTracksTotalCount = page.totalCount
+                    )
+                },
+                onFailure = { err ->
+                    _musicState.value = latest.copy(isLoadingCollection = false, error = err.message)
+                }
+            )
+        }
+    }
+
+    fun setArtistAlbumSort(option: MediaListSortOption) {
+        val cur = _musicState.value
+        if (cur.artistAlbumSort == option) return
+        _musicState.value = cur.copy(
+            artistAlbumSort = option,
+            selectedArtistAlbums = MediaListSorter.sortAlbums(cur.selectedArtistAlbums, option)
+        )
+    }
+
+    fun setFavoriteTrackSort(option: MediaListSortOption) {
+        val cur = _musicState.value
+        if (cur.favoriteTrackSort == option) return
+        _musicState.value = cur.copy(favoriteTrackSort = option)
+    }
+
+    fun setLibraryAlbumSort(option: MediaListSortOption) {
+        val cur = _musicState.value
+        if (cur.libraryAlbumSort == option) return
+        val cfg = settings.value.jellyfinConfig
+        val optimistic = MediaListSorter.sortAlbums(cur.albums, option)
+        if (!cfg.isConfigured) {
+            _musicState.value = cur.copy(libraryAlbumSort = option, albums = optimistic)
+            return
+        }
+        val activeLibId = cur.selectedLibraryId
+        val activeQuery = cur.searchQuery.trim().takeIf { it.isNotEmpty() }
+        val includeFolders = isCurrentLibraryAudiobookLike(activeLibId)
+        val startEpoch = libraryLoadEpoch.get()
+        _musicState.value = cur.copy(
+            libraryAlbumSort = option,
+            albums = optimistic,
+            isLoadingMoreAlbums = false
+        )
+        loadMoreAlbumsJob?.cancel()
+        loadMoreAlbumsJob = viewModelScope.launch {
+            val res = jellyfinClient.fetchAlbumsPaged(
+                config = cfg,
+                parentId = activeLibId,
+                searchTerm = activeQuery,
+                includeFolders = includeFolders,
+                startIndex = 0,
+                limit = 100,
+                sortBy = option.jellyfinSortBy,
+                sortOrder = option.jellyfinSortOrder
+            )
+            res.onSuccess { page ->
+                val latest = _musicState.value
+                if (libraryLoadEpoch.get() != startEpoch || latest.selectedLibraryId != activeLibId || latest.libraryAlbumSort != option) {
+                    return@onSuccess
+                }
+                val resolved = if (page.totalCount <= page.items.size && option != MediaListSortOption.RECENT) {
+                    MediaListSorter.sortAlbums(page.items, option)
+                } else {
+                    page.items
+                }
+                _musicState.value = latest.copy(
+                    albums = resolved,
+                    albumsTotalCount = page.totalCount
+                )
+            }
+        }
+    }
+
+    fun setLibraryArtistSort(option: MediaListSortOption) {
+        val cur = _musicState.value
+        if (cur.libraryArtistSort == option) return
+        val cfg = settings.value.jellyfinConfig
+        val optimistic = MediaListSorter.sortArtists(cur.artists, option)
+        if (!cfg.isConfigured) {
+            _musicState.value = cur.copy(libraryArtistSort = option, artists = optimistic)
+            return
+        }
+        val activeLibId = cur.selectedLibraryId
+        val activeQuery = cur.searchQuery.trim().takeIf { it.isNotEmpty() }
+        val startEpoch = libraryLoadEpoch.get()
+        _musicState.value = cur.copy(
+            libraryArtistSort = option,
+            artists = optimistic,
+            isLoadingMoreArtists = false
+        )
+        loadMoreArtistsJob?.cancel()
+        loadMoreArtistsJob = viewModelScope.launch {
+            val res = jellyfinClient.fetchArtistsPaged(
+                config = cfg,
+                parentId = activeLibId,
+                searchTerm = activeQuery,
+                startIndex = 0,
+                limit = 120,
+                sortBy = option.jellyfinSortBy,
+                sortOrder = option.jellyfinSortOrder
+            )
+            res.onSuccess { page ->
+                val latest = _musicState.value
+                if (libraryLoadEpoch.get() != startEpoch || latest.selectedLibraryId != activeLibId || latest.libraryArtistSort != option) {
+                    return@onSuccess
+                }
+                val enriched = enrichArtistsWithKnownCounts(
+                    incoming = page.items,
+                    existing = latest.artists,
+                    albums = latest.albums,
+                    tracks = latest.tracks + latest.favoriteTracks
+                )
+                val resolved = if (page.totalCount <= enriched.size && option != MediaListSortOption.RECENT) {
+                    MediaListSorter.sortArtists(enriched, option)
+                } else {
+                    enriched
+                }
+                _musicState.value = latest.copy(
+                    artists = resolved,
+                    artistsTotalCount = page.totalCount
+                )
+            }
         }
     }
 
@@ -2875,6 +3216,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             cur.copy(isLoadingMoreTracks = true)
         }
 
+        val activeTrackSort = cur.collectionTrackSort
         loadMoreTracksJob?.cancel()
         loadMoreTracksJob = viewModelScope.launch {
             val res = when {
@@ -2889,21 +3231,27 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     albumId = activeAlbum.id,
                     searchTerm = activeDrillQuery,
                     startIndex = nextStart,
-                    limit = 150
+                    limit = 150,
+                    sortOrder = activeTrackSort.jellyfinSortOrder,
+                    sortBy = activeTrackSort.jellyfinSortBy
                 )
                 activeArtist != null -> jellyfinClient.fetchTracksPaged(
                     config = cfg,
                     artistId = activeArtist.id,
                     searchTerm = activeDrillQuery,
                     startIndex = nextStart,
-                    limit = 150
+                    limit = 150,
+                    sortOrder = activeTrackSort.jellyfinSortOrder,
+                    sortBy = activeTrackSort.jellyfinSortBy
                 )
                 else -> jellyfinClient.fetchTracksPaged(
                     config = cfg,
                     parentId = activeLibId,
                     searchTerm = activeLibQuery,
                     startIndex = nextStart,
-                    limit = 150
+                    limit = 150,
+                    sortOrder = MediaListSortOption.RATING.jellyfinSortOrder,
+                    sortBy = MediaListSortOption.RATING.jellyfinSortBy
                 )
             }
             res.fold(
@@ -2989,6 +3337,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         val includeFolders = isCurrentLibraryAudiobookLike(activeLibId)
         val startEpoch = libraryLoadEpoch.get()
 
+        val albumSort = if (includeFolders) MediaListSortOption.RECENT else cur.libraryAlbumSort
         _musicState.value = cur.copy(isLoadingMoreAlbums = true)
         loadMoreAlbumsJob?.cancel()
         loadMoreAlbumsJob = viewModelScope.launch {
@@ -2998,7 +3347,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 searchTerm = activeQuery,
                 includeFolders = includeFolders,
                 startIndex = nextStart,
-                limit = 100
+                limit = 100,
+                sortBy = albumSort.jellyfinSortBy,
+                sortOrder = albumSort.jellyfinSortOrder
             )
             res.fold(
                 onSuccess = { page ->
@@ -3035,6 +3386,7 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
         val activeQuery = cur.searchQuery.trim().takeIf { it.isNotEmpty() }
         val startEpoch = libraryLoadEpoch.get()
 
+        val artistSort = cur.libraryArtistSort
         _musicState.value = cur.copy(isLoadingMoreArtists = true)
         loadMoreArtistsJob?.cancel()
         loadMoreArtistsJob = viewModelScope.launch {
@@ -3043,7 +3395,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 parentId = activeLibId,
                 searchTerm = activeQuery,
                 startIndex = nextStart,
-                limit = 120
+                limit = 120,
+                sortBy = artistSort.jellyfinSortBy,
+                sortOrder = artistSort.jellyfinSortOrder
             )
             res.fold(
                 onSuccess = { page ->
@@ -3113,10 +3467,27 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                 isLoadingMoreCollectionTracks = false,
                 error = null
             )
+            val activeSort = _musicState.value.collectionTrackSort
             val res = if (activeAlbum != null) {
-                jellyfinClient.fetchTracksPaged(cfg, albumId = activeAlbum.id, searchTerm = term, startIndex = 0, limit = 150)
+                jellyfinClient.fetchTracksPaged(
+                    config = cfg,
+                    albumId = activeAlbum.id,
+                    searchTerm = term,
+                    startIndex = 0,
+                    limit = 150,
+                    sortOrder = activeSort.jellyfinSortOrder,
+                    sortBy = activeSort.jellyfinSortBy
+                )
             } else {
-                jellyfinClient.fetchTracksPaged(cfg, artistId = activeArtist!!.id, searchTerm = term, startIndex = 0, limit = 150)
+                jellyfinClient.fetchTracksPaged(
+                    config = cfg,
+                    artistId = activeArtist!!.id,
+                    searchTerm = term,
+                    startIndex = 0,
+                    limit = 150,
+                    sortOrder = activeSort.jellyfinSortOrder,
+                    sortBy = activeSort.jellyfinSortBy
+                )
             }
             res.fold(
                 onSuccess = { page ->
@@ -3718,12 +4089,15 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
             _musicState.value = _musicState.value.copy(isLoading = true, error = null)
             when (currentSection) {
                 MusicLibrarySection.ARTISTS -> {
+                    val artistSort = _musicState.value.libraryArtistSort
                     val res = jellyfinClient.fetchArtistsPaged(
                         config = cfg,
                         parentId = libId,
                         searchTerm = term,
                         startIndex = 0,
-                        limit = 120
+                        limit = 120,
+                        sortBy = artistSort.jellyfinSortBy,
+                        sortOrder = artistSort.jellyfinSortOrder
                     )
                     res.fold(
                         onSuccess = { page ->
@@ -3745,13 +4119,17 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 MusicLibrarySection.ALBUMS -> {
+                    val includeFolders = isCurrentLibraryAudiobookLike(libId)
+                    val albumSort = if (includeFolders) MediaListSortOption.RECENT else _musicState.value.libraryAlbumSort
                     val res = jellyfinClient.fetchAlbumsPaged(
                         config = cfg,
                         parentId = libId,
                         searchTerm = term,
-                        includeFolders = isCurrentLibraryAudiobookLike(libId),
+                        includeFolders = includeFolders,
                         startIndex = 0,
-                        limit = 100
+                        limit = 100,
+                        sortBy = albumSort.jellyfinSortBy,
+                        sortOrder = albumSort.jellyfinSortOrder
                     )
                     res.fold(
                         onSuccess = { page ->
@@ -3772,7 +4150,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                         parentId = libId,
                         searchTerm = term,
                         startIndex = 0,
-                        limit = 150
+                        limit = 150,
+                        sortOrder = MediaListSortOption.RATING.jellyfinSortOrder,
+                        sortBy = MediaListSortOption.RATING.jellyfinSortBy
                     )
                     res.fold(
                         onSuccess = { page ->
@@ -3917,7 +4297,9 @@ class KtvViewModel(application: Application) : AndroidViewModel(application) {
                         parentId = targetParentId,
                         searchTerm = clean,
                         startIndex = 0,
-                        limit = 150
+                        limit = 150,
+                        sortOrder = MediaListSortOption.RATING.jellyfinSortOrder,
+                        sortBy = MediaListSortOption.RATING.jellyfinSortBy
                     )
                 }
                 val artistsDeferred = async {

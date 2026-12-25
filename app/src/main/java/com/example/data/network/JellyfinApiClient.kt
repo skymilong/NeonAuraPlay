@@ -681,7 +681,7 @@ class JellyfinApiClient {
             val safeStart = startIndex.coerceAtLeast(0)
             val url = "$base/Playlists/${URLEncoder.encode(playlistId, "UTF-8")}/Items" +
                 "?UserId=${resolved.userId}&EnableUserData=true&StartIndex=$safeStart&Limit=$limit" +
-                "&Fields=RunTimeTicks,AlbumId,Artists,Container,HasLyrics,UserData,Overview"
+                "&Fields=RunTimeTicks,AlbumId,Artists,Container,HasLyrics,UserData,Overview,CommunityRating"
             executeAuthedGetWithFallback(url, resolved.apiKey, "获取歌单曲目失败") { body ->
                 val root = JSONObject(body)
                 val items = root.optJSONArray("Items") ?: JSONArray()
@@ -1362,18 +1362,27 @@ class JellyfinApiClient {
         parentId: String? = null,
         searchTerm: String? = null,
         startIndex: Int = 0,
-        limit: Int = 120
+        limit: Int = 120,
+        sortBy: String? = null,
+        sortOrder: String? = null
     ): Result<JellyfinPage<JellyfinArtist>> = withContext(Dispatchers.IO) {
         runCatching {
             val resolved = ensureResolved(config)
             val base = normalizeBaseUrl(resolved.serverUrl)
             val safeStart = startIndex.coerceAtLeast(0)
+            val effectiveSortBy = sortBy?.trim()?.takeIf { it.isNotEmpty() } ?: "CommunityRating,SortName"
+            val effectiveSortOrder = when {
+                sortOrder.equals("Descending", ignoreCase = true) -> "Descending"
+                sortOrder.equals("Ascending", ignoreCase = true) -> "Ascending"
+                effectiveSortBy.startsWith("CommunityRating", ignoreCase = true) -> "Descending"
+                else -> "Ascending"
+            }
             val commonParams = mutableListOf(
                 "UserId=${resolved.userId}",
                 "Recursive=true",
-                "SortBy=SortName",
-                "SortOrder=Ascending",
-                "Fields=PrimaryImageAspectRatio,Overview,ItemCounts,ChildCount,RecursiveItemCount",
+                "SortBy=${URLEncoder.encode(effectiveSortBy, "UTF-8")}",
+                "SortOrder=$effectiveSortOrder",
+                "Fields=PrimaryImageAspectRatio,Overview,ItemCounts,ChildCount,RecursiveItemCount,CommunityRating",
                 "StartIndex=$safeStart",
                 "Limit=$limit"
             )
@@ -1415,9 +1424,9 @@ class JellyfinApiClient {
             val itemParams = mutableListOf(
                 "IncludeItemTypes=MusicArtist",
                 "Recursive=true",
-                "SortBy=SortName",
-                "SortOrder=Ascending",
-                "Fields=PrimaryImageAspectRatio,Overview,ItemCounts,ChildCount,RecursiveItemCount",
+                "SortBy=${URLEncoder.encode(effectiveSortBy, "UTF-8")}",
+                "SortOrder=$effectiveSortOrder",
+                "Fields=PrimaryImageAspectRatio,Overview,ItemCounts,ChildCount,RecursiveItemCount,CommunityRating",
                 "StartIndex=$safeStart",
                 "Limit=$limit"
             )
@@ -1455,20 +1464,30 @@ class JellyfinApiClient {
         searchTerm: String? = null,
         includeFolders: Boolean = false,
         startIndex: Int = 0,
-        limit: Int = 100
+        limit: Int = 100,
+        sortBy: String? = null,
+        sortOrder: String? = null
     ): Result<JellyfinPage<JellyfinAlbum>> = withContext(Dispatchers.IO) {
         runCatching {
             val resolved = ensureResolved(config)
             val base = normalizeBaseUrl(resolved.serverUrl)
             val safeStart = startIndex.coerceAtLeast(0)
+            val effectiveSortBy = sortBy?.trim()?.takeIf { it.isNotEmpty() }
+                ?: if (includeFolders) "DateCreated,SortName" else "CommunityRating,SortName"
+            val effectiveSortOrder = when {
+                sortOrder.equals("Ascending", ignoreCase = true) -> "Ascending"
+                sortOrder.equals("Descending", ignoreCase = true) -> "Descending"
+                effectiveSortBy.startsWith("SortName", ignoreCase = true) -> "Ascending"
+                else -> "Descending"
+            }
 
             fun queryContainers(itemTypes: String, recursive: Boolean): JellyfinPage<JellyfinAlbum> {
                 val params = mutableListOf(
                     "IncludeItemTypes=$itemTypes",
                     "Recursive=$recursive",
-                    "SortBy=DateCreated,SortName",
-                    "SortOrder=Descending",
-                    "Fields=PrimaryImageAspectRatio,ChildCount,Overview,Genres,Tags",
+                    "SortBy=${URLEncoder.encode(effectiveSortBy, "UTF-8")}",
+                    "SortOrder=$effectiveSortOrder",
+                    "Fields=PrimaryImageAspectRatio,ChildCount,Overview,Genres,Tags,CommunityRating",
                     "StartIndex=$safeStart",
                     "Limit=$limit"
                 )
@@ -1514,7 +1533,7 @@ class JellyfinApiClient {
             val resolved = ensureResolved(config)
             val base = normalizeBaseUrl(resolved.serverUrl)
             val encodedId = URLEncoder.encode(cleanId, "UTF-8").replace("+", "%20")
-            val fields = "RunTimeTicks,AlbumId,ParentId,Artists,Container,HasLyrics,UserData,Overview,Genres,Tags"
+            val fields = "RunTimeTicks,AlbumId,ParentId,Artists,Container,HasLyrics,UserData,Overview,Genres,Tags,CommunityRating"
             val url = "$base/Users/${resolved.userId}/Items/$encodedId?Fields=$fields"
             val req = authedGet(url, resolved.apiKey)
             client.newCall(req).execute().use { resp ->
@@ -1562,7 +1581,7 @@ class JellyfinApiClient {
                 "IncludeItemTypes=Audio,AudioBook",
                 "Recursive=true",
                 "EnableUserData=true",
-                "Fields=RunTimeTicks,AlbumId,ParentId,Artists,Container,HasLyrics,UserData,Overview,Genres,Tags",
+                "Fields=RunTimeTicks,AlbumId,ParentId,Artists,Container,HasLyrics,UserData,Overview,Genres,Tags,CommunityRating",
                 "StartIndex=$safeStart",
                 "Limit=$limit",
                 "SortOrder=$safeOrder"
@@ -1899,6 +1918,7 @@ class JellyfinApiClient {
                 ?: obj.optInt("RecursiveItemCount", 0).takeIf { it > 0 }
                 ?: obj.optInt("ChildCount", 0).takeIf { it > 0 }
                 ?: 0
+            val communityRating = parseItemRating(obj)
             list.add(
                 JellyfinArtist(
                     id = id,
@@ -1906,11 +1926,20 @@ class JellyfinApiClient {
                     imageUrl = if (hasImg) buildImageUrl(base, id, token, maxWidth = 420) else null,
                     albumCount = albumCount,
                     songCount = songCount,
-                    overview = obj.optString("Overview", "").trim()
+                    overview = obj.optString("Overview", "").trim(),
+                    communityRating = communityRating
                 )
             )
         }
         return list
+    }
+
+    private fun parseItemRating(obj: JSONObject): Double? {
+        val community = obj.optDouble("CommunityRating", Double.NaN)
+        if (!community.isNaN() && community > 0.0) return community
+        val critic = obj.optDouble("CriticRating", Double.NaN)
+        if (!critic.isNaN() && critic > 0.0) return critic
+        return null
     }
 
     suspend fun fetchTrackLyrics(config: JellyfinConfig, itemId: String): List<SubtitleCue> = withContext(Dispatchers.IO) {
@@ -1964,6 +1993,7 @@ class JellyfinApiClient {
             val hasImg = obj.optJSONObject("ImageTags")?.has("Primary") == true
             val genres = parseStringArrayField(obj, "Genres")
             val tags = parseStringArrayField(obj, "Tags")
+            val communityRating = parseItemRating(obj)
             add(
                 JellyfinAlbum(
                     id = id,
@@ -1975,13 +2005,14 @@ class JellyfinApiClient {
                     itemType = obj.optString("Type", "MusicAlbum"),
                     overview = obj.optString("Overview", "").trim(),
                     genres = genres,
-                    tags = tags
+                    tags = tags,
+                    communityRating = communityRating
                 )
             )
         }
     }
 
-    private fun parseTrackList(items: JSONArray, base: String, token: String): List<JellyfinTrack> {
+    internal fun parseTrackList(items: JSONArray, base: String, token: String): List<JellyfinTrack> {
         val authHeader = buildEmbyAuthHeader(token)
         return buildList {
             for (i in 0 until items.length()) {
@@ -2021,6 +2052,7 @@ class JellyfinApiClient {
                 val parentIndexNumber = obj.optInt("ParentIndexNumber", -1).takeIf { it > 0 }
                 val genres = parseStringArrayField(obj, "Genres")
                 val tags = parseStringArrayField(obj, "Tags")
+                val communityRating = parseItemRating(obj)
 
                 add(
                     JellyfinTrack(
@@ -2044,7 +2076,8 @@ class JellyfinApiClient {
                         indexNumber = indexNumber,
                         parentIndexNumber = parentIndexNumber,
                         genres = genres,
-                        tags = tags
+                        tags = tags,
+                        communityRating = communityRating
                     )
                 )
             }
@@ -2341,8 +2374,8 @@ class JellyfinApiClient {
             val parentParam = parentId?.trim()?.takeIf { it.isNotEmpty() }
                 ?.let { "&ParentId=${URLEncoder.encode(it, "UTF-8")}" }
                 .orEmpty()
-            val commonTail = "Recursive=true&EnableUserData=true&SortBy=SortName&SortOrder=Ascending" +
-                "&Fields=RunTimeTicks,AlbumId,Artists,Container,HasLyrics,UserData,Overview&Limit=$limit$parentParam"
+            val commonTail = "Recursive=true&EnableUserData=true&SortBy=CommunityRating,SortName&SortOrder=Descending" +
+                "&Fields=RunTimeTicks,AlbumId,Artists,Container,HasLyrics,UserData,Overview,CommunityRating&Limit=$limit$parentParam"
             return listOf(
                 "$cleanBase/Users/$encodedUser/Items?Filters=IsFavorite&IncludeItemTypes=Audio,AudioBook&$commonTail",
                 "$cleanBase/Users/$encodedUser/Items?Filters=IsFavorite&IncludeItemTypes=Audio&$commonTail",

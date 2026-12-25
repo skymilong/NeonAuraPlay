@@ -776,7 +776,8 @@ data class JellyfinAlbum(
     val itemType: String = "MusicAlbum",
     val overview: String = "",
     val genres: List<String> = emptyList(),
-    val tags: List<String> = emptyList()
+    val tags: List<String> = emptyList(),
+    val communityRating: Double? = null
 ) {
     val isPodcast: Boolean
         get() {
@@ -805,7 +806,8 @@ data class JellyfinArtist(
     val imageUrl: String? = null,
     val albumCount: Int = 0,
     val songCount: Int = 0,
-    val overview: String = ""
+    val overview: String = "",
+    val communityRating: Double? = null
 )
 
 data class JellyfinTrack(
@@ -829,7 +831,8 @@ data class JellyfinTrack(
     val indexNumber: Int? = null,
     val parentIndexNumber: Int? = null,
     val genres: List<String> = emptyList(),
-    val tags: List<String> = emptyList()
+    val tags: List<String> = emptyList(),
+    val communityRating: Double? = null
 ) {
     val isAudiobook: Boolean
         get() = itemType.equals("AudioBook", ignoreCase = true)
@@ -848,6 +851,162 @@ data class JellyfinTrack(
 
     val isChartPreview: Boolean
         get() = itemType.equals("ChartPreview", ignoreCase = true)
+}
+
+enum class MediaListSortOption(
+    val label: String,
+    val shortLabel: String,
+    val jellyfinSortBy: String,
+    val jellyfinSortOrder: String
+) {
+    RATING(
+        label = "按评分排序",
+        shortLabel = "评分",
+        jellyfinSortBy = "CommunityRating,SortName",
+        jellyfinSortOrder = "Descending"
+    ),
+    NAME(
+        label = "按名称排序",
+        shortLabel = "名称",
+        jellyfinSortBy = "SortName",
+        jellyfinSortOrder = "Ascending"
+    ),
+    RECENT(
+        label = "最新添加",
+        shortLabel = "最新",
+        jellyfinSortBy = "DateCreated,SortName",
+        jellyfinSortOrder = "Descending"
+    ),
+    DEFAULT_ORDER(
+        label = "默认顺序",
+        shortLabel = "默认",
+        jellyfinSortBy = "ParentIndexNumber,IndexNumber,SortName",
+        jellyfinSortOrder = "Ascending"
+    );
+
+    fun menuLabel(defaultOrderLabel: String = "默认顺序"): String = when (this) {
+        RATING -> "按评分排序 (高→低)"
+        NAME -> "按名称排序 (A→Z)"
+        RECENT -> "最新添加"
+        DEFAULT_ORDER -> defaultOrderLabel
+    }
+
+    fun chipLabel(defaultOrderShortLabel: String = "默认"): String = when (this) {
+        RATING -> "按评分"
+        NAME -> "按名称"
+        RECENT -> "按最新"
+        DEFAULT_ORDER -> defaultOrderShortLabel
+    }
+}
+
+object MediaListSorter {
+    private val chineseCollator: java.text.Collator
+        get() = java.text.Collator.getInstance(java.util.Locale.CHINA).apply {
+            strength = java.text.Collator.PRIMARY
+        }
+
+    fun formatRatingBadge(rating: Double?): String? {
+        if (rating == null || rating.isNaN() || rating <= 0.0) return null
+        val rounded = kotlin.math.round(rating * 10.0) / 10.0
+        return if (rounded % 1.0 == 0.0) {
+            String.format(java.util.Locale.US, "%.1f", rounded)
+        } else {
+            String.format(java.util.Locale.US, "%.1f", rounded)
+        }
+    }
+
+    fun sortTracks(
+        tracks: List<JellyfinTrack>,
+        option: MediaListSortOption,
+        preferTrackIndexFallback: Boolean = false
+    ): List<JellyfinTrack> {
+        if (tracks.size <= 1) return tracks
+        val collator = chineseCollator
+        return when (option) {
+            MediaListSortOption.RATING -> tracks.sortedWith { a, b ->
+                val ra = a.communityRating?.takeIf { !it.isNaN() && it > 0.0 } ?: -1.0
+                val rb = b.communityRating?.takeIf { !it.isNaN() && it > 0.0 } ?: -1.0
+                val ratingCmp = rb.compareTo(ra)
+                if (ratingCmp != 0) return@sortedWith ratingCmp
+                if (preferTrackIndexFallback) {
+                    val discCmp = (a.parentIndexNumber ?: Int.MAX_VALUE).compareTo(b.parentIndexNumber ?: Int.MAX_VALUE)
+                    if (discCmp != 0) return@sortedWith discCmp
+                    val idxCmp = (a.indexNumber ?: Int.MAX_VALUE).compareTo(b.indexNumber ?: Int.MAX_VALUE)
+                    if (idxCmp != 0) return@sortedWith idxCmp
+                }
+                val playCmp = b.playCount.compareTo(a.playCount)
+                if (playCmp != 0) return@sortedWith playCmp
+                collator.compare(a.title, b.title)
+            }
+            MediaListSortOption.NAME -> tracks.sortedWith { a, b ->
+                val titleCmp = collator.compare(a.title, b.title)
+                if (titleCmp != 0) titleCmp else collator.compare(a.artist, b.artist)
+            }
+            MediaListSortOption.DEFAULT_ORDER -> if (preferTrackIndexFallback) {
+                tracks.sortedWith { a, b ->
+                    val discCmp = (a.parentIndexNumber ?: Int.MAX_VALUE).compareTo(b.parentIndexNumber ?: Int.MAX_VALUE)
+                    if (discCmp != 0) return@sortedWith discCmp
+                    val idxCmp = (a.indexNumber ?: Int.MAX_VALUE).compareTo(b.indexNumber ?: Int.MAX_VALUE)
+                    if (idxCmp != 0) return@sortedWith idxCmp
+                    collator.compare(a.title, b.title)
+                }
+            } else {
+                tracks
+            }
+            MediaListSortOption.RECENT -> tracks
+        }
+    }
+
+    fun sortAlbums(
+        albums: List<JellyfinAlbum>,
+        option: MediaListSortOption
+    ): List<JellyfinAlbum> {
+        if (albums.size <= 1) return albums
+        val collator = chineseCollator
+        return when (option) {
+            MediaListSortOption.RATING -> albums.sortedWith { a, b ->
+                val ra = a.communityRating?.takeIf { !it.isNaN() && it > 0.0 } ?: -1.0
+                val rb = b.communityRating?.takeIf { !it.isNaN() && it > 0.0 } ?: -1.0
+                val ratingCmp = rb.compareTo(ra)
+                if (ratingCmp != 0) return@sortedWith ratingCmp
+                val yearCmp = (b.year ?: 0).compareTo(a.year ?: 0)
+                if (yearCmp != 0) return@sortedWith yearCmp
+                collator.compare(a.name, b.name)
+            }
+            MediaListSortOption.NAME -> albums.sortedWith { a, b ->
+                val nameCmp = collator.compare(a.name, b.name)
+                if (nameCmp != 0) nameCmp else (b.year ?: 0).compareTo(a.year ?: 0)
+            }
+            MediaListSortOption.RECENT -> albums.sortedWith { a, b ->
+                val yearCmp = (b.year ?: 0).compareTo(a.year ?: 0)
+                if (yearCmp != 0) yearCmp else collator.compare(a.name, b.name)
+            }
+            MediaListSortOption.DEFAULT_ORDER -> albums
+        }
+    }
+
+    fun sortArtists(
+        artists: List<JellyfinArtist>,
+        option: MediaListSortOption
+    ): List<JellyfinArtist> {
+        if (artists.size <= 1) return artists
+        val collator = chineseCollator
+        return when (option) {
+            MediaListSortOption.RATING -> artists.sortedWith { a, b ->
+                val ra = a.communityRating?.takeIf { !it.isNaN() && it > 0.0 } ?: -1.0
+                val rb = b.communityRating?.takeIf { !it.isNaN() && it > 0.0 } ?: -1.0
+                val ratingCmp = rb.compareTo(ra)
+                if (ratingCmp != 0) return@sortedWith ratingCmp
+                val songCmp = b.songCount.compareTo(a.songCount)
+                if (songCmp != 0) return@sortedWith songCmp
+                collator.compare(a.name, b.name)
+            }
+            MediaListSortOption.NAME -> artists.sortedWith { a, b ->
+                collator.compare(a.name, b.name)
+            }
+            MediaListSortOption.RECENT, MediaListSortOption.DEFAULT_ORDER -> artists
+        }
+    }
 }
 
 data class MusicSearchSuggestion(

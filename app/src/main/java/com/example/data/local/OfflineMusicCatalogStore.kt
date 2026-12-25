@@ -232,6 +232,7 @@ class OfflineMusicCatalogStore(context: Context) {
                             put("albumCount", artist.albumCount)
                             put("songCount", artist.songCount)
                             put("imageUrl", artist.imageUrl.orEmpty())
+                            if (artist.communityRating != null) put("communityRating", artist.communityRating)
                         })
                     }
                 })
@@ -292,7 +293,8 @@ class OfflineMusicCatalogStore(context: Context) {
                                     name = name,
                                     albumCount = o.optInt("albumCount", 0),
                                     songCount = o.optInt("songCount", 0),
-                                    imageUrl = o.optString("imageUrl").trim().takeIf { it.isNotEmpty() }
+                                    imageUrl = o.optString("imageUrl").trim().takeIf { it.isNotEmpty() },
+                                    communityRating = o.optDouble("communityRating", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
                                 )
                             )
                         }
@@ -376,6 +378,7 @@ class OfflineMusicCatalogStore(context: Context) {
                     put("itemType", a.itemType)
                     if (a.genres.isNotEmpty()) put("genres", encodeStringArray(a.genres))
                     if (a.tags.isNotEmpty()) put("tags", encodeStringArray(a.tags))
+                    if (a.communityRating != null) put("communityRating", a.communityRating)
                 })
             }
         }
@@ -399,7 +402,8 @@ class OfflineMusicCatalogStore(context: Context) {
                                 overview = o.optString("overview").trim(),
                                 itemType = o.optString("itemType").trim().ifEmpty { "MusicAlbum" },
                                 genres = decodeStringArray(o.optJSONArray("genres")),
-                                tags = decodeStringArray(o.optJSONArray("tags"))
+                                tags = decodeStringArray(o.optJSONArray("tags")),
+                                communityRating = o.optDouble("communityRating", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
                             )
                         )
                     }
@@ -426,6 +430,7 @@ class OfflineMusicCatalogStore(context: Context) {
                     put("hasLyrics", t.hasLyrics)
                     if (t.genres.isNotEmpty()) put("genres", encodeStringArray(t.genres))
                     if (t.tags.isNotEmpty()) put("tags", encodeStringArray(t.tags))
+                    if (t.communityRating != null) put("communityRating", t.communityRating)
                 })
             }
         }
@@ -456,7 +461,8 @@ class OfflineMusicCatalogStore(context: Context) {
                                 playbackPositionMs = o.optLong("playbackPositionMs", 0L).coerceAtLeast(0L),
                                 hasLyrics = o.optBoolean("hasLyrics", false),
                                 genres = decodeStringArray(o.optJSONArray("genres")),
-                                tags = decodeStringArray(o.optJSONArray("tags"))
+                                tags = decodeStringArray(o.optJSONArray("tags")),
+                                communityRating = o.optDouble("communityRating", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
                             )
                         )
                     }

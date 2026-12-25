@@ -105,11 +105,14 @@ import com.example.data.model.JellyfinPlaylist
 import com.example.data.model.JellyfinTrack
 import com.example.data.model.JellyfinVideoItem
 import com.example.data.model.MediaFileParser
+import com.example.data.model.MediaListSortOption
+import com.example.data.model.MediaListSorter
 import com.example.data.model.MusicChartTrack
 import com.example.data.model.MusicSearchSuggestion
 import com.example.data.model.RemoteMediaItem
 import com.example.data.model.VideoSubMode
 import com.example.ui.components.ExternalSourceFilterBar
+import com.example.ui.components.MediaSortSelectorChip
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldReady
 import com.example.ui.theme.KtvTheme
@@ -1021,13 +1024,34 @@ private fun MusicSearchResultsBody(
         null
     }
 
-    val safeTracksTotal = maxOf(tracks.size, tracksTotalCount)
-    val safeArtistsTotal = maxOf(artists.size, artistsTotalCount)
-    val safeAlbumsTotal = maxOf(albums.size, albumsTotalCount)
+    var localSortOption by remember(query) { mutableStateOf(MediaListSortOption.RATING) }
+    val sortedTracks = remember(tracks, localSortOption, isAudiobookLibrary) {
+        if (isAudiobookLibrary) tracks else MediaListSorter.sortTracks(tracks, localSortOption)
+    }
+    val sortedArtists = remember(artists, localSortOption, isAudiobookLibrary) {
+        if (isAudiobookLibrary) artists else MediaListSorter.sortArtists(artists, localSortOption)
+    }
+    val sortedAlbums = remember(albums, localSortOption, isAudiobookLibrary) {
+        if (isAudiobookLibrary) albums else MediaListSorter.sortAlbums(albums, localSortOption)
+    }
+    val localSortTrailing: (@Composable () -> Unit)? = if (!isAudiobookLibrary) {
+        {
+            MediaSortSelectorChip(
+                selectedOption = localSortOption,
+                options = listOf(MediaListSortOption.RATING, MediaListSortOption.NAME),
+                onSelectOption = { localSortOption = it },
+                testTag = "search_local_sort_btn"
+            )
+        }
+    } else null
+
+    val safeTracksTotal = maxOf(sortedTracks.size, tracksTotalCount)
+    val safeArtistsTotal = maxOf(sortedArtists.size, artistsTotalCount)
+    val safeAlbumsTotal = maxOf(sortedAlbums.size, albumsTotalCount)
     val trackTitlePrefix = if (isAudiobookLibrary) "匹配分集" else "单曲"
     val albumTitlePrefix = if (isAudiobookLibrary) "有声书" else "专辑"
     val trackHeaderLabel = if (category == MusicSearchCategory.TRACKS && hasMoreTracks) {
-        "$trackTitlePrefix (已加载 ${tracks.size} / $safeTracksTotal)"
+        "$trackTitlePrefix (已加载 ${sortedTracks.size} / $safeTracksTotal)"
     } else {
         "$trackTitlePrefix ($safeTracksTotal)"
     }
@@ -1088,12 +1112,13 @@ private fun MusicSearchResultsBody(
                         SearchSectionHeader(
                             title = trackHeaderLabel,
                             sourceBadge = jellyfinSourceBadge,
-                            actionText = if (category == MusicSearchCategory.ALL && safeTracksTotal > 8) "全部 ($safeTracksTotal)" else null
+                            actionText = if (category == MusicSearchCategory.ALL && safeTracksTotal > 8) "全部 ($safeTracksTotal)" else null,
+                            trailingContent = if (category == MusicSearchCategory.TRACKS) localSortTrailing else null
                         ) {
                             onSelectCategory(MusicSearchCategory.TRACKS)
                         }
                     }
-                    val displayTracks = if (category == MusicSearchCategory.ALL) tracks.take(8) else tracks
+                    val displayTracks = if (category == MusicSearchCategory.ALL) sortedTracks.take(8) else sortedTracks
                     items(displayTracks, key = { "tr_${it.id}" }) { track ->
                         SearchSquareCard(
                             title = track.title,
@@ -1111,7 +1136,7 @@ private fun MusicSearchResultsBody(
                     if (category == MusicSearchCategory.TRACKS) {
                         item(key = "search_tracks_footer", span = { GridItemSpan(maxLineSpan) }) {
                             PaginationFooter(
-                                loadedCount = tracks.size,
+                                loadedCount = sortedTracks.size,
                                 totalCount = safeTracksTotal,
                                 isLoadingMore = isLoadingMoreTracks,
                                 hasMore = hasMoreTracks,
@@ -1123,11 +1148,15 @@ private fun MusicSearchResultsBody(
                 }
                 if (showArtists) {
                     item(key = "hdr_artists", span = { GridItemSpan(maxLineSpan) }) {
-                        SearchSectionHeader("歌手 ($safeArtistsTotal)", if (category == MusicSearchCategory.ALL && safeArtistsTotal > 6) "全部" else null) {
+                        SearchSectionHeader(
+                            title = "歌手 ($safeArtistsTotal)",
+                            actionText = if (category == MusicSearchCategory.ALL && safeArtistsTotal > 6) "全部" else null,
+                            trailingContent = if (category == MusicSearchCategory.ARTISTS) localSortTrailing else null
+                        ) {
                             onSelectCategory(MusicSearchCategory.ARTISTS)
                         }
                     }
-                    val displayArtists = if (category == MusicSearchCategory.ALL) artists.take(6) else artists
+                    val displayArtists = if (category == MusicSearchCategory.ALL) sortedArtists.take(6) else sortedArtists
                     items(displayArtists, key = { "ar_${it.id}" }) { artist ->
                         SearchSquareCard(
                             title = artist.name,
@@ -1142,11 +1171,15 @@ private fun MusicSearchResultsBody(
                 }
                 if (!isAudiobookLibrary && showAlbums) {
                     item(key = "hdr_albums", span = { GridItemSpan(maxLineSpan) }) {
-                        SearchSectionHeader("$albumTitlePrefix ($safeAlbumsTotal)", if (category == MusicSearchCategory.ALL && safeAlbumsTotal > 6) "全部" else null) {
+                        SearchSectionHeader(
+                            title = "$albumTitlePrefix ($safeAlbumsTotal)",
+                            actionText = if (category == MusicSearchCategory.ALL && safeAlbumsTotal > 6) "全部" else null,
+                            trailingContent = if (category == MusicSearchCategory.ALBUMS) localSortTrailing else null
+                        ) {
                             onSelectCategory(MusicSearchCategory.ALBUMS)
                         }
                     }
-                    val displayAlbums = if (category == MusicSearchCategory.ALL) albums.take(6) else albums
+                    val displayAlbums = if (category == MusicSearchCategory.ALL) sortedAlbums.take(6) else sortedAlbums
                     items(displayAlbums, key = { "al_${it.id}" }) { album ->
                         SearchSquareCard(
                             title = album.name,
@@ -1306,12 +1339,13 @@ private fun MusicSearchResultsBody(
                     SearchSectionHeader(
                         title = trackHeaderLabel,
                         sourceBadge = jellyfinSourceBadge,
-                        actionText = if (category == MusicSearchCategory.ALL && safeTracksTotal > 8) "全部 ($safeTracksTotal)" else null
+                        actionText = if (category == MusicSearchCategory.ALL && safeTracksTotal > 8) "全部 ($safeTracksTotal)" else null,
+                        trailingContent = if (category == MusicSearchCategory.TRACKS) localSortTrailing else null
                     ) {
                         onSelectCategory(MusicSearchCategory.TRACKS)
                     }
                 }
-                val displayTracks = if (category == MusicSearchCategory.ALL) tracks.take(8) else tracks
+                val displayTracks = if (category == MusicSearchCategory.ALL) sortedTracks.take(8) else sortedTracks
                 items(displayTracks, key = { "tr_${it.id}" }) { track ->
                     if (isAudiobookLibrary) {
                         val badgeLabel = if (track.durationMs > 0L) {
@@ -1342,7 +1376,7 @@ private fun MusicSearchResultsBody(
                 if (category == MusicSearchCategory.TRACKS) {
                     item(key = "search_tracks_footer") {
                         PaginationFooter(
-                            loadedCount = tracks.size,
+                            loadedCount = sortedTracks.size,
                             totalCount = safeTracksTotal,
                             isLoadingMore = isLoadingMoreTracks,
                             hasMore = hasMoreTracks,
@@ -1354,11 +1388,15 @@ private fun MusicSearchResultsBody(
             }
             if (showArtists) {
                 item(key = "hdr_artists") {
-                    SearchSectionHeader("歌手 ($safeArtistsTotal)", if (category == MusicSearchCategory.ALL && safeArtistsTotal > 6) "全部" else null) {
+                    SearchSectionHeader(
+                        title = "歌手 ($safeArtistsTotal)",
+                        actionText = if (category == MusicSearchCategory.ALL && safeArtistsTotal > 6) "全部" else null,
+                        trailingContent = if (category == MusicSearchCategory.ARTISTS) localSortTrailing else null
+                    ) {
                         onSelectCategory(MusicSearchCategory.ARTISTS)
                     }
                 }
-                val displayArtists = if (category == MusicSearchCategory.ALL) artists.take(6) else artists
+                val displayArtists = if (category == MusicSearchCategory.ALL) sortedArtists.take(6) else sortedArtists
                 items(displayArtists, key = { "ar_${it.id}" }) { artist ->
                     SearchListRow(
                         title = artist.name,
@@ -1373,11 +1411,15 @@ private fun MusicSearchResultsBody(
             }
             if (!isAudiobookLibrary && showAlbums) {
                 item(key = "hdr_albums") {
-                    SearchSectionHeader("$albumTitlePrefix ($safeAlbumsTotal)", if (category == MusicSearchCategory.ALL && safeAlbumsTotal > 6) "全部" else null) {
+                    SearchSectionHeader(
+                        title = "$albumTitlePrefix ($safeAlbumsTotal)",
+                        actionText = if (category == MusicSearchCategory.ALL && safeAlbumsTotal > 6) "全部" else null,
+                        trailingContent = if (category == MusicSearchCategory.ALBUMS) localSortTrailing else null
+                    ) {
                         onSelectCategory(MusicSearchCategory.ALBUMS)
                     }
                 }
-                val displayAlbums = if (category == MusicSearchCategory.ALL) albums.take(6) else albums
+                val displayAlbums = if (category == MusicSearchCategory.ALL) sortedAlbums.take(6) else sortedAlbums
                 items(displayAlbums, key = { "al_${it.id}" }) { album ->
                     SearchListRow(
                         title = album.name,
@@ -1720,6 +1762,7 @@ private fun SearchSectionHeader(
     title: String,
     actionText: String? = null,
     sourceBadge: Pair<String, Color>? = null,
+    trailingContent: (@Composable () -> Unit)? = null,
     onAction: () -> Unit = {}
 ) {
     Row(
@@ -1746,7 +1789,9 @@ private fun SearchSectionHeader(
                 LibrarySourceBadge(label = sourceBadge.first, tint = sourceBadge.second)
             }
         }
-        if (!actionText.isNullOrBlank()) {
+        if (trailingContent != null) {
+            trailingContent()
+        } else if (!actionText.isNullOrBlank()) {
             TextButton(onClick = onAction) {
                 Text(actionText, style = MaterialTheme.typography.labelMedium, color = KtvTheme.tokens.accent)
             }

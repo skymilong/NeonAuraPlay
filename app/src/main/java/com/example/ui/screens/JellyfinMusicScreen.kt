@@ -88,8 +88,12 @@ import com.example.data.model.JellyfinConfig
 import com.example.data.model.JellyfinPlaylist
 import com.example.data.model.JellyfinTrack
 import com.example.data.model.MediaFileParser
+import com.example.data.model.MediaListSortOption
+import com.example.data.model.MediaListSorter
 import com.example.data.model.MusicPlayMode
 import com.example.data.network.SharedHttpClientPool
+import com.example.ui.components.MediaRatingBadge
+import com.example.ui.components.MediaSortSelectorChip
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.ErrorCrimson
 import com.example.ui.theme.KtvTheme
@@ -136,6 +140,11 @@ fun JellyfinMusicScreen(
     onLoadMoreAlbums: () -> Unit = {},
     onLoadMoreArtists: () -> Unit = {},
     onDrillDownSearchChange: (String) -> Unit = {},
+    onSelectCollectionTrackSort: (MediaListSortOption) -> Unit = {},
+    onSelectArtistAlbumSort: (MediaListSortOption) -> Unit = {},
+    onSelectLibraryAlbumSort: (MediaListSortOption) -> Unit = {},
+    onSelectLibraryArtistSort: (MediaListSortOption) -> Unit = {},
+    onSelectFavoriteTrackSort: (MediaListSortOption) -> Unit = {},
     subscribedAlbumIds: Set<String> = emptySet(),
     unreadCountByAlbumId: Map<String, Int> = emptyMap(),
     onGoToSettings: () -> Unit,
@@ -216,6 +225,8 @@ fun JellyfinMusicScreen(
                 onRemoveFromPlaylist = onRemoveFromPlaylist,
                 onRequestDeletePlaylist = { pendingDeletePlaylist = it },
                 onDrillDownSearchChange = onDrillDownSearchChange,
+                onSelectCollectionTrackSort = onSelectCollectionTrackSort,
+                onSelectArtistAlbumSort = onSelectArtistAlbumSort,
                 onLoadMoreTracks = onLoadMoreTracks,
                 modifier = Modifier.fillMaxSize()
             )
@@ -313,6 +324,8 @@ fun JellyfinMusicScreen(
                     searchQuery = musicState.searchQuery,
                     layout = musicState.libraryDisplayLayout,
                     onToggleLayout = onToggleDisplayLayout,
+                    sortOption = musicState.libraryArtistSort,
+                    onSelectSort = onSelectLibraryArtistSort,
                     onSelectArtist = onSelectArtist,
                     topHeader = topHeaderBlock
                 )
@@ -329,6 +342,8 @@ fun JellyfinMusicScreen(
                     searchQuery = musicState.searchQuery,
                     layout = musicState.libraryDisplayLayout,
                     onToggleLayout = onToggleDisplayLayout,
+                    sortOption = if (isAudiobookLib) null else musicState.libraryAlbumSort,
+                    onSelectSort = if (isAudiobookLib) null else onSelectLibraryAlbumSort,
                     onSelectAlbum = onSelectAlbum,
                     subscribedAlbumIds = subscribedAlbumIds,
                     unreadCountByAlbumId = unreadCountByAlbumId,
@@ -426,14 +441,19 @@ fun JellyfinMusicScreen(
             }
 
             MusicLibrarySection.FAVORITES -> {
-                val displayTracks = remember(musicState.favoriteTracks, musicState.searchQuery) {
+                val displayTracks = remember(
+                    musicState.favoriteTracks,
+                    musicState.searchQuery,
+                    musicState.favoriteTrackSort
+                ) {
                     val q = musicState.searchQuery.trim()
-                    if (q.isEmpty()) musicState.favoriteTracks
+                    val base = if (q.isEmpty()) musicState.favoriteTracks
                     else musicState.favoriteTracks.filter {
                         it.title.contains(q, ignoreCase = true) ||
                             it.artist.contains(q, ignoreCase = true) ||
                             it.album.contains(q, ignoreCase = true)
                     }
+                    MediaListSorter.sortTracks(base, musicState.favoriteTrackSort)
                 }
 
                 LazyColumn(
@@ -443,6 +463,55 @@ fun JellyfinMusicScreen(
                     contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
                     item(key = "page_top_header") { topHeaderBlock() }
+
+                    if (displayTracks.isNotEmpty()) {
+                        item(key = "favorites_sort_header") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable { onPlayTrack(displayTracks.first(), displayTracks) }
+                                        .padding(vertical = 6.dp, horizontal = 4.dp)
+                                        .testTag("favorites_play_all_btn")
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(28.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(tokens.accent),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PlayArrow,
+                                            contentDescription = "播放全部喜欢",
+                                            tint = tokens.onAccent,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = "播放全部 (${displayTracks.size})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = tokens.textPrimary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                MediaSortSelectorChip(
+                                    selectedOption = musicState.favoriteTrackSort,
+                                    options = listOf(MediaListSortOption.RATING, MediaListSortOption.NAME),
+                                    onSelectOption = onSelectFavoriteTrackSort,
+                                    testTag = "favorites_tracks_sort_btn"
+                                )
+                            }
+                        }
+                    }
 
                     if (musicState.isLoading && displayTracks.isEmpty()) {
                         item(key = "tracks_loading") {
@@ -491,6 +560,7 @@ fun JellyfinMusicScreen(
                                         )
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        MediaRatingBadge(rating = track.communityRating)
                                         if (track.isAudiobook) {
                                             Text(
                                                 text = "有声书",

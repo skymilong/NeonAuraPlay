@@ -88,7 +88,10 @@ import com.example.data.model.JellyfinAlbum
 import com.example.data.model.JellyfinPlaylist
 import com.example.data.model.JellyfinTrack
 import com.example.data.model.MediaFileParser
+import com.example.data.model.MediaListSortOption
 import com.example.data.network.SharedHttpClientPool
+import com.example.ui.components.MediaRatingBadge
+import com.example.ui.components.MediaSortSelectorChip
 import com.example.ui.theme.ErrorCrimson
 import com.example.ui.theme.KtvTheme
 import com.example.viewmodel.MusicUiState
@@ -362,6 +365,8 @@ internal fun MediaCollectionDetailView(
     onRemoveFromPlaylist: (JellyfinPlaylist, JellyfinTrack) -> Unit,
     onRequestDeletePlaylist: (JellyfinPlaylist) -> Unit,
     onDrillDownSearchChange: (String) -> Unit,
+    onSelectCollectionTrackSort: (MediaListSortOption) -> Unit = {},
+    onSelectArtistAlbumSort: (MediaListSortOption) -> Unit = {},
     onLoadMoreTracks: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -420,8 +425,9 @@ internal fun MediaCollectionDetailView(
         formatCollectionDuration(totalMs)
     }
 
-    var showOverviewDialog by remember(collectionKey) { mutableStateOf(false) }
-    var showInlineSearch by remember(collectionKey) { mutableStateOf(musicState.drillDownSearchQuery.isNotBlank()) }
+    val entityScopeKey = "${selectedArtist?.id.orEmpty()}|${selectedAlbum?.id.orEmpty()}|${selectedPlaylist?.id.orEmpty()}"
+    var showOverviewDialog by remember(entityScopeKey) { mutableStateOf(false) }
+    var showInlineSearch by remember(entityScopeKey) { mutableStateOf(musicState.drillDownSearchQuery.isNotBlank()) }
     var artistSubTab by remember(selectedArtist?.id) { mutableStateOf(ArtistDetailSubTab.MUSIC) }
 
     if (showOverviewDialog && overview.isNotBlank()) {
@@ -1097,6 +1103,32 @@ internal fun MediaCollectionDetailView(
                     }
                 }
             } else {
+                item(key = "artist_albums_sort_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "全部专辑 (${artistAlbums.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = tokens.textSecondary,
+                            fontWeight = FontWeight.Medium
+                        )
+                        MediaSortSelectorChip(
+                            selectedOption = musicState.artistAlbumSort,
+                            options = listOf(
+                                MediaListSortOption.RATING,
+                                MediaListSortOption.NAME,
+                                MediaListSortOption.RECENT
+                            ),
+                            onSelectOption = onSelectArtistAlbumSort,
+                            testTag = "artist_albums_sort_btn"
+                        )
+                    }
+                }
                 itemsIndexed(artistAlbums, key = { _, alb -> "artist_alb_${alb.id}" }) { _, album ->
                     Row(
                         modifier = Modifier
@@ -1118,15 +1150,22 @@ internal fun MediaCollectionDetailView(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Spacer(Modifier.height(3.dp))
-                            Text(
-                                text = listOfNotNull(
-                                    album.year?.toString(),
-                                    album.songCount.takeIf { it > 0 }?.let { "$it 首歌曲" }
-                                ).joinToString(" · ").ifBlank { album.artist },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = tokens.textSecondary,
-                                maxLines = 1
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                MediaRatingBadge(rating = album.communityRating)
+                                Text(
+                                    text = listOfNotNull(
+                                        album.year?.toString(),
+                                        album.songCount.takeIf { it > 0 }?.let { "$it 首歌曲" }
+                                    ).joinToString(" · ").ifBlank { album.artist },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tokens.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -1208,19 +1247,51 @@ internal fun MediaCollectionDetailView(
                         }
                     }
 
-                    if (filteredTracks.size > 1) {
-                        IconButton(
-                            onClick = {
-                                val shuffled = filteredTracks.shuffled()
-                                if (shuffled.isNotEmpty()) onPlayTrack(shuffled.first(), shuffled)
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Shuffle,
-                                contentDescription = "随机播放",
-                                tint = tokens.textSecondary,
-                                modifier = Modifier.size(20.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        val sortOptions = when {
+                            isArtistDetail -> listOf(
+                                MediaListSortOption.RATING,
+                                MediaListSortOption.NAME,
+                                MediaListSortOption.RECENT
                             )
+                            selectedAlbum != null -> listOf(
+                                MediaListSortOption.RATING,
+                                MediaListSortOption.NAME,
+                                MediaListSortOption.DEFAULT_ORDER
+                            )
+                            else -> listOf(
+                                MediaListSortOption.RATING,
+                                MediaListSortOption.NAME,
+                                MediaListSortOption.DEFAULT_ORDER
+                            )
+                        }
+                        val defaultOrderLabel = if (selectedAlbum != null) "按曲目序号" else "按歌单顺序"
+                        val defaultOrderShort = if (selectedAlbum != null) "曲目" else "默认"
+                        MediaSortSelectorChip(
+                            selectedOption = musicState.collectionTrackSort,
+                            options = sortOptions,
+                            onSelectOption = onSelectCollectionTrackSort,
+                            defaultOrderLabel = defaultOrderLabel,
+                            defaultOrderShortLabel = defaultOrderShort,
+                            testTag = "collection_tracks_sort_btn"
+                        )
+                        if (filteredTracks.size > 1) {
+                            IconButton(
+                                onClick = {
+                                    val shuffled = filteredTracks.shuffled()
+                                    if (shuffled.isNotEmpty()) onPlayTrack(shuffled.first(), shuffled)
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Shuffle,
+                                    contentDescription = "随机播放",
+                                    tint = tokens.textSecondary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1249,7 +1320,11 @@ internal fun MediaCollectionDetailView(
                 itemsIndexed(filteredTracks, key = { _, track -> "detail_track_${track.id}" }) { index, track ->
                     val isPlayingTrack = musicState.currentTrack?.id == track.id
                     val hasResume = track.playbackPositionMs > 3_000L
-                    val displayIndex = track.indexNumber?.takeIf { selectedAlbum != null && it > 0 } ?: (index + 1)
+                    val displayIndex = if (selectedAlbum != null && musicState.collectionTrackSort == MediaListSortOption.DEFAULT_ORDER) {
+                        track.indexNumber?.takeIf { it > 0 } ?: (index + 1)
+                    } else {
+                        index + 1
+                    }
                     val shortCodec = MediaFileParser.formatShortContainer(track.container, preferAudio = true)
 
                     Row(
@@ -1317,6 +1392,7 @@ internal fun MediaCollectionDetailView(
                                             .padding(horizontal = 4.dp, vertical = 0.5.dp)
                                     )
                                 }
+                                MediaRatingBadge(rating = track.communityRating)
                                 if (hasResume) {
                                     Text(
                                         text = "续播 ${MediaFileParser.formatDurationMs(track.playbackPositionMs)}",
