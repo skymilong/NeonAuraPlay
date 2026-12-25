@@ -322,10 +322,18 @@ public struct MediaSearchUiState: Equatable, Sendable {
     public var localVideoResults: [LocalVideoEntity]
     public var error: String?
     public var externalTracks: [MusicChartTrack]
+    public var externalAvailableSources: [ExternalSourceOption]
+    public var selectedExternalSourceGroup: String
     public var isSearchingExternal: Bool
     public var externalSearchAttempted: Bool
     public var externalSearchError: String?
     public var externalSearchUnsupported: Bool
+
+    public var filteredExternalTracks: [MusicChartTrack] {
+        let key = selectedExternalSourceGroup.trimmed.lowercased()
+        if key.isEmpty || key == "all" { return externalTracks }
+        return externalTracks.filter { $0.resolvedSourceGroup == key }
+    }
 
     public init(
         isOpen: Bool = false,
@@ -350,6 +358,8 @@ public struct MediaSearchUiState: Equatable, Sendable {
         localVideoResults: [LocalVideoEntity] = [],
         error: String? = nil,
         externalTracks: [MusicChartTrack] = [],
+        externalAvailableSources: [ExternalSourceOption] = [],
+        selectedExternalSourceGroup: String = "all",
         isSearchingExternal: Bool = false,
         externalSearchAttempted: Bool = false,
         externalSearchError: String? = nil,
@@ -377,6 +387,8 @@ public struct MediaSearchUiState: Equatable, Sendable {
         self.localVideoResults = localVideoResults
         self.error = error
         self.externalTracks = externalTracks
+        self.externalAvailableSources = externalAvailableSources
+        self.selectedExternalSourceGroup = selectedExternalSourceGroup
         self.isSearchingExternal = isSearchingExternal
         self.externalSearchAttempted = externalSearchAttempted
         self.externalSearchError = externalSearchError

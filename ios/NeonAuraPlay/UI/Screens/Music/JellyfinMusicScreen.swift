@@ -337,6 +337,12 @@ struct JellyfinMusicScreen: View {
                                     .font(theme.bodyFont(13.5, weight: .semibold))
                                     .foregroundStyle(theme.textPrimary)
                                     .lineLimit(1)
+                                if let counts = formatArtistCountsSubtitle(albumCount: artist.albumCount, songCount: artist.songCount) {
+                                    Text(counts)
+                                        .font(theme.captionFont(11))
+                                        .foregroundStyle(theme.textMuted)
+                                        .lineLimit(1)
+                                }
                             }
                             .neonCard(padding: 10)
                         }

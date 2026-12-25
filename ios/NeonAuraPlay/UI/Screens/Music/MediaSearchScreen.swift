@@ -496,7 +496,9 @@ struct MediaSearchScreen: View {
     }
 
     private var externalSearchSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let visibleTracks = state.filteredExternalTracks
+
+        return VStack(alignment: .leading, spacing: 10) {
             NeonSectionHeader(
                 title: "外部扩展搜索",
                 subtitle: store.settings.chartBridgeConfig.serviceName,
@@ -515,7 +517,15 @@ struct MediaSearchScreen: View {
                 .disabled(state.isSearchingExternal)
             }
 
-            if state.isSearchingExternal {
+            if !state.externalAvailableSources.isEmpty {
+                ExternalSourceFilterBar(
+                    sources: state.externalAvailableSources,
+                    selectedKey: state.selectedExternalSourceGroup,
+                    onSelect: { store.selectExternalSearchSourceGroup($0) }
+                )
+            }
+
+            if state.isSearchingExternal && visibleTracks.isEmpty {
                 ProgressView("正在通过扩展服务检索外部曲目...")
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 28)
@@ -525,7 +535,7 @@ struct MediaSearchScreen: View {
                     title: "扩展服务暂未提供外部搜索接口",
                     message: state.externalSearchError ?? "请升级 music-bridge 服务端至支持 /api/v1/search 的版本。"
                 )
-            } else if let err = state.externalSearchError, !err.isEmpty {
+            } else if let err = state.externalSearchError, !err.isEmpty, visibleTracks.isEmpty {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("外部搜索请求失败：\(err)")
                         .font(theme.captionFont(12.5))
@@ -542,9 +552,25 @@ struct MediaSearchScreen: View {
                     title: "未检索到外部匹配曲目",
                     message: "尝试输入更具体的「歌名 歌手」组合重新搜索。"
                 )
+            } else if visibleTracks.isEmpty {
+                VStack(spacing: 10) {
+                    Text("当前音源分类下暂无匹配曲目")
+                        .font(theme.bodyFont(13.5, weight: .medium))
+                        .foregroundStyle(theme.textSecondary)
+                    Button("查看全部音源") {
+                        store.selectExternalSearchSourceGroup("all")
+                    }
+                    .buttonStyle(NeonSecondaryButtonStyle(compact: true, tint: theme.accent))
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 22)
+                .neonCard(padding: 12)
             } else {
                 LazyVStack(spacing: 8) {
-                    ForEach(state.externalTracks) { track in
+                    ForEach(
+                        Array(visibleTracks.enumerated()),
+                        id: \.offset
+                    ) { _, track in
                         externalTrackRow(track)
                     }
                 }
@@ -553,12 +579,6 @@ struct MediaSearchScreen: View {
     }
 
     private func externalTrackRow(_ track: MusicChartTrack) -> some View {
-        let sourceBadge: String = {
-            if track.isMatchedInLibrary { return "Jellyfin 曲库 · 无损" }
-            let src = track.source.trimmed
-            return src.isEmpty ? "外部来源" : "外部来源 · \(src)"
-        }()
-
         return HStack(spacing: 10) {
             AsyncArtworkImage(
                 urlString: track.coverUrl,
@@ -586,9 +606,9 @@ struct MediaSearchScreen: View {
                     }
                 }
 
-                NeonStatusBadge(
-                    text: sourceBadge,
-                    color: track.isMatchedInLibrary ? theme.success : theme.secondary
+                ExternalSourceBadgeStrip(
+                    track: track,
+                    showMatchedBadge: true
                 )
             }
 
@@ -667,6 +687,12 @@ struct MediaSearchScreen: View {
                                     .font(theme.captionFont(12, weight: .semibold))
                                     .foregroundStyle(theme.textPrimary)
                                     .lineLimit(1)
+                                if let counts = formatArtistCountsSubtitle(albumCount: artist.albumCount, songCount: artist.songCount) {
+                                    Text(counts)
+                                        .font(theme.captionFont(10.5))
+                                        .foregroundStyle(theme.textMuted)
+                                        .lineLimit(1)
+                                }
                             }
                             .frame(width: 82)
                         }

@@ -741,22 +741,63 @@ public final class JellyfinApiClient {
 
     public func fetchArtistsPaged(_ config: JellyfinConfig, parentId: String? = nil, searchTerm: String? = nil, startIndex: Int = 0, limit: Int = 60) async throws -> JellyfinPage<JellyfinArtist> {
         let safeStart = max(0, startIndex), safeLimit = max(1, limit)
-        var query: [String: String] = ["UserId": config.userId, "Recursive": "true", "StartIndex": String(safeStart), "Limit": String(safeLimit)]
+        var query: [String: String] = [
+            "UserId": config.userId,
+            "Recursive": "true",
+            "SortBy": "SortName",
+            "SortOrder": "Ascending",
+            "Fields": "PrimaryImageAspectRatio,Overview,ItemCounts,ChildCount,RecursiveItemCount",
+            "StartIndex": String(safeStart),
+            "Limit": String(safeLimit)
+        ]
         if let parentId = parentId?.trimmed.nonEmpty { query["ParentId"] = parentId }
         if let term = searchTerm?.trimmed.nonEmpty { query["SearchTerm"] = term }
         let response = try await send(config, path: "/Artists", query: query)
         let rows = try response.json().array("Items")
-        let items = try rows.map {
-            JellyfinArtist(
-                id: $0.string("Id"),
-                name: $0.string("Name"),
-                imageUrl: try imageURL(config: config, itemId: $0.string("Id")).absoluteString,
-                albumCount: $0.int("AlbumCount"),
-                songCount: $0.int("SongCount"),
-                overview: $0.string("Overview")
-            )
-        }
+        let items = try parseArtistRows(rows, config: config)
         return JellyfinPage(items: items, totalCount: totalRecordCount(response.data, fallback: safeStart + items.count), startIndex: safeStart)
+    }
+
+    public func parseArtistRows(_ rows: [[String: Any]], config: JellyfinConfig) throws -> [JellyfinArtist] {
+        try rows.compactMap { row in
+            let id = row.string("Id").trimmed
+            guard !id.isEmpty else { return nil }
+            let imageUrl = try imageURL(config: config, itemId: id).absoluteString
+            return Self.parseArtistRow(row, imageUrl: imageUrl)
+        }
+    }
+
+    public static func parseArtistRow(_ row: [String: Any], imageUrl: String) -> JellyfinArtist {
+        let itemCounts = row["ItemCounts"] as? [String: Any]
+        let directAlbumCount = row.int("AlbumCount")
+        let nestedAlbumCount = itemCounts?.int("AlbumCount") ?? 0
+        let albumCount = max(0, directAlbumCount > 0 ? directAlbumCount : nestedAlbumCount)
+
+        let directSongCount = row.int("SongCount")
+        let nestedSongCount = itemCounts?.int("SongCount") ?? 0
+        let recursiveItemCount = row.int("RecursiveItemCount")
+        let childCount = row.int("ChildCount")
+        let songCount: Int
+        if directSongCount > 0 {
+            songCount = directSongCount
+        } else if nestedSongCount > 0 {
+            songCount = nestedSongCount
+        } else if recursiveItemCount > 0 {
+            songCount = recursiveItemCount
+        } else if childCount > 0 {
+            songCount = childCount
+        } else {
+            songCount = 0
+        }
+
+        return JellyfinArtist(
+            id: row.string("Id").trimmed,
+            name: row.string("Name"),
+            imageUrl: imageUrl,
+            albumCount: albumCount,
+            songCount: songCount,
+            overview: row.string("Overview")
+        )
     }
 
     public func fetchAlbums(_ config: JellyfinConfig, parentId: String? = nil, artistId: String? = nil) async throws -> [JellyfinAlbum] {

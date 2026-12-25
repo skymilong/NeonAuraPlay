@@ -250,16 +250,17 @@ struct JellyfinArtistDetailView: View {
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
 
-                HStack(spacing: 8) {
-                    if artist.albumCount > 0 {
-                        Text("\(artist.albumCount) 张专辑")
-                    }
-                    if artist.songCount > 0 {
-                        Text("· \(artist.songCount) 首歌曲")
-                    }
+                let effectiveAlbums = max(artist.albumCount, store.music.selectedArtistAlbums.count)
+                let effectiveSongs = max(
+                    artist.songCount,
+                    store.music.collectionTracksTotalCount,
+                    store.music.collectionTracks.count
+                )
+                if let subtitle = formatArtistCountsSubtitle(albumCount: effectiveAlbums, songCount: effectiveSongs) {
+                    Text(subtitle)
+                        .font(theme.captionFont(12.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.8))
                 }
-                .font(theme.captionFont(12.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.8))
             }
 
             if !visibleTracks.isEmpty {

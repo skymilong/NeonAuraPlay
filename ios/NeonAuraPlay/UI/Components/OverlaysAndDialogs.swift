@@ -46,29 +46,29 @@ struct GlobalToastBanner: View {
     let onDismiss: () -> Void
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 7) {
             Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(theme.success)
             Text(message)
-                .font(theme.bodyFont(13, weight: .medium))
+                .font(theme.bodyFont(12.5, weight: .medium))
                 .foregroundStyle(theme.textPrimary)
                 .lineLimit(2)
-            Spacer(minLength: 4)
-            Button(action: onDismiss) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(theme.textMuted)
-            }
-            .buttonStyle(.plain)
+                .multilineTextAlignment(.leading)
         }
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.vertical, 8.5)
         .background(
             Capsule()
-                .fill(theme.surface.opacity(0.96))
-                .shadow(color: Color.black.opacity(0.28), radius: 12, y: 4)
+                .fill(theme.surface.opacity(0.95))
+                .shadow(color: Color.black.opacity(0.24), radius: 10, y: 4)
         )
-        .overlay(Capsule().stroke(theme.success.opacity(0.45), lineWidth: 1))
+        .overlay(Capsule().stroke(theme.success.opacity(0.42), lineWidth: 0.9))
+        .frame(maxWidth: 420)
+        .padding(.horizontal, 16)
+        .contentShape(Capsule())
+        .onTapGesture(perform: onDismiss)
+        .transition(.move(edge: .top).combined(with: .opacity))
     }
 }
 

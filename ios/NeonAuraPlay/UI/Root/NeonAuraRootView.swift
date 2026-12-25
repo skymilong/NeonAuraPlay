@@ -84,7 +84,7 @@ struct NeonAuraRootView: View {
         .onChange(of: store.toastMessage) { msg in
             guard let msg, !msg.isEmpty else { return }
             Task {
-                try? await Task.sleep(nanoseconds: 2_600_000_000)
+                try? await Task.sleep(nanoseconds: 1_900_000_000)
                 await MainActor.run {
                     if store.toastMessage == msg { store.toastMessage = nil }
                 }

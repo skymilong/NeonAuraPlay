@@ -920,6 +920,7 @@ struct MusicFullscreenStage: View {
                 palette: palette,
                 onQueryChange: { store.updateReplaceSourceQuery($0) },
                 onSearch: { store.searchReplacementCandidates($0) },
+                onSelectSourceGroup: { store.selectReplaceSourceGroup($0) },
                 onTogglePreview: { store.togglePreviewReplacementCandidate($0) },
                 onConfirmReplace: { targetTrack, candidate in
                     store.submitTrackSourceReplacement(targetTrack: targetTrack, candidate: candidate)

@@ -59,6 +59,8 @@ extension NeonAuraStore {
         trackSourceReplace.targetTrack = track
         trackSourceReplace.query = defaultQuery
         trackSourceReplace.candidates = []
+        trackSourceReplace.availableSources = []
+        trackSourceReplace.selectedSourceGroup = "all"
         trackSourceReplace.isSearching = false
         trackSourceReplace.searchAttempted = false
         trackSourceReplace.searchError = nil
@@ -99,6 +101,8 @@ extension NeonAuraStore {
         replaceSourceSearchTask?.cancel()
         stopSourcePreviewIfActive()
         trackSourceReplace.query = cleanQuery
+        trackSourceReplace.availableSources = []
+        trackSourceReplace.selectedSourceGroup = "all"
         trackSourceReplace.isSearching = true
         trackSourceReplace.searchAttempted = true
         trackSourceReplace.searchError = nil
@@ -107,10 +111,19 @@ extension NeonAuraStore {
         replaceSourceSearchTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let tracks = try await self.chartBridge.searchExternalTracks(config: cfg, query: cleanQuery, limit: 25)
+                let response = try await self.chartBridge.searchExternalTracksResponse(
+                    config: cfg,
+                    query: cleanQuery,
+                    limit: 50
+                )
                 guard !Task.isCancelled else { return }
                 guard self.trackSourceReplace.query.trimmed == cleanQuery else { return }
-                self.trackSourceReplace.candidates = tracks
+                let sources = response.availableSources.isEmpty
+                    ? ChartBridgeClient.deriveAvailableSourcesFromTracks(response.tracks)
+                    : response.availableSources
+                self.trackSourceReplace.candidates = response.tracks
+                self.trackSourceReplace.availableSources = sources
+                self.trackSourceReplace.selectedSourceGroup = "all"
                 self.trackSourceReplace.isSearching = false
                 self.trackSourceReplace.searchError = nil
                 self.trackSourceReplace.searchUnsupported = false
@@ -118,16 +131,73 @@ extension NeonAuraStore {
             } catch let unavailable as ExternalSearchEndpointUnavailableError {
                 guard self.trackSourceReplace.query.trimmed == cleanQuery else { return }
                 self.trackSourceReplace.candidates = []
+                self.trackSourceReplace.availableSources = []
+                self.trackSourceReplace.selectedSourceGroup = "all"
                 self.trackSourceReplace.isSearching = false
                 self.trackSourceReplace.searchUnsupported = true
                 self.trackSourceReplace.searchError = unavailable.message
             } catch {
                 guard self.trackSourceReplace.query.trimmed == cleanQuery else { return }
                 self.trackSourceReplace.candidates = []
+                self.trackSourceReplace.availableSources = []
+                self.trackSourceReplace.selectedSourceGroup = "all"
                 self.trackSourceReplace.isSearching = false
                 self.trackSourceReplace.searchError = error.localizedDescription.trimmed.isEmpty
                     ? "检索候选音源失败"
                     : error.localizedDescription
+            }
+        }
+    }
+
+    public func selectReplaceSourceGroup(_ groupKey: String) {
+        let rawKey = groupKey.trimmed.lowercased()
+        let normalized = rawKey.isEmpty ? "all" : rawKey
+        trackSourceReplace.selectedSourceGroup = normalized
+        guard normalized != "all" else { return }
+
+        let cleanQuery = trackSourceReplace.query.trimmed
+        let cfg = settings.chartBridgeConfig
+        guard !cleanQuery.isEmpty, cfg.isConfigured, !trackSourceReplace.isSearching else { return }
+
+        let localCount = trackSourceReplace.candidates.filter { $0.resolvedSourceGroup == normalized }.count
+        let reportedCount = trackSourceReplace.availableSources.first(where: { $0.key == normalized })?.count ?? 0
+        guard localCount == 0 || (reportedCount > 0 && localCount < reportedCount) else { return }
+
+        replaceSourceSearchTask?.cancel()
+        trackSourceReplace.isSearching = true
+        trackSourceReplace.searchError = nil
+
+        replaceSourceSearchTask = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let response = try await self.chartBridge.searchExternalTracksResponse(
+                    config: cfg,
+                    query: cleanQuery,
+                    limit: 50,
+                    sourceFilter: normalized
+                )
+                guard !Task.isCancelled else { return }
+                guard self.trackSourceReplace.query.trimmed == cleanQuery else { return }
+                let merged = Self.mergeExternalTracks(
+                    existing: self.trackSourceReplace.candidates,
+                    incoming: response.tracks
+                )
+                self.trackSourceReplace.candidates = merged
+                self.trackSourceReplace.availableSources = Self.refreshSourceOptionCounts(
+                    options: self.trackSourceReplace.availableSources,
+                    tracks: merged,
+                    updatedGroup: normalized
+                )
+                self.trackSourceReplace.isSearching = false
+            } catch is CancellationError {
+            } catch {
+                guard self.trackSourceReplace.query.trimmed == cleanQuery else { return }
+                self.trackSourceReplace.isSearching = false
+                if localCount == 0 {
+                    self.trackSourceReplace.searchError = error.localizedDescription.trimmed.isEmpty
+                        ? "检索候选音源失败"
+                        : error.localizedDescription
+                }
             }
         }
     }
@@ -255,17 +325,12 @@ extension NeonAuraStore {
                     self.toastMessage = "《\(effectiveTitle)》换源失败：\(reason)"
                 default:
                     if !result.taskId.trimmed.isEmpty && result.status.isInFlight {
-                        self.toastMessage = "已提交《\(effectiveTitle)》换源，完成后将自动替换并续播"
                         self.startPollingChartImportTask(
                             config: cfg,
                             taskId: result.taskId.trimmed,
                             trackKey: trackKey,
                             trackTitle: effectiveTitle
                         )
-                    } else {
-                        self.toastMessage = result.message.trimmed.isEmpty
-                            ? "已提交《\(effectiveTitle)》换源请求"
-                            : result.message
                     }
                 }
             } catch {

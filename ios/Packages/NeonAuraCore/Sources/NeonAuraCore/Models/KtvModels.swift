@@ -870,6 +870,29 @@ public struct ChartImportSuggestion: Codable, Equatable, Sendable {
     }
 }
 
+public struct ExternalSourceOption: Codable, Equatable, Sendable, Identifiable {
+    public var id: String { key }
+    public var key: String
+    public var label: String
+    public var count: Int?
+
+    public init(key: String, label: String, count: Int? = nil) {
+        self.key = key
+        self.label = label
+        self.count = count
+    }
+}
+
+public struct ExternalSearchResponse: Codable, Equatable, Sendable {
+    public var tracks: [MusicChartTrack]
+    public var availableSources: [ExternalSourceOption]
+
+    public init(tracks: [MusicChartTrack] = [], availableSources: [ExternalSourceOption] = []) {
+        self.tracks = tracks
+        self.availableSources = availableSources
+    }
+}
+
 public struct MusicChartTrack: Codable, Equatable, Sendable, Identifiable {
     public var id: String { uniqueKey }
     public var rank: Int
@@ -883,6 +906,8 @@ public struct MusicChartTrack: Codable, Equatable, Sendable, Identifiable {
     public var importStatus: ChartImportStatus
     public var sourceRef: String?
     public var source: String
+    public var sourceGroup: String
+    public var quality: String
     public var importProgress: Int?
     public var importTaskId: String?
     public var importMessage: String?
@@ -893,6 +918,32 @@ public struct MusicChartTrack: Codable, Equatable, Sendable, Identifiable {
 
     public var canPreviewStream: Bool {
         !(streamUrl?.trimmed.isEmpty ?? true)
+    }
+
+    public var resolvedSourceGroup: String {
+        let explicit = sourceGroup.trimmed.lowercased()
+        if !explicit.isEmpty && explicit != "null" { return explicit }
+        let ref = sourceRef?.trimmed.lowercased() ?? ""
+        if ref.hasPrefix("sub:") { return "subsonic" }
+        if ref.hasPrefix("hicn:") { return "hicn" }
+        let src = source.trimmed.lowercased()
+        if src.contains("subsonic") { return "subsonic" }
+        if src.contains("hicn") { return "hicn" }
+        if src.contains("网盘") || src == "cloud" || src.contains("baidu") { return "cloud" }
+        if src.contains("b站") || src.contains("bilibili") || src == "bili" { return "bilibili" }
+        if src.contains("youtube") || src == "yt" { return "youtube" }
+        if !src.isEmpty { return "musicapi" }
+        return ""
+    }
+
+    public var isSubsonicSource: Bool {
+        resolvedSourceGroup == "subsonic"
+    }
+
+    public var displayQualityTag: String? {
+        let clean = quality.trimmed
+        guard !clean.isEmpty, clean.caseInsensitiveCompare("null") != .orderedSame else { return nil }
+        return clean
     }
 
     public var uniqueKey: String {
@@ -911,6 +962,8 @@ public struct MusicChartTrack: Codable, Equatable, Sendable, Identifiable {
         importStatus: ChartImportStatus = .NONE,
         sourceRef: String? = nil,
         source: String = "",
+        sourceGroup: String = "",
+        quality: String = "",
         importProgress: Int? = nil,
         importTaskId: String? = nil,
         importMessage: String? = nil
@@ -926,13 +979,15 @@ public struct MusicChartTrack: Codable, Equatable, Sendable, Identifiable {
         self.importStatus = importStatus
         self.sourceRef = sourceRef
         self.source = source
+        self.sourceGroup = sourceGroup
+        self.quality = quality
         self.importProgress = importProgress
         self.importTaskId = importTaskId
         self.importMessage = importMessage
     }
 
     enum CodingKeys: String, CodingKey {
-        case rank, title, artist, album, durationMs, coverUrl, jellyfinItemId, streamUrl, importStatus, sourceRef, source, importProgress, importTaskId, importMessage
+        case rank, title, artist, album, durationMs, coverUrl, jellyfinItemId, streamUrl, importStatus, sourceRef, source, sourceGroup, quality, importProgress, importTaskId, importMessage
     }
 
     public init(from decoder: Decoder) throws {
@@ -948,6 +1003,8 @@ public struct MusicChartTrack: Codable, Equatable, Sendable, Identifiable {
         importStatus = try c.decodeIfPresent(ChartImportStatus.self, forKey: .importStatus) ?? .NONE
         sourceRef = try c.decodeIfPresent(String.self, forKey: .sourceRef)
         source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
+        sourceGroup = try c.decodeIfPresent(String.self, forKey: .sourceGroup) ?? ""
+        quality = try c.decodeIfPresent(String.self, forKey: .quality) ?? ""
         importProgress = try c.decodeIfPresent(Int.self, forKey: .importProgress)
         importTaskId = try c.decodeIfPresent(String.self, forKey: .importTaskId)
         importMessage = try c.decodeIfPresent(String.self, forKey: .importMessage)
@@ -1199,6 +1256,8 @@ public struct TrackSourceReplaceUiState: Equatable, Sendable {
     public var targetTrack: JellyfinTrack? = nil
     public var query: String = ""
     public var candidates: [MusicChartTrack] = []
+    public var availableSources: [ExternalSourceOption] = []
+    public var selectedSourceGroup: String = "all"
     public var isSearching: Bool = false
     public var searchAttempted: Bool = false
     public var searchError: String? = nil
@@ -1214,6 +1273,12 @@ public struct TrackSourceReplaceUiState: Equatable, Sendable {
     public var activeProgress: Int? = nil
     public var activeMessage: String = ""
 
+    public var filteredCandidates: [MusicChartTrack] {
+        let key = selectedSourceGroup.trimmed.lowercased()
+        if key.isEmpty || key == "all" { return candidates }
+        return candidates.filter { $0.resolvedSourceGroup == key }
+    }
+
     public var isActiveTaskRunning: Bool {
         !(activeTaskId?.trimmed.isEmpty ?? true)
             && (activeStatus.isInFlight || activeStatus == .NEEDS_REVIEW)
@@ -1228,6 +1293,8 @@ public struct TrackSourceReplaceUiState: Equatable, Sendable {
         targetTrack: JellyfinTrack? = nil,
         query: String = "",
         candidates: [MusicChartTrack] = [],
+        availableSources: [ExternalSourceOption] = [],
+        selectedSourceGroup: String = "all",
         isSearching: Bool = false,
         searchAttempted: Bool = false,
         searchError: String? = nil,
@@ -1246,6 +1313,8 @@ public struct TrackSourceReplaceUiState: Equatable, Sendable {
         self.targetTrack = targetTrack
         self.query = query
         self.candidates = candidates
+        self.availableSources = availableSources
+        self.selectedSourceGroup = selectedSourceGroup
         self.isSearching = isSearching
         self.searchAttempted = searchAttempted
         self.searchError = searchError

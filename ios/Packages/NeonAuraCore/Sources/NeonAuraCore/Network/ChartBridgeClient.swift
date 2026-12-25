@@ -238,22 +238,41 @@ public final class ChartBridgeClient: @unchecked Sendable {
         return parsed
     }
 
-    // MARK: - External Music Search (v1.0.11 / v1.0.12)
+    // MARK: - External Music Search (v1.0.11 / v1.0.12 / source-filter)
 
     public func searchExternalTracks(
         config: ChartBridgeConfig,
         query: String,
-        limit: Int = 25
+        limit: Int = 50,
+        sourceFilter: String? = nil
     ) async throws -> [MusicChartTrack] {
+        try await searchExternalTracksResponse(
+            config: config,
+            query: query,
+            limit: limit,
+            sourceFilter: sourceFilter
+        ).tracks
+    }
+
+    public func searchExternalTracksResponse(
+        config: ChartBridgeConfig,
+        query: String,
+        limit: Int = 50,
+        sourceFilter: String? = nil
+    ) async throws -> ExternalSearchResponse {
         let cleanQuery = query.trimmed
-        guard !cleanQuery.isEmpty else { return [] }
+        guard !cleanQuery.isEmpty else { return ExternalSearchResponse() }
         let base = try Self.normalizeBaseUrl(config.baseUrl)
         let encodedQuery = Self.encodeQueryValue(cleanQuery)
-        let safeLimit = min(50, max(1, limit))
+        let safeLimit = min(100, max(1, limit))
+        let cleanSource = sourceFilter?.trimmed.lowercased() ?? ""
+        let sourceParam = (!cleanSource.isEmpty && cleanSource != "all")
+            ? "&source=\(Self.encodeQueryValue(cleanSource))"
+            : ""
         let candidates = Self.deduplicated([
-            "\(base)/api/v1/search?q=\(encodedQuery)&limit=\(safeLimit)",
-            "\(base)/api/v1/charts/search?q=\(encodedQuery)&limit=\(safeLimit)",
-            "\(base)/search?q=\(encodedQuery)&limit=\(safeLimit)"
+            "\(base)/api/v1/search?q=\(encodedQuery)&limit=\(safeLimit)\(sourceParam)",
+            "\(base)/api/v1/charts/search?q=\(encodedQuery)&limit=\(safeLimit)\(sourceParam)",
+            "\(base)/search?q=\(encodedQuery)&limit=\(safeLimit)\(sourceParam)"
         ])
 
         var lastStatus = 0
@@ -269,7 +288,7 @@ public final class ChartBridgeClient: @unchecked Sendable {
             if (200..<300).contains(resp.status) {
                 let isJsonBody = trimmedBody.hasPrefix("{") || trimmedBody.hasPrefix("[")
                 if isJsonBody {
-                    return try Self.parseExternalSearchJson(resp.data, baseUrl: base)
+                    return try Self.parseExternalSearchResponseJson(resp.data, baseUrl: base)
                 }
                 // Non-JSON 200 (e.g. SPA HTML catch-all) means route is unavailable
                 lastStatus = 404
@@ -561,9 +580,55 @@ public final class ChartBridgeClient: @unchecked Sendable {
         case "migu", "mg": return "咪咕音乐"
         case "kuwo", "kw": return "酷我音乐"
         case "kugou", "kg": return "酷狗音乐"
+        case "qianqian": return "千千音乐"
+        case "subsonic", "opensubsonic": return "OpenSubsonic"
+        case "hicn": return "HiCN"
+        case "musicapi": return "MusicAPI"
+        case "cloud", "baidupan", "baidu": return "网盘"
+        case "bilibili", "bili": return "B站"
+        case "youtube", "yt", "ytmusic": return "YouTube"
         case "apple", "applemusic": return "Apple Music"
         case "spotify": return "Spotify"
         default: return code
+        }
+    }
+
+    public static func resolveSourceGroup(
+        rawGroup: String?,
+        rawSource: String?,
+        rawSourceRef: String?
+    ) -> String {
+        let explicit = rawGroup?.trimmed.lowercased() ?? ""
+        if !explicit.isEmpty && explicit != "null" { return explicit }
+        let ref = rawSourceRef?.trimmed.lowercased() ?? ""
+        if ref.hasPrefix("sub:") { return "subsonic" }
+        if ref.hasPrefix("hicn:") { return "hicn" }
+        let src = rawSource?.trimmed.lowercased() ?? ""
+        switch src {
+        case "subsonic", "opensubsonic": return "subsonic"
+        case "hicn": return "hicn"
+        case "cloud", "baidupan", "baidu": return "cloud"
+        case "bilibili", "bili": return "bilibili"
+        case "youtube", "yt", "ytmusic": return "youtube"
+        case "netease", "wy", "ncm", "qq", "qqmusic", "tx", "kuwo", "kw",
+             "kugou", "kg", "migu", "mg", "qianqian", "musicapi",
+             "apple", "applemusic", "spotify":
+            return "musicapi"
+        default:
+            return ""
+        }
+    }
+
+    public static func sourceGroupDefaultLabel(_ key: String) -> String {
+        switch key.trimmed.lowercased() {
+        case "all": return "全部"
+        case "subsonic": return "OpenSubsonic"
+        case "hicn": return "HiCN"
+        case "musicapi": return "MusicAPI"
+        case "cloud": return "网盘"
+        case "bilibili": return "B站"
+        case "youtube": return "YouTube"
+        default: return key
         }
     }
 
@@ -682,10 +747,17 @@ public final class ChartBridgeClient: @unchecked Sendable {
         }
         let artistRaw = obj.string("artist").trimmed
         let sourceRefRaw = firstNonEmpty(obj, keys: ["sourceRef", "source_ref"])
+        let rawSourceCode = firstNonEmpty(obj, keys: ["source", "platform"])
         let resolvedSource = resolveSourceDisplayName(
             sourceName: firstNonEmpty(obj, keys: ["sourceName", "source_name"]),
-            source: firstNonEmpty(obj, keys: ["source", "platform"])
+            source: rawSourceCode
         )
+        let resolvedGroup = resolveSourceGroup(
+            rawGroup: firstNonEmpty(obj, keys: ["sourceGroup", "source_group"]),
+            rawSource: rawSourceCode,
+            rawSourceRef: sourceRefRaw
+        )
+        let quality = firstNonEmpty(obj, keys: ["quality", "qualityLabel", "quality_label"])
         return MusicChartTrack(
             rank: max(1, firstInt(obj, keys: ["rank"], defaultValue: index + 1)),
             title: title,
@@ -697,14 +769,22 @@ public final class ChartBridgeClient: @unchecked Sendable {
             streamUrl: streamUrl,
             importStatus: effectiveStatus,
             sourceRef: sourceRefRaw.isEmpty ? nil : sourceRefRaw,
-            source: resolvedSource.isEmpty ? defaultSource : resolvedSource
+            source: resolvedSource.isEmpty ? defaultSource : resolvedSource,
+            sourceGroup: resolvedGroup,
+            quality: quality
         )
     }
 
     public static func parseExternalSearchJson(_ data: Data, baseUrl: String) throws -> [MusicChartTrack] {
-        guard !data.isEmpty else { return [] }
+        try parseExternalSearchResponseJson(data, baseUrl: baseUrl).tracks
+    }
+
+    public static func parseExternalSearchResponseJson(_ data: Data, baseUrl: String) throws -> ExternalSearchResponse {
+        guard !data.isEmpty else { return ExternalSearchResponse() }
         let raw = try JSONSerialization.jsonObject(with: data)
         let array: [[String: Any]]
+        var parsedSources: [ExternalSourceOption] = []
+
         if let list = raw as? [[String: Any]] {
             array = list
         } else if let root = raw as? [String: Any] {
@@ -719,12 +799,84 @@ public final class ChartBridgeClient: @unchecked Sendable {
                 ?? (dataObj?["songs"] as? [[String: Any]])
                 ?? (root["data"] as? [[String: Any]])
                 ?? []
+
+            let rawSources = (root["availableSources"] as? [[String: Any]])
+                ?? (root["available_sources"] as? [[String: Any]])
+                ?? (root["sources"] as? [[String: Any]])
+                ?? (dataObj?["availableSources"] as? [[String: Any]])
+                ?? (dataObj?["available_sources"] as? [[String: Any]])
+                ?? (dataObj?["sources"] as? [[String: Any]])
+                ?? []
+
+            var seenKeys = Set<String>()
+            for item in rawSources {
+                let key = firstNonEmpty(item, keys: ["key", "id", "source"]).lowercased()
+                guard !key.isEmpty, seenKeys.insert(key).inserted else { continue }
+                let rawLabel = firstNonEmpty(item, keys: ["label", "name"])
+                let label = rawLabel.isEmpty ? sourceGroupDefaultLabel(key) : rawLabel
+                let parsedCount = firstInt(item, keys: ["count"], defaultValue: -1)
+                parsedSources.append(ExternalSourceOption(
+                    key: key,
+                    label: label,
+                    count: parsedCount >= 0 ? parsedCount : nil
+                ))
+            }
         } else {
             array = []
         }
-        return array.enumerated().compactMap { idx, obj in
+
+        let tracks = array.enumerated().compactMap { idx, obj in
             parseChartTrackObject(obj, index: idx, baseUrl: baseUrl)
         }
+
+        let availableSources: [ExternalSourceOption]
+        if !parsedSources.isEmpty {
+            if parsedSources.contains(where: { $0.key == "all" }) {
+                availableSources = parsedSources
+            } else {
+                availableSources = [
+                    ExternalSourceOption(key: "all", label: "全部", count: tracks.count)
+                ] + parsedSources
+            }
+        } else {
+            availableSources = deriveAvailableSourcesFromTracks(tracks)
+        }
+
+        return ExternalSearchResponse(tracks: tracks, availableSources: availableSources)
+    }
+
+    public static func deriveAvailableSourcesFromTracks(_ tracks: [MusicChartTrack]) -> [ExternalSourceOption] {
+        var counts: [String: Int] = [:]
+        for track in tracks {
+            let group = track.resolvedSourceGroup
+            if !group.isEmpty {
+                counts[group, default: 0] += 1
+            }
+        }
+        guard !counts.isEmpty else { return [] }
+        let preferredOrder = ["subsonic", "hicn", "musicapi", "cloud", "bilibili", "youtube"]
+        var result: [ExternalSourceOption] = [
+            ExternalSourceOption(key: "all", label: "全部", count: tracks.count)
+        ]
+        var emitted = Set<String>(["all"])
+        for key in preferredOrder {
+            if let count = counts[key] {
+                result.append(ExternalSourceOption(
+                    key: key,
+                    label: sourceGroupDefaultLabel(key),
+                    count: count
+                ))
+                emitted.insert(key)
+            }
+        }
+        for key in counts.keys.sorted() where !emitted.contains(key) {
+            result.append(ExternalSourceOption(
+                key: key,
+                label: sourceGroupDefaultLabel(key),
+                count: counts[key]
+            ))
+        }
+        return result
     }
 
     public static func parseChartsJson(_ data: Data, baseUrl: String) throws -> [MusicChartSummary] {

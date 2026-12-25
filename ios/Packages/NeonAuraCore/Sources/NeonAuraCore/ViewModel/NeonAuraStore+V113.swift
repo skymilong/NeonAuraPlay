@@ -282,12 +282,10 @@ extension NeonAuraStore {
                     try await self.chartBridge.unsubscribeAlbum(config: bridgeCfg, albumId: albumId, user: user)
                     self.subscriptionHub.subscribedAlbumIds.remove(albumId)
                     self.subscriptionHub.subscribedCount = self.subscriptionHub.subscribedAlbumIds.count
-                    self.toastMessage = "已取消订阅《\(album.name)》"
                 } else {
                     try await self.chartBridge.subscribeAlbum(config: bridgeCfg, albumId: albumId, user: user)
                     self.subscriptionHub.subscribedAlbumIds.insert(albumId)
                     self.subscriptionHub.subscribedCount = self.subscriptionHub.subscribedAlbumIds.count
-                    self.toastMessage = "已订阅《\(album.name)》，有新剧集更新时将自动提醒"
                 }
                 self.loadSubscriptionsAndUpdates(force: true, silent: true)
             } catch {
@@ -389,7 +387,6 @@ extension NeonAuraStore {
         Task { [weak self] in
             guard let self else { return }
             await self.ackSubscriptionItemsInternal(itemIds: [], all: true)
-            self.toastMessage = "全部更新已标记为已读"
         }
     }
 

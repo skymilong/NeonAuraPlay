@@ -764,7 +764,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
                     self.music.hasMoreAlbums = albumPage.hasMore
                 }
                 if let artistPage {
-                    self.music.artists = artistPage.items
+                    self.music.artists = self.enrichArtistsFromCurrentCatalog(artistPage.items)
                     self.music.artistsTotalCount = artistPage.totalCount
                     self.music.hasMoreArtists = artistPage.hasMore
                 }
@@ -852,7 +852,7 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
                 case .ARTISTS:
                     let page = try await self.jellyfin.fetchArtistsPaged(c, parentId: activeLibId, startIndex: 0, limit: 60)
                     guard self.libraryLoadEpoch == requestEpoch && self.music.selectedLibraryId == activeLibId && !Task.isCancelled else { return }
-                    self.music.artists = page.items
+                    self.music.artists = self.enrichArtistsFromCurrentCatalog(page.items)
                     self.music.artistsTotalCount = page.totalCount
                     self.music.hasMoreArtists = page.hasMore
                 case .ALBUMS:
@@ -922,6 +922,11 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
             music.collectionTracksTotalCount = cached.totalCount
             music.hasMoreCollectionTracks = cached.hasMore
             music.isLoadingCollection = false
+            updateKnownArtistCounts(
+                artistId: artist.id,
+                songCount: max(cached.totalCount, cached.tracks.count),
+                albumCount: cached.artistAlbums.count
+            )
             if !collectionDetailCache.isStale(cached) {
                 return
             }
@@ -956,6 +961,11 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
                 self.music.collectionTracksTotalCount = tracksPage.totalCount
                 self.music.hasMoreCollectionTracks = tracksPage.hasMore
                 self.music.isLoadingCollection = false
+                self.updateKnownArtistCounts(
+                    artistId: artist.id,
+                    songCount: max(tracksPage.totalCount, reconciled.count),
+                    albumCount: max(albumsPage.totalCount, albumsPage.items.count)
+                )
             } catch is CancellationError {
             } catch {
                 guard self.collectionLoadEpoch == requestEpoch && self.music.selectedArtist?.id == artist.id && !Task.isCancelled else { return }
@@ -963,6 +973,172 @@ public struct DiagnosticsEntry: Identifiable, Sendable {
                 if !silentRevalidate {
                     self.report(error)
                 }
+            }
+        }
+    }
+
+    public static func splitArtistTokensForCounting(_ raw: String) -> [String] {
+        let cleaned = raw.trimmed
+        guard !cleaned.isEmpty, cleaned != "未知歌手" else { return [] }
+        let normalized = cleaned
+            .replacingOccurrences(of: "feat.", with: ",", options: .caseInsensitive)
+            .replacingOccurrences(of: "ft.", with: ",", options: .caseInsensitive)
+            .replacingOccurrences(of: "、", with: ",")
+            .replacingOccurrences(of: "，", with: ",")
+            .replacingOccurrences(of: "；", with: ",")
+            .replacingOccurrences(of: ";", with: ",")
+            .replacingOccurrences(of: "/", with: ",")
+            .replacingOccurrences(of: "&", with: ",")
+            .replacingOccurrences(of: "×", with: ",")
+        var seen = Set<String>()
+        var result: [String] = []
+        for part in normalized.split(separator: ",") {
+            let token = String(part).trimmed.lowercased()
+            if !token.isEmpty && token != "未知歌手" && seen.insert(token).inserted {
+                result.append(token)
+            }
+        }
+        return result
+    }
+
+    public static func enrichArtistsWithKnownCounts(
+        incoming: [JellyfinArtist],
+        existing: [JellyfinArtist] = [],
+        albums: [JellyfinAlbum] = [],
+        tracks: [JellyfinTrack] = []
+    ) -> [JellyfinArtist] {
+        guard !incoming.isEmpty else { return incoming }
+        var existingById: [String: JellyfinArtist] = [:]
+        var existingByName: [String: JellyfinArtist] = [:]
+        for item in existing {
+            if !item.id.trimmed.isEmpty {
+                if let cur = existingById[item.id] {
+                    existingById[item.id] = JellyfinArtist(
+                        id: cur.id,
+                        name: cur.name,
+                        imageUrl: cur.imageUrl,
+                        albumCount: max(cur.albumCount, item.albumCount),
+                        songCount: max(cur.songCount, item.songCount),
+                        overview: cur.overview
+                    )
+                } else {
+                    existingById[item.id] = item
+                }
+            }
+            let norm = item.name.trimmed.lowercased()
+            if !norm.isEmpty {
+                if let cur = existingByName[norm] {
+                    existingByName[norm] = JellyfinArtist(
+                        id: cur.id,
+                        name: cur.name,
+                        imageUrl: cur.imageUrl,
+                        albumCount: max(cur.albumCount, item.albumCount),
+                        songCount: max(cur.songCount, item.songCount),
+                        overview: cur.overview
+                    )
+                } else {
+                    existingByName[norm] = item
+                }
+            }
+        }
+
+        var seenAlbumIds = Set<String>()
+        var albumCountByName: [String: Int] = [:]
+        var albumSongCountByName: [String: Int] = [:]
+        for album in albums {
+            let dedupKey = album.id.trimmed.isEmpty ? "\(album.name)|\(album.artist)" : album.id
+            guard seenAlbumIds.insert(dedupKey).inserted else { continue }
+            for token in splitArtistTokensForCounting(album.artist) {
+                albumCountByName[token, default: 0] += 1
+                if album.songCount > 0 {
+                    albumSongCountByName[token, default: 0] += album.songCount
+                }
+            }
+        }
+
+        var seenTrackIds = Set<String>()
+        var trackCountByName: [String: Int] = [:]
+        for track in tracks where !track.isChartPreview {
+            let dedupKey = track.id.trimmed.isEmpty ? "\(track.title)|\(track.artist)" : track.id
+            guard seenTrackIds.insert(dedupKey).inserted else { continue }
+            for token in splitArtistTokensForCounting(track.artist) {
+                trackCountByName[token, default: 0] += 1
+            }
+        }
+
+        return incoming.map { artist in
+            let norm = artist.name.trimmed.lowercased()
+            let prev = existingById[artist.id] ?? existingByName[norm]
+            let resolvedAlbumCount = max(
+                artist.albumCount,
+                prev?.albumCount ?? 0,
+                albumCountByName[norm] ?? 0
+            )
+            let resolvedSongCount = max(
+                artist.songCount,
+                prev?.songCount ?? 0,
+                albumSongCountByName[norm] ?? 0,
+                trackCountByName[norm] ?? 0
+            )
+            guard resolvedAlbumCount != artist.albumCount || resolvedSongCount != artist.songCount else {
+                return artist
+            }
+            var copy = artist
+            copy.albumCount = resolvedAlbumCount
+            copy.songCount = resolvedSongCount
+            return copy
+        }
+    }
+
+    internal func enrichArtistsFromCurrentCatalog(_ incoming: [JellyfinArtist]) -> [JellyfinArtist] {
+        Self.enrichArtistsWithKnownCounts(
+            incoming: incoming,
+            existing: music.artists + mediaSearch.musicArtists,
+            albums: music.albums + music.latestAlbums + mediaSearch.musicAlbums,
+            tracks: music.tracks + music.dailyPicks + music.recentTracks + music.favoriteTracks + mediaSearch.musicTracks
+        )
+    }
+
+    internal func updateKnownArtistCounts(artistId: String, songCount: Int, albumCount: Int) {
+        let cleanId = artistId.trimmed
+        guard !cleanId.isEmpty, (songCount > 0 || albumCount > 0) else { return }
+
+        if var selected = music.selectedArtist, selected.id == cleanId {
+            let nextSongs = max(selected.songCount, songCount)
+            let nextAlbums = max(selected.albumCount, albumCount)
+            if nextSongs != selected.songCount || nextAlbums != selected.albumCount {
+                selected.songCount = nextSongs
+                selected.albumCount = nextAlbums
+                music.selectedArtist = selected
+            }
+        }
+
+        var updatedMusicArtists = false
+        for i in music.artists.indices where music.artists[i].id == cleanId {
+            let nextSongs = max(music.artists[i].songCount, songCount)
+            let nextAlbums = max(music.artists[i].albumCount, albumCount)
+            if nextSongs != music.artists[i].songCount || nextAlbums != music.artists[i].albumCount {
+                music.artists[i].songCount = nextSongs
+                music.artists[i].albumCount = nextAlbums
+                updatedMusicArtists = true
+            }
+        }
+
+        for i in mediaSearch.musicArtists.indices where mediaSearch.musicArtists[i].id == cleanId {
+            let nextSongs = max(mediaSearch.musicArtists[i].songCount, songCount)
+            let nextAlbums = max(mediaSearch.musicArtists[i].albumCount, albumCount)
+            if nextSongs != mediaSearch.musicArtists[i].songCount || nextAlbums != mediaSearch.musicArtists[i].albumCount {
+                mediaSearch.musicArtists[i].songCount = nextSongs
+                mediaSearch.musicArtists[i].albumCount = nextAlbums
+            }
+        }
+
+        if updatedMusicArtists {
+            let scope = ensureCacheAccountScope(settings.jellyfinConfig)
+            let libKey = MediaCacheKeys.libraryKey(accountScope: scope, libraryId: music.selectedLibraryId)
+            if var cached = libraryCatalogCache.get(libKey) {
+                cached.artists = music.artists
+                libraryCatalogCache.put(libKey, value: cached)
             }
         }
     }

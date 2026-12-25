@@ -168,7 +168,6 @@ extension NeonAuraStore {
                 aliases: aliases
             )
             try? await localFavoritesRepo.saveJson(confirmed.json)
-            toastMessage = targetFavorite ? "已添加到「我喜欢的」" : "已从「我喜欢的」移除"
         } catch {
             log("收藏状态同步 Jellyfin 失败 (\(track.id)): \(error.localizedDescription)", level: "WARN")
             toastMessage = "已保存在本地收藏，同步服务端失败：\(error.localizedDescription)"
@@ -258,7 +257,8 @@ extension NeonAuraStore {
                 )
                 guard self.libraryLoadEpoch == requestEpoch && self.music.selectedLibraryId == activeLibId && !Task.isCancelled else { return }
                 let existing = Set(self.music.artists.map(\.id))
-                self.music.artists.append(contentsOf: page.items.filter { !existing.contains($0.id) })
+                let enriched = self.enrichArtistsFromCurrentCatalog(page.items.filter { !existing.contains($0.id) })
+                self.music.artists.append(contentsOf: enriched)
                 self.music.artistsTotalCount = page.totalCount
                 self.music.hasMoreArtists = page.hasMore
             } catch is CancellationError {
@@ -911,6 +911,8 @@ extension NeonAuraStore {
         mediaSearch.error = nil
         mediaSearch.searchAllLibraries = false
         mediaSearch.externalTracks = []
+        mediaSearch.externalAvailableSources = []
+        mediaSearch.selectedExternalSourceGroup = "all"
         mediaSearch.isSearchingExternal = false
         mediaSearch.externalSearchAttempted = false
         mediaSearch.externalSearchError = nil
@@ -943,8 +945,8 @@ extension NeonAuraStore {
                 self.mediaSearch.musicTracks = trackPage?.items ?? []
                 self.mediaSearch.musicTracksTotalCount = trackPage?.totalCount ?? 0
                 self.mediaSearch.hasMoreMusicTracks = trackPage?.hasMore ?? false
-                self.mediaSearch.musicArtists = artistPage?.items ?? []
                 self.mediaSearch.musicAlbums = albumPage?.items ?? []
+                self.mediaSearch.musicArtists = self.enrichArtistsFromCurrentCatalog(artistPage?.items ?? [])
                 self.mediaSearch.musicPlaylists = self.music.playlists.filter {
                     $0.name.localizedCaseInsensitiveContains(clean) || $0.overview.localizedCaseInsensitiveContains(clean)
                 }

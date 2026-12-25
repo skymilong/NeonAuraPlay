@@ -495,6 +495,8 @@ extension NeonAuraStore {
         chartHub = ChartHubUiState()
         subscriptionHub = SubscriptionHubUiState()
         mediaSearch.externalTracks = []
+        mediaSearch.externalAvailableSources = []
+        mediaSearch.selectedExternalSourceGroup = "all"
         mediaSearch.isSearchingExternal = false
         mediaSearch.externalSearchAttempted = false
         mediaSearch.externalSearchError = nil
@@ -830,9 +832,6 @@ extension NeonAuraStore {
             let playableQueue = sourceTracks.compactMap { resolvePlayableChartTrack($0) }
             let finalQueue = playableQueue.contains(where: { $0.id == resolvedTarget.id }) ? playableQueue : [resolvedTarget]
             playMusic(resolvedTarget, queue: finalQueue)
-            if resolvedTarget.isChartPreview {
-                toastMessage = "正在尝试代理试听《\(chartTrack.title)》· 点「补全」可入库无损版"
-            }
             return
         }
 
@@ -893,16 +892,7 @@ extension NeonAuraStore {
                 : "该榜单暂无可播放曲目，请先点击「补全」提交入库"
             return
         }
-        let losslessCount = playableQueue.filter { !$0.isChartPreview }.count
-        let previewCount = playableQueue.count - losslessCount
         playMusic(first, queue: playableQueue)
-        if previewCount == 0 {
-            toastMessage = "已开始无损连播 \(losslessCount) 首榜单曲目"
-        } else if losslessCount == 0 {
-            toastMessage = "已开始试听连播 \(previewCount) 首榜单曲目"
-        } else {
-            toastMessage = "已开始播放 \(playableQueue.count) 首（无损 \(losslessCount) + 试听 \(previewCount)）"
-        }
     }
 
     public func playCompletedImportTask(_ task: ChartImportTaskItem) {
@@ -926,7 +916,6 @@ extension NeonAuraStore {
                     taskId: task.taskId
                 )
                 self.playTrackFromSearch(track)
-                self.toastMessage = "正在无损播放《\(task.title)》"
             } else {
                 self.toastMessage = "未在 Jellyfin 曲库检索到《\(task.title)》，媒体库可能仍在扫描中，请稍后重试"
             }
@@ -1015,7 +1004,6 @@ extension NeonAuraStore {
                     if poll.status.isInFlight {
                         self.startPollingChartImportTask(config: cfg, taskId: cleanTaskId, trackKey: task.trackKey, trackTitle: task.title)
                     }
-                    self.toastMessage = "已重新提交《\(task.title)》补全任务"
                 } catch {
                     // Fallback to fresh submit when server doesn't have the old task record
                     self.submitChartImportInternal(
@@ -1110,7 +1098,6 @@ extension NeonAuraStore {
                         trackKey: task.trackKey,
                         trackTitle: title.trimmed.isEmpty ? task.title : title.trimmed
                     )
-                    self.toastMessage = "已审核通过，正在完成入库扫描"
                 }
             } catch {
                 self.toastMessage = "审核提交失败：\(error.localizedDescription)"
@@ -1165,7 +1152,6 @@ extension NeonAuraStore {
                 if cleanAction == "cancel" || poll.status == .CANCELED {
                     self.chartImportPollTasks[cleanId]?.cancel()
                     self.chartImportPollTasks.removeValue(forKey: cleanId)
-                    self.toastMessage = "已取消《\(task.title)》的冲突入库"
                 } else if poll.status == .DONE {
                     let switched = await self.resolveCompletedImportAndAutoUpgrade(
                         taskId: cleanId,
@@ -1182,7 +1168,6 @@ extension NeonAuraStore {
                         : "冲突已处理，《\(nextTitle)》已入库"
                 } else {
                     self.startPollingChartImportTask(config: cfg, taskId: cleanId, trackKey: task.trackKey, trackTitle: nextTitle)
-                    self.toastMessage = cleanAction == "replace" ? "已选择覆盖原曲，正在入库..." : "已选择保留两版，正在入库..."
                 }
             } catch {
                 self.toastMessage = "处理重名冲突失败：\(error.localizedDescription)"
@@ -1207,7 +1192,6 @@ extension NeonAuraStore {
                 copy.updatedAtMs = Date.nowMilliseconds
                 return copy
             }
-            toastMessage = "已取消《\(task.title)》补全任务"
             return
         }
 
@@ -1224,14 +1208,60 @@ extension NeonAuraStore {
                     trackArtist: task.artist,
                     poll: poll
                 )
-                self.toastMessage = "已取消《\(task.title)》补全任务"
             } catch {
                 self.toastMessage = "取消任务失败：\(error.localizedDescription)"
             }
         }
     }
 
-    // MARK: - Optional External Music Search (v1.0.11 / v1.0.12)
+    // MARK: - Optional External Music Search (v1.0.11 / v1.0.12 / source-filter)
+
+    internal static func externalTrackDedupKey(_ track: MusicChartTrack) -> String {
+        let ref = track.sourceRef?.trimmed.lowercased() ?? ""
+        if !ref.isEmpty { return "ref:\(ref)" }
+        let group = track.resolvedSourceGroup
+        let norm = MediaFileParser.normalizeSongKey(title: track.title, artist: track.artist)
+        return "\(group)|\(norm)|\(track.durationMs / 1000)"
+    }
+
+    internal static func mergeExternalTracks(
+        existing: [MusicChartTrack],
+        incoming: [MusicChartTrack]
+    ) -> [MusicChartTrack] {
+        var seen = Set(existing.map(externalTrackDedupKey))
+        var merged = existing
+        for track in incoming {
+            let key = externalTrackDedupKey(track)
+            if seen.insert(key).inserted {
+                merged.append(track)
+            }
+        }
+        return merged
+    }
+
+    internal static func refreshSourceOptionCounts(
+        options: [ExternalSourceOption],
+        tracks: [MusicChartTrack],
+        updatedGroup: String
+    ) -> [ExternalSourceOption] {
+        let groupActualCount = tracks.filter { $0.resolvedSourceGroup == updatedGroup }.count
+        return options.map { option in
+            if option.key == "all" {
+                return ExternalSourceOption(
+                    key: option.key,
+                    label: option.label,
+                    count: max(option.count ?? 0, tracks.count)
+                )
+            } else if option.key == updatedGroup {
+                return ExternalSourceOption(
+                    key: option.key,
+                    label: option.label,
+                    count: max(option.count ?? 0, groupActualCount)
+                )
+            }
+            return option
+        }
+    }
 
     public func triggerExternalMusicSearch(_ rawQuery: String? = nil, autoFallback: Bool = false) {
         let clean = (rawQuery ?? mediaSearch.query).trimmed
@@ -1248,25 +1278,91 @@ extension NeonAuraStore {
         mediaSearch.externalSearchAttempted = true
         mediaSearch.externalSearchError = nil
         mediaSearch.externalSearchUnsupported = false
+        mediaSearch.selectedExternalSourceGroup = "all"
 
         externalSearchTask = Task { [weak self] in
             guard let self else { return }
             defer { self.mediaSearch.isSearchingExternal = false }
             do {
-                let rawTracks = try await self.chartBridge.searchExternalTracks(config: cfg, query: clean, limit: 25)
+                let response = try await self.chartBridge.searchExternalTracksResponse(
+                    config: cfg,
+                    query: clean,
+                    limit: 50
+                )
                 guard !Task.isCancelled else { return }
-                let enriched = self.enrichExternalTracksWithLocalAndTaskState(rawTracks)
+                let enriched = self.enrichExternalTracksWithLocalAndTaskState(response.tracks)
+                let sources = response.availableSources.isEmpty
+                    ? ChartBridgeClient.deriveAvailableSourcesFromTracks(enriched)
+                    : response.availableSources
+                let curSelection = self.mediaSearch.selectedExternalSourceGroup
+                let validSelection = (curSelection == "all" || sources.contains(where: { $0.key == curSelection }))
+                    ? curSelection
+                    : "all"
                 self.mediaSearch.externalTracks = enriched
+                self.mediaSearch.externalAvailableSources = sources
+                self.mediaSearch.selectedExternalSourceGroup = validSelection
                 self.mediaSearch.externalSearchError = nil
                 self.mediaSearch.externalSearchUnsupported = false
             } catch is CancellationError {
             } catch let unavailable as ExternalSearchEndpointUnavailableError {
                 self.mediaSearch.externalTracks = []
+                self.mediaSearch.externalAvailableSources = []
+                self.mediaSearch.selectedExternalSourceGroup = "all"
                 self.mediaSearch.externalSearchUnsupported = true
                 self.mediaSearch.externalSearchError = unavailable.message
             } catch {
                 self.mediaSearch.externalTracks = []
+                self.mediaSearch.externalAvailableSources = []
+                self.mediaSearch.selectedExternalSourceGroup = "all"
                 self.mediaSearch.externalSearchError = error.localizedDescription
+            }
+        }
+    }
+
+    public func selectExternalSearchSourceGroup(_ groupKey: String) {
+        let rawKey = groupKey.trimmed.lowercased()
+        let normalized = rawKey.isEmpty ? "all" : rawKey
+        mediaSearch.selectedExternalSourceGroup = normalized
+        guard normalized != "all" else { return }
+
+        let cleanQuery = mediaSearch.query.trimmed
+        let cfg = settings.chartBridgeConfig
+        guard !cleanQuery.isEmpty, cfg.isConfigured, !mediaSearch.isSearchingExternal else { return }
+
+        let localCount = mediaSearch.externalTracks.filter { $0.resolvedSourceGroup == normalized }.count
+        let reportedCount = mediaSearch.externalAvailableSources.first(where: { $0.key == normalized })?.count ?? 0
+        guard localCount == 0 || (reportedCount > 0 && localCount < reportedCount) else { return }
+
+        externalSearchTask?.cancel()
+        mediaSearch.isSearchingExternal = true
+        mediaSearch.externalSearchError = nil
+
+        externalSearchTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.mediaSearch.isSearchingExternal = false }
+            do {
+                let response = try await self.chartBridge.searchExternalTracksResponse(
+                    config: cfg,
+                    query: cleanQuery,
+                    limit: 50,
+                    sourceFilter: normalized
+                )
+                guard !Task.isCancelled else { return }
+                guard self.mediaSearch.query.trimmed == cleanQuery else { return }
+                let enriched = self.enrichExternalTracksWithLocalAndTaskState(response.tracks)
+                let merged = Self.mergeExternalTracks(existing: self.mediaSearch.externalTracks, incoming: enriched)
+                self.mediaSearch.externalTracks = merged
+                self.mediaSearch.externalAvailableSources = Self.refreshSourceOptionCounts(
+                    options: self.mediaSearch.externalAvailableSources,
+                    tracks: merged,
+                    updatedGroup: normalized
+                )
+            } catch is CancellationError {
+            } catch {
+                guard self.mediaSearch.query.trimmed == cleanQuery else { return }
+                if localCount == 0 {
+                    self.mediaSearch.externalSearchError = error.localizedDescription
+                }
             }
         }
     }
@@ -1327,9 +1423,6 @@ extension NeonAuraStore {
     public func playExternalSearchTrack(_ track: MusicChartTrack) {
         if let resolved = resolvePlayableChartTrack(track) {
             playTrackFromSearch(resolved)
-            if resolved.isChartPreview {
-                toastMessage = "正在试听外部曲目《\(track.title)》· 点「补全」可入库无损版"
-            }
             return
         }
         if track.isMatchedInLibrary && settings.jellyfinConfig.isConfigured {
@@ -1508,17 +1601,11 @@ extension NeonAuraStore {
 
                 if autoSwitched {
                     self.toastMessage = "《\(title)》已在曲库中，已自动切换为无损音源"
-                } else if isImmediatelyDone {
-                    self.toastMessage = "《\(title)》已在曲库中，现在可直接无损播放"
                 } else if result.status == .NEEDS_REVIEW {
                     self.toastMessage = result.message.trimmed.isEmpty ? "《\(title)》需人工审核确认（已记录到补全进度）" : result.message
                 } else if result.status == .FAILED {
                     let detail = result.errorMessage.trimmed.isEmpty ? result.message : result.errorMessage
                     self.toastMessage = "《\(title)》补全失败：\(detail)"
-                } else {
-                    self.toastMessage = result.message.trimmed.isEmpty
-                        ? "已提交《\(title)》补全任务，入库完成后若正在试听将自动切无损"
-                        : result.message
                 }
 
                 if !result.taskId.trimmed.isEmpty && result.status.isInFlight {
@@ -1608,22 +1695,15 @@ extension NeonAuraStore {
                 }
             }
             self.chartHub.isRefreshingImportTasks = false
-            if !silentIfEmpty {
-                self.toastMessage = "已刷新 \(updatedCount) 个补全任务的最新进度"
-            }
         }
     }
 
     public func clearFinishedChartImportTasks() {
         let remaining = chartHub.importTasks.filter { $0.status.isInFlight }
         let removed = chartHub.importTasks.count - remaining.count
-        guard removed > 0 else {
-            toastMessage = "暂无可清理的已完成或异常记录"
-            return
-        }
+        guard removed > 0 else { return }
         chartHub.importTasks = remaining
         persistChartImportTasks(remaining)
-        toastMessage = "已清理 \(removed) 条历史记录"
     }
 
     internal func startPollingChartImportTask(

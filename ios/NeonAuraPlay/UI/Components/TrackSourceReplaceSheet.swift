@@ -12,6 +12,7 @@ struct TrackSourceReplaceSheetBody: View {
     let palette: MusicOverlayPalette
     let onQueryChange: (String) -> Void
     let onSearch: (String) -> Void
+    let onSelectSourceGroup: (String) -> Void
     let onTogglePreview: (MusicChartTrack) -> Void
     let onConfirmReplace: (JellyfinTrack, MusicChartTrack) -> Void
 
@@ -37,6 +38,18 @@ struct TrackSourceReplaceSheetBody: View {
             }
 
             searchBar
+
+            if !replaceState.availableSources.isEmpty {
+                ExternalSourceFilterBar(
+                    sources: replaceState.availableSources,
+                    selectedKey: replaceState.selectedSourceGroup,
+                    frostedPalette: palette,
+                    onSelect: { group in
+                        isSearchFocused = false
+                        onSelectSourceGroup(group)
+                    }
+                )
+            }
 
             contentArea
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -195,7 +208,9 @@ struct TrackSourceReplaceSheetBody: View {
 
     @ViewBuilder
     private var contentArea: some View {
-        if replaceState.isSearching {
+        let visibleCandidates = replaceState.filteredCandidates
+
+        if replaceState.isSearching && visibleCandidates.isEmpty {
             VStack(spacing: 12) {
                 ProgressView()
                     .tint(palette.accent)
@@ -216,7 +231,7 @@ struct TrackSourceReplaceSheetBody: View {
             }
             .padding(.horizontal, 18)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let err = replaceState.searchError?.trimmed, !err.isEmpty {
+        } else if let err = replaceState.searchError?.trimmed, !err.isEmpty, visibleCandidates.isEmpty {
             VStack(spacing: 12) {
                 Image(systemName: "exclamationmark.triangle")
                     .font(.system(size: 26, weight: .light))
@@ -254,10 +269,47 @@ struct TrackSourceReplaceSheetBody: View {
             }
             .padding(.horizontal, 18)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if visibleCandidates.isEmpty {
+            VStack(spacing: 10) {
+                Image(systemName: "line.3.horizontal.decrease.circle")
+                    .font(.system(size: 26, weight: .light))
+                    .foregroundStyle(palette.textSecondary.opacity(0.75))
+                Text("当前音源分类下暂无候选结果")
+                    .font(theme.bodyFont(13.5, weight: .medium))
+                    .foregroundStyle(palette.textSecondary)
+                Button {
+                    onSelectSourceGroup("all")
+                } label: {
+                    Text("查看全部音源")
+                        .font(theme.captionFont(12.5, weight: .semibold))
+                        .foregroundStyle(palette.textPrimary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(palette.pillBg))
+                        .overlay(Capsule().stroke(palette.border, lineWidth: 0.85))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 18)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView(showsIndicators: true) {
                 LazyVStack(spacing: 8) {
-                    ForEach(Array(replaceState.candidates.enumerated()), id: \.offset) { _, candidate in
+                    if replaceState.isSearching {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(palette.accent)
+                            Text("正在补充更多候选音源...")
+                                .font(theme.captionFont(12))
+                                .foregroundStyle(palette.textSecondary)
+                        }
+                        .padding(.vertical, 4)
+                    }
+                    ForEach(
+                        Array(visibleCandidates.enumerated()),
+                        id: \.offset
+                    ) { _, candidate in
                         candidateRow(candidate)
                     }
                 }
@@ -299,22 +351,10 @@ struct TrackSourceReplaceSheetBody: View {
                     .frame(width: 44, height: 44)
 
                     VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 6) {
-                            Text(candidate.title)
-                                .font(theme.bodyFont(14, weight: .semibold))
-                                .foregroundStyle(isPreviewingThis ? palette.accent : palette.textPrimary)
-                                .lineLimit(1)
-
-                            if !candidate.source.trimmed.isEmpty {
-                                Text(candidate.source.trimmed)
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(palette.textSecondary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 1.5)
-                                    .background(Capsule().fill(palette.pillBg))
-                                    .lineLimit(1)
-                            }
-                        }
+                        Text(candidate.title)
+                            .font(theme.bodyFont(14, weight: .semibold))
+                            .foregroundStyle(isPreviewingThis ? palette.accent : palette.textPrimary)
+                            .lineLimit(1)
 
                         if !metaLine.isEmpty {
                             Text(metaLine)
@@ -322,6 +362,12 @@ struct TrackSourceReplaceSheetBody: View {
                                 .foregroundStyle(palette.textSecondary)
                                 .lineLimit(1)
                         }
+
+                        ExternalSourceBadgeStrip(
+                            track: candidate,
+                            showMatchedBadge: false,
+                            frostedPalette: palette
+                        )
                     }
 
                     Spacer(minLength: 0)
