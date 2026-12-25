@@ -564,7 +564,7 @@ public struct AiConfig: Codable, Equatable, Sendable {
 
 public struct AppSettings: Codable, Equatable, Sendable {
     public static let defaultGitHubReleaseRepo = "skymilong/NeonAuraPlay"
-    public static let defaultAppVersion = "1.0.19"
+    public static let defaultAppVersion = "1.0.20"
     public var appMode: AppMode
     public var videoSubMode: VideoSubMode
     public var videoDefaultSpeed: Double

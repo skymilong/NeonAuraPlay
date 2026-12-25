@@ -122,6 +122,17 @@ public enum AppVersionCatalog {
         return [
             AppReleaseEntry(
                 versionName: currentTag,
+                title: "多音源分组筛选与无损徽章、顶部防遮挡提示优化及歌手歌曲数修复",
+                date: "2026-12-25",
+                highlights: [
+                    "【新特性】外部搜索页与全屏播放换源面板新增横向音源筛选栏（全部 / OpenSubsonic无损 / HiCN无损 / 聚合音源 / 百度网盘 / B站 / YouTube），直观展示各音源命中数并支持按源拉取与即时筛选。",
+                    "【新特性】候选曲目卡片新增按音源大类着色的彩色音源徽章与 FLAC / HQ 音质标，并为 OpenSubsonic 无损源补充每日 20 首下载额度标注与筛选提示。",
+                    "【优化】全局 Toast 升级为顶部安全区下方轻浮胶囊展示（约 1.9 秒自动消失、轻点即关），同时精简按钮或页面已有明确反馈时的冗余提示，避免遮挡底部导航、迷你播放栏与换源操作。",
+                    "【修复】修复歌手列表与搜索结果中歌手歌曲数、专辑数长期显示为 0 的问题：补全 Jellyfin 多字段计数拉取，并联动已加载曲库、专辑与歌手详情自动回填真实数量。"
+                ]
+            ),
+            AppReleaseEntry(
+                versionName: "v1.0.19",
                 title: "播放页一键换源试听与无缝热切续播、同名歌曲入库判定修复",
                 date: "2026-12-23",
                 highlights: [

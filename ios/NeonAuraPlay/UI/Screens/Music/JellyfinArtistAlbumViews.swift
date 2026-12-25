@@ -108,7 +108,11 @@ struct JellyfinArtistDetailView: View {
                     HStack(spacing: 8) {
                         ForEach(ArtistTab.allCases) { tab in
                             let active = selectedTab == tab
-                            let countLabel = tab == .songs ? "\(visibleTracks.count)" : "\(store.music.selectedArtistAlbums.count)"
+                            let songTabCount = inlineQuery.trimmed.isEmpty
+                                ? max(visibleTracks.count, store.music.collectionTracksTotalCount, artist.songCount)
+                                : visibleTracks.count
+                            let albumTabCount = max(store.music.selectedArtistAlbums.count, artist.albumCount)
+                            let countLabel = tab == .songs ? "\(songTabCount)" : "\(albumTabCount)"
                             Button {
                                 withAnimation(.easeInOut(duration: 0.18)) { selectedTab = tab }
                             } label: {

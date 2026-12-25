@@ -317,9 +317,12 @@ final class V119TrackSourceReplaceTests: XCTestCase {
     }
 
     func testVersionHistoryIncludesV1019() {
-        let history = AppVersionCatalog.buildHistory()
-        XCTAssertEqual(history.first?.versionName, "v1.0.19")
-        XCTAssertEqual(history.dropFirst().first?.versionName, "v1.0.18")
-        XCTAssertEqual(AppSettings.defaultAppVersion, "1.0.19")
+        let versions = AppVersionCatalog.buildHistory().map(\.versionName)
+        guard let idx19 = versions.firstIndex(of: "v1.0.19"),
+              let idx18 = versions.firstIndex(of: "v1.0.18") else {
+            XCTFail("Expected v1.0.19 and v1.0.18 entries in AppVersionCatalog")
+            return
+        }
+        XCTAssertLessThan(idx19, idx18)
     }
 }

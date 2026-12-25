@@ -240,4 +240,11 @@ final class ExternalSourceFilterAndArtistCountTests: XCTestCase {
         XCTAssertEqual(refreshed[0].count, 2)
         XCTAssertEqual(refreshed[1].count, 2)
     }
+
+    func testVersionHistoryIncludesV1020() {
+        let history = AppVersionCatalog.buildHistory()
+        XCTAssertEqual(history.first?.versionName, "v1.0.20")
+        XCTAssertEqual(history.dropFirst().first?.versionName, "v1.0.19")
+        XCTAssertEqual(AppSettings.defaultAppVersion, "1.0.20")
+    }
 }
